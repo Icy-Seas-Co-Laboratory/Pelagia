@@ -74,6 +74,8 @@ REQUIRED_SCHEMA_TABLES = (
     "processing_submissions",
     "processing_submission_units",
     "processing_submission_jobs",
+    "processing_runs",
+    "processing_run_targets",
     "project_processing_status_snapshots",
     "frame_processing_status",
     "worker_sessions",
@@ -2548,14 +2550,15 @@ class PostgresRepository:
                     (asset_id,),
                 )
 
-                cursor.execute(
-                    f"""
-                    DELETE FROM {self.schema}.raw_assets
-                    WHERE id = %s
-                    RETURNING *;
-                    """,
-                    (asset_id,),
-                )
+                try:
+                    cursor.execute(
+                        f"DELETE FROM {self.schema}.raw_assets WHERE id = %s RETURNING *",
+                        (asset_id,),
+                    )
+                except psycopg.IntegrityError as exc:
+                    if exc.diag.constraint_name != "processing_run_targets_asset_fkey":
+                        raise
+                    raise ValueError("The asset is referenced by a frozen processing run.") from exc
                 deleted = cursor.fetchone()
             connection.commit()
         if deleted is None:

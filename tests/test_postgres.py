@@ -560,6 +560,7 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0039_frame_refinement_queue_counts",
             "0040_roi_bbox_area_indexes",
             "0041_registry_workspace_transfer_job",
+            "0042_processing_run_intents",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered

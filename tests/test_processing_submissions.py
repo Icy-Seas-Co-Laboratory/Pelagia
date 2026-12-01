@@ -9,9 +9,11 @@ import uuid
 import pytest
 
 from Pelagia.config import CoreConfig
-from Pelagia.domain import AssetKind, FrameRecord, PlannedRun, RawAssetManifest, RunManifest
+from Pelagia.domain import AssetKind, DetectionRecord, FrameRecord, PipelineStage, PlannedRun, RawAssetManifest, RunManifest
 from Pelagia.services.context import AppContext
 from Pelagia.services.processing_queue import ProcessingQueueService, ProcessingSubmissionService
+from Pelagia.workers.registry import default_handler_registry
+from Pelagia.workers.worker import Worker
 from test_postgres import postgres_repo
 
 
@@ -74,6 +76,51 @@ def _project_with_frames(repository, *, count: int = 2) -> tuple[str, str]:
 
 def _service(repository) -> ProcessingSubmissionService:
     return ProcessingSubmissionService(AppContext(config=CoreConfig(), repository=repository))
+
+
+def test_durable_refinement_submission_publishes_scoped_outputs(postgres_repo):
+    project_id, asset_id = _project_with_frames(postgres_repo, count=1)
+    [frame] = postgres_repo.list_frames(asset_id)
+    run_id, frame_id = str(frame["run_id"]), str(frame["id"])
+    [candidate] = postgres_repo.replace_detections(
+        run_id, asset_id, [DetectionRecord(
+            run_id=run_id, frame_id=frame_id, roi_index=0,
+            bbox_x=1, bbox_y=1, bbox_w=2, bbox_h=2,
+            area=4, perimeter=8, major_axis_length=2, minor_axis_length=2,
+            min_gray_value=2, mean_gray_value=4.5,
+            roi_payload=bytes([2, 4, 5, 7]), mask_payload=bytes([1, 1, 1, 1]),
+            roi_encoding="raw", roi_format="raw_ndarray_c_order", roi_dtype="uint8", roi_shape=[2, 2],
+            mask_encoding="raw", mask_format="raw_ndarray_c_order", mask_dtype="uint8", mask_shape=[2, 2],
+        )],
+    )
+    config = CoreConfig()
+    config.queue.min_available_memory_fraction = 0
+    context = AppContext(config=config, repository=postgres_repo)
+    service = ProcessingSubmissionService(context)
+    stage = PipelineStage.ROI_REFINEMENT
+    submitted = service.submit(
+        project_id=project_id, request_id=str(uuid.uuid4()), kind="queue",
+        request={
+            "stage": stage.value,
+            "filters": {"asset_ids": [asset_id]},
+            "options": {"method": "identity", "allow_frame_expansion": False},
+            "dry_run": False,
+        },
+    )
+    assert submitted["status"] == "accepted"
+    assert service.dispatch() == 1
+
+    worker = Worker(context, default_handler_registry(), worker_id="postgres-refinement-test")
+    assert worker.run_once(stages=[stage]) == 1
+
+    [job] = postgres_repo.list_jobs(project_id=project_id, stage=stage.value, include_details=True)
+    assert job["status"] == "succeeded", job["error_message"]
+    [refined_id] = job["result"]["refined_detection_ids"]
+    refined = postgres_repo.get_refined_detection(refined_id, project_id=project_id)
+    assert str(refined["candidate_detection_id"]) == str(candidate["id"])
+    assert str(refined["frame_id"]) == frame_id
+    assert refined["refinement_method"] == "identity"
+    assert refined["roi_payload"] and refined["mask_payload"]
 
 
 def _expire_claim(repository, submission_id: str) -> None:

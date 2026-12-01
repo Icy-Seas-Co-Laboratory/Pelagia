@@ -7,7 +7,7 @@ already exist.
 
 ## Current schema and mutation boundary
 
-The current schema is at migration `0041_registry_workspace_transfer_job.sql`.
+The legacy baseline ends at migration `0041_registry_workspace_transfer_job`.
 It retains UUID identities for runs, assets, frames, candidate detections, and
 refined detections. Existing uniqueness is `runs.run_key`,
 `raw_assets(run_id, filename)`, `frames(asset_id, frame_index)`, and
@@ -25,19 +25,26 @@ immutable generation publication.
 
 ## Narrow Phase 1 seam
 
-The first v2 seam is fenced, durable refinement publication. A refinement
-worker must retain its job lease token, publish payload references, insert a new
-refined scientific row with its producing job and exact candidate/frame inputs,
-and commit the metadata transaction before reporting success. Retries must
-resolve an already committed row or safely publish an equivalent new UUID
-according to the selected idempotency policy. A lost lease cannot publish an
-authoritative completion.
+The first backend slice adds fenced refined-output publication for the legacy
+worker and a repository boundary for storing future v2 run intent. Refinement
+keeps its existing candidate and frame UUID references. Repeated delivery of a
+committed job output reuses the same output UUID.
 
-This seam does not yet enable experimental generation launch, preferred-profile
-promotion, or a complete legacy backfill. It also does not make frame
-replacement, preprocessing, or background columns immutable. Those capabilities
-require additive generation and stage-execution records plus caller-specific
-compatibility work.
+Migration `0042_processing_run_intents` adds run and target tables without
+backfilling legacy rows. It reuses the project-scoped source and acquisition keys
+from `0010_telemetry` and adds target indexes on the new table. Foreign key
+installation can briefly block writes to the referenced tables. It requires no
+legacy data rewrite. Frozen targets retain the registered checksum and size,
+including a recorded `uncomputed` checksum. The asset deletion endpoint returns
+a conflict when a frozen target references that asset.
+
+On a staging copy, apply the usual `pelagia migrate-db` command. Check its
+reported schema status for a ready database and zero pending migrations. Run the
+isolated upgrade fixture with `./scripts/test_with_postgres.sh -q
+tests/test_processing_runs.py` before testing a representative copy. This slice
+precedes generation publication, legacy lineage backfill, and profile
+promotion. Legacy extraction, preprocessing, and background mutation paths
+still require compatibility work.
 
 ## Migration sequence
 
@@ -59,10 +66,9 @@ compatibility work.
    views for counts, IDs, project scope, payload references, and preferred
    products. Keep v1 writes on compatibility adapters until the new path has
    passed fixture and integration tests.
-5. **Controlled write cutover.** Enable the fenced refinement publisher for a
-   bounded stage/tenant or fixture. Observe retries, lease loss, payload
-   failures, and reconciliation. Expand only after legacy tests and historical
-   resolution remain green.
+5. **Controlled write cutover.** Enable versioned refinement for an isolated
+   fixture. Observe retries, lease loss, payload failures, and reconciliation.
+   Expand only after legacy reads and historical resolution pass.
 
 ## Rollback and recovery
 
