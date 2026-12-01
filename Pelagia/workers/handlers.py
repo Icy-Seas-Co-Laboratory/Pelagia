@@ -53,6 +53,7 @@ from ..processing.timing import collect_result_timings, measure_phase
 from ..services.context import AppContext
 from ..services.project_settings import resolve_project_storage_settings, validate_allowed_storage_encodings
 from ..services.roi_connection_assessment import assess_asset_roi_connections, assess_refined_roi_connections
+from ..storage.postgres import RefinementPublicationLeaseLost
 from ..services.job_commands import (
     ExtractFramesCommand,
     ClassificationCommand,
@@ -63,7 +64,7 @@ from ..services.job_commands import (
     RoiContinuityCommand,
     SegmentFramesCommand,
 )
-from .progress import JobControlInterrupt, JobProgressReporter
+from .progress import JobControlInterrupt, JobLeaseLost, JobProgressReporter
 from .registry import HandlerRegistry
 
 
@@ -1219,15 +1220,24 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
     # Refinement may be a single model batch; pause/cancel again immediately
     # before its durable publication boundary.
     progress.checkpoint()
-    with measure_phase("refinement.database_update"):
-        stored = context.repository.upsert_refined_detections(
-            [
-                (refined_storage_candidate_detection_id(result), refined)
-                for result, refined in zip(results, refined_records)
-            ],
-            job_id=job.get("id"),
-            project_id=project_id,
-        )
+    publication_claim = progress.claim_identity
+    try:
+        with measure_phase("refinement.database_update"):
+            stored = context.repository.upsert_refined_detections(
+                [
+                    (refined_storage_candidate_detection_id(result), refined)
+                    for result, refined in zip(results, refined_records)
+                ],
+                job_id=job.get("id"),
+                project_id=project_id,
+                **publication_claim,
+            )
+    except RefinementPublicationLeaseLost as exc:
+        # A pause request is acknowledged here when it won the publication
+        # lock. Any other failed claim, including an expired/reclaimed lease,
+        # must not continue into post-publication status updates.
+        progress.checkpoint()
+        raise JobLeaseLost(str(exc)) from exc
     run_ids = sorted({record.run_id for record in detection_records})
     frame_ids = sorted({record.frame_id for record in detection_records})
     with measure_phase("refinement.connection_assessment"):

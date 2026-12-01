@@ -106,6 +106,11 @@ DETECTION_INSERT_BATCH_BYTES = 8 * 1024 * 1024
 HOT_STORAGE_BATCH_ITEMS = 250
 HOT_STORAGE_BATCH_BYTES = 64 * 1024 * 1024
 
+
+class RefinementPublicationLeaseLost(RuntimeError):
+    """A refinement worker lost authority before its outputs could commit."""
+
+
 _SUBMISSION_SET_KEYS = frozenset({
     "asset_ids", "frame_ids", "collection", "collections", "preprocessing_status",
     "candidate_detection_status", "roi_refinement_status", "refinement_state",
@@ -3404,9 +3409,15 @@ class PostgresRepository:
         *,
         job_id: str | None = None,
         project_id: str | None = None,
+        worker_id: str | None = None,
+        lease_token: str | None = None,
     ) -> list[dict[str, Any]]:
         if not refined_detections:
             return []
+        if (worker_id is None) != (lease_token is None):
+            raise ValueError("worker_id and lease_token must be supplied together.")
+        if worker_id is not None and (job_id is None or project_id is None):
+            raise ValueError("Fenced refinement publication requires job_id and project_id.")
         # Keep input order when a retry lookup is found while earlier rows are
         # waiting for their SkerryKV batch to be published.
         inserted: list[dict[str, Any] | None] = [None] * len(refined_detections)
@@ -3568,8 +3579,57 @@ class PostgresRepository:
                     pending_bytes += payload_bytes
                 flush_pending()
                 self._refresh_refinement_queue_frames(cursor, queue_frame_ids)
+                if worker_id is not None and lease_token is not None:
+                    self._assert_refinement_publication_claim(
+                        cursor,
+                        job_id=str(job_id),
+                        project_id=str(project_id),
+                        worker_id=worker_id,
+                        lease_token=lease_token,
+                    )
             connection.commit()
         return [self._hydrate_detection_row(row) for row in inserted if row is not None]
+
+    def _assert_refinement_publication_claim(
+        self,
+        cursor,
+        *,
+        job_id: str,
+        project_id: str,
+        worker_id: str,
+        lease_token: str,
+    ) -> None:
+        """Fence refined metadata publication at the transaction boundary.
+
+        Payload uploads intentionally happen before this check. They are
+        content-addressed and may be reconciled if a lease is lost, while this
+        check ensures a stale worker cannot commit scientific metadata or its
+        queue projection. The row lock serializes a concurrent pause, cancel,
+        or lease reclaim with the publication decision.
+        """
+        cursor.execute(
+            f"""WITH claimed_job AS MATERIALIZED (
+                    SELECT id, lease_expires_at, control_reason
+                    FROM {self.schema}.processing_jobs
+                    WHERE id = %s
+                      AND project_id = %s
+                      AND stage = 'roi_refinement'
+                      AND worker_id = %s
+                      AND lease_token = %s::uuid
+                      AND status IN ('leased', 'working')
+                    FOR NO KEY UPDATE
+                )
+                SELECT id
+                FROM claimed_job
+                WHERE lease_expires_at > clock_timestamp()
+                  AND NOT starts_with(COALESCE(control_reason, ''), 'pause_requested:')
+                  AND NOT starts_with(COALESCE(control_reason, ''), 'cancel_requested:')""",
+            (job_id, project_id, worker_id, lease_token),
+        )
+        if cursor.fetchone() is None:
+            raise RefinementPublicationLeaseLost(
+                f"Refinement publication lease lost for job {job_id}"
+            )
 
     def _lock_refinement_queue_frames(self, cursor, frame_ids: Sequence[str]) -> None:
         """Serialize changes to candidate coverage for each affected frame."""

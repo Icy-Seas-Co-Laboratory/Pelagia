@@ -25,7 +25,12 @@ from Pelagia.domain import (
     WorkItem,
 )
 from Pelagia.storage import postgres
-from Pelagia.storage.postgres import DEFAULT_PROJECT_ID, PostgresRepository, hash_session_token
+from Pelagia.storage.postgres import (
+    DEFAULT_PROJECT_ID,
+    PostgresRepository,
+    RefinementPublicationLeaseLost,
+    hash_session_token,
+)
 from Pelagia.services.taxonomy import default_taxonomy_dictionary
 from Pelagia.services.registry_transfer import export_sqlite_workspace, load_sqlite_workspace
 from Pelagia.services.registry_workspace import RegistryWorkspaceService, migrate_registry_assets_to_hot_storage
@@ -3547,6 +3552,147 @@ def test_postgres_repository_filters_core_reads_by_project(postgres_repo):
     assert postgres_repo.get_model(str(model["id"]), project_id=DEFAULT_PROJECT_ID) is None
     assert postgres_repo.list_logs(project_id=str(project["id"]))[0]["id"] == log["id"]
     assert postgres_repo.list_logs(project_id=DEFAULT_PROJECT_ID) == []
+
+
+def _refinement_fence_fixture(postgres_repo):
+    from test_incremental_processing_submissions import _project_with_frames
+
+    project_id, asset_id = _project_with_frames(postgres_repo, count=1)
+    [frame] = postgres_repo.list_frames(asset_id, project_id=project_id)
+    run_id = str(frame["run_id"])
+    candidate = postgres_repo.replace_detections(
+        run_id,
+        asset_id,
+        [DetectionRecord(
+            run_id=run_id,
+            frame_id=str(frame["id"]),
+            roi_index=0,
+            bbox_x=0,
+            bbox_y=0,
+            bbox_w=2,
+            bbox_h=2,
+            area=4,
+            perimeter=8,
+            major_axis_length=2,
+            minor_axis_length=2,
+            min_gray_value=0,
+            mean_gray_value=1.0,
+            roi_payload=b"candidate-roi",
+            mask_payload=b"candidate-mask",
+        )],
+    )[0]
+    job = postgres_repo.create_job(
+        PipelineStage.ROI_REFINEMENT,
+        project_id=project_id,
+        run_id=run_id,
+        asset_id=asset_id,
+        payload={"detection_ids": [str(candidate["id"])]},
+    )
+    claimed = postgres_repo.claim_jobs("refinement-fence-worker", limit=1)
+    assert [str(row["id"]) for row in claimed] == [str(job["id"])]
+    return project_id, run_id, frame, candidate, claimed[0]
+
+
+def _fenced_refined_detection(run_id, frame_id):
+    return DetectionRecord(
+        run_id=run_id,
+        frame_id=str(frame_id),
+        roi_index=0,
+        bbox_x=0,
+        bbox_y=0,
+        bbox_w=2,
+        bbox_h=2,
+        area=4,
+        perimeter=8,
+        major_axis_length=2,
+        minor_axis_length=2,
+        min_gray_value=0,
+        mean_gray_value=1.0,
+        roi_payload=b"refined-roi",
+        mask_payload=b"refined-mask",
+    )
+
+
+def _refined_count(postgres_repo, candidate_id):
+    with postgres_repo.connect() as connection:
+        row = connection.execute(
+            f"SELECT COUNT(*) AS count FROM {postgres_repo.schema}.detections_refined "
+            "WHERE candidate_detection_id = %s",
+            (candidate_id,),
+        ).fetchone()
+    return row["count"]
+
+
+@pytest.mark.parametrize("control", ["pause", "cancel"])
+def test_refinement_publication_fence_rolls_back_when_control_arrives_during_payload_write(postgres_repo, control):
+    project_id, run_id, frame, candidate, job = _refinement_fence_fixture(postgres_repo)
+
+    class ControlledWriteStore(_MemoryBlobStore):
+        def put_many(self, payloads):
+            if control == "pause":
+                paused = postgres_repo.pause_job(str(job["id"]), project_id=project_id)
+                assert paused is not None
+            else:
+                cancelled = postgres_repo.cancel_jobs(job_ids=[str(job["id"])], project_id=project_id)
+                assert cancelled["cancelled_count"] == 1
+            return [self.put_store(payload) for payload in payloads]
+
+    postgres_repo.hot_store = ControlledWriteStore()
+    with pytest.raises(RefinementPublicationLeaseLost):
+        postgres_repo.upsert_refined_detections(
+            [(str(candidate["id"]), _fenced_refined_detection(run_id, frame["id"]))],
+            job_id=str(job["id"]),
+            project_id=project_id,
+            worker_id="refinement-fence-worker",
+            lease_token=str(job["lease_token"]),
+        )
+
+    assert _refined_count(postgres_repo, candidate["id"]) == 0
+
+
+def test_refinement_publication_fence_rejects_lease_expired_during_payload_write(postgres_repo):
+    project_id, run_id, frame, candidate, job = _refinement_fence_fixture(postgres_repo)
+
+    class ExpireDuringWriteStore(_MemoryBlobStore):
+        def put_many(self, payloads):
+            with postgres_repo.connect() as connection:
+                connection.execute(
+                    f"UPDATE {postgres_repo.schema}.processing_jobs "
+                    "SET lease_expires_at = clock_timestamp() WHERE id = %s",
+                    (job["id"],),
+                )
+                connection.commit()
+            return [self.put_store(payload) for payload in payloads]
+
+    postgres_repo.hot_store = ExpireDuringWriteStore()
+
+    with pytest.raises(RefinementPublicationLeaseLost):
+        postgres_repo.upsert_refined_detections(
+            [(str(candidate["id"]), _fenced_refined_detection(run_id, frame["id"]))],
+            job_id=str(job["id"]),
+            project_id=project_id,
+            worker_id="refinement-fence-worker",
+            lease_token=str(job["lease_token"]),
+        )
+
+    assert _refined_count(postgres_repo, candidate["id"]) == 0
+
+
+def test_refinement_publication_fence_accepts_current_claim_and_reuses_retry(postgres_repo):
+    project_id, run_id, frame, candidate, job = _refinement_fence_fixture(postgres_repo)
+    kwargs = {
+        "job_id": str(job["id"]),
+        "project_id": project_id,
+        "worker_id": "refinement-fence-worker",
+        "lease_token": str(job["lease_token"]),
+    }
+    output = [(str(candidate["id"]), _fenced_refined_detection(run_id, frame["id"]))]
+
+    first = postgres_repo.upsert_refined_detections(output, **kwargs)
+    retried = postgres_repo.upsert_refined_detections(output, **kwargs)
+
+    assert [row["id"] for row in retried] == [row["id"] for row in first]
+    assert _refined_count(postgres_repo, candidate["id"]) == 1
 
 
 def test_postgres_repository_delete_asset_removes_candidate_and_refined_detections(postgres_repo):

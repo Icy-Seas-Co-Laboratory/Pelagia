@@ -43,6 +43,7 @@ class FakeRepository:
         self.replaced_detections = []
         self.replace_detection_options = []
         self.refined_detections = []
+        self.refinement_publication_claims = []
         self.background_calls = []
         self.touches = []
         self.requeued = 0
@@ -284,8 +285,17 @@ class FakeRepository:
             if frame_id == "frame-1"
         ]
 
-    def upsert_refined_detections(self, refined_detections, *, job_id=None, project_id=None):
+    def upsert_refined_detections(
+        self,
+        refined_detections,
+        *,
+        job_id=None,
+        project_id=None,
+        worker_id=None,
+        lease_token=None,
+    ):
         self.project_calls.append(("upsert_refined_detections", project_id))
+        self.refinement_publication_claims.append((worker_id, lease_token))
         rows = []
         for candidate_detection_id, detection in refined_detections:
             row = {
@@ -2010,6 +2020,8 @@ def test_roi_refinement_handler_preserves_project_id():
     result = roi_refinement_handler(
         {
             "id": "job-refine",
+            "_worker_id": "worker-refine",
+            "_lease_token": "lease-refine",
             "project_id": "project-1",
             "stage": PipelineStage.ROI_REFINEMENT.value,
             "run_id": "run-1",
@@ -2027,6 +2039,7 @@ def test_roi_refinement_handler_preserves_project_id():
     assert result["project_id"] == "project-1"
     assert ("get_detections", "project-1") in repo.project_calls
     assert ("upsert_refined_detections", "project-1") in repo.project_calls
+    assert repo.refinement_publication_claims == [("worker-refine", "lease-refine")]
     assert repo.frame_stage_status_updates == [
         {
             "project_id": "project-1",
