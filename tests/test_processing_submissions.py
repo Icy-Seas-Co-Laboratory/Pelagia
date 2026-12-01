@@ -78,7 +78,10 @@ def _service(repository) -> ProcessingSubmissionService:
     return ProcessingSubmissionService(AppContext(config=CoreConfig(), repository=repository))
 
 
-def test_durable_refinement_submission_publishes_scoped_outputs(postgres_repo):
+@pytest.mark.parametrize("cancel_after_publication", [False, True])
+def test_durable_refinement_submission_publishes_scoped_outputs(
+    postgres_repo, monkeypatch, cancel_after_publication,
+):
     project_id, asset_id = _project_with_frames(postgres_repo, count=1)
     [frame] = postgres_repo.list_frames(asset_id)
     run_id, frame_id = str(frame["run_id"]), str(frame["id"])
@@ -110,17 +113,38 @@ def test_durable_refinement_submission_publishes_scoped_outputs(postgres_repo):
     assert submitted["status"] == "accepted"
     assert service.dispatch() == 1
 
+    if cancel_after_publication:
+        publish = postgres_repo.upsert_refined_detections
+
+        def publish_then_cancel(*args, **kwargs):
+            outputs = publish(*args, **kwargs)
+            cancelled = postgres_repo.cancel_jobs(project_id=project_id, job_ids=[str(kwargs["job_id"])])
+            assert cancelled["cancelled_count"] == 1
+            return outputs
+
+        monkeypatch.setattr(postgres_repo, "upsert_refined_detections", publish_then_cancel)
+
     worker = Worker(context, default_handler_registry(), worker_id="postgres-refinement-test")
     assert worker.run_once(stages=[stage]) == 1
 
     [job] = postgres_repo.list_jobs(project_id=project_id, stage=stage.value, include_details=True)
-    assert job["status"] == "succeeded", job["error_message"]
-    [refined_id] = job["result"]["refined_detection_ids"]
-    refined = postgres_repo.get_refined_detection(refined_id, project_id=project_id)
+    [refined_summary] = postgres_repo.list_refined_detections(frame_id, project_id=project_id)
+    refined = postgres_repo.get_refined_detection(str(refined_summary["id"]), project_id=project_id)
     assert str(refined["candidate_detection_id"]) == str(candidate["id"])
     assert str(refined["frame_id"]) == frame_id
     assert refined["refinement_method"] == "identity"
     assert refined["roi_payload"] and refined["mask_payload"]
+    if cancel_after_publication:
+        assert job["status"] == "cancelled"
+        with postgres_repo.connect() as connection:
+            status = connection.execute(
+                f"SELECT roi_refinement_status FROM {postgres_repo.schema}.frame_processing_status "
+                "WHERE project_id = %s AND frame_id = %s", (project_id, frame_id),
+            ).fetchone()["roi_refinement_status"]
+        assert status != "succeeded"
+    else:
+        assert job["status"] == "succeeded", job["error_message"]
+        assert job["result"]["refined_detection_ids"] == [str(refined["id"])]
 
 
 def _expire_claim(repository, submission_id: str) -> None:

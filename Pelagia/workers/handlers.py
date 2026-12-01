@@ -5,7 +5,7 @@ from functools import lru_cache
 import hashlib
 import io
 import uuid
-from typing import Any
+from typing import Any, NoReturn
 
 import numpy as np
 from oracle_data_contracts.inference_v2 import (
@@ -151,6 +151,8 @@ def _mark_frame_stage_status(
     stage: PipelineStage | str,
     status: JobStatus | str,
     job_id: str | None = None,
+    worker_id: str | None = None,
+    lease_token: str | None = None,
 ) -> None:
     if not project_id or not frame_ids or context.repository is None:
         return
@@ -161,12 +163,16 @@ def _mark_frame_stage_status(
     if not callable(updater):
         return
     status_value = status.value if isinstance(status, JobStatus) else str(status)
+    claim = {}
+    if worker_id is not None or lease_token is not None:
+        claim = {"worker_id": worker_id, "lease_token": lease_token}
     updater(
         project_id=project_id,
         frame_ids=frame_ids,
         stage=stage_value,
         status=status_value,
         job_id=job_id,
+        **claim,
     )
 
 
@@ -204,6 +210,15 @@ def _touch_processing_status_snapshot(context: AppContext, *, project_id: str | 
     touch_snapshot = getattr(context.repository, "touch_processing_status_snapshot", None)
     if callable(touch_snapshot):
         touch_snapshot(project_id=project_id)
+
+
+def _raise_refinement_publication_claim_lost(
+    progress: JobProgressReporter,
+    exc: RefinementPublicationLeaseLost,
+) -> NoReturn:
+    """Acknowledge a winning pause request or stop stale refinement work."""
+    progress.checkpoint()
+    raise JobLeaseLost(str(exc)) from exc
 
 
 def mark_job_frame_stage_failed(job: dict[str, Any], context: AppContext) -> None:
@@ -1079,14 +1094,18 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
                 "detection_count": 0, "refined_count": 0, "stored_count": 0,
                 "skipped_count": skipped_count, "detection_ids": detection_ids}
     candidate_frame_ids = sorted({str(row["frame_id"]) for row in candidate_rows if row.get("frame_id")})
-    _mark_frame_stage_status(
-        context,
-        project_id=project_id,
-        frame_ids=candidate_frame_ids,
-        stage=PipelineStage.ROI_REFINEMENT,
-        status=JobStatus.WORKING,
-        job_id=None if job.get("id") is None else str(job.get("id")),
-    )
+    try:
+        _mark_frame_stage_status(
+            context,
+            project_id=project_id,
+            frame_ids=candidate_frame_ids,
+            stage=PipelineStage.ROI_REFINEMENT,
+            status=JobStatus.WORKING,
+            job_id=None if job.get("id") is None else str(job.get("id")),
+            **progress.claim_identity,
+        )
+    except RefinementPublicationLeaseLost as exc:
+        _raise_refinement_publication_claim_lost(progress, exc)
     progress.update(
         0,
         current={"loaded_candidates": len(candidate_rows)},
@@ -1236,27 +1255,31 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
         # A pause request is acknowledged here when it won the publication
         # lock. Any other failed claim, including an expired/reclaimed lease,
         # must not continue into post-publication status updates.
-        progress.checkpoint()
-        raise JobLeaseLost(str(exc)) from exc
+        _raise_refinement_publication_claim_lost(progress, exc)
     run_ids = sorted({record.run_id for record in detection_records})
     frame_ids = sorted({record.frame_id for record in detection_records})
-    with measure_phase("refinement.connection_assessment"):
-        connection_assessment = assess_refined_roi_connections(
-            repository=context.repository,
+    try:
+        with measure_phase("refinement.connection_assessment"):
+            connection_assessment = assess_refined_roi_connections(
+                repository=context.repository,
+                project_id=project_id,
+                asset_ids={str(row["asset_id"]) for row in candidate_rows if row.get("asset_id")},
+                defaults=context.config.processing.roi_continuity,
+                run_id=run_ids[0] if len(run_ids) == 1 else None,
+                job_id=None if job.get("id") is None else str(job.get("id")),
+                **publication_claim,
+            )
+        _mark_frame_stage_status(
+            context,
             project_id=project_id,
-            asset_ids={str(row["asset_id"]) for row in candidate_rows if row.get("asset_id")},
-            defaults=context.config.processing.roi_continuity,
-            run_id=run_ids[0] if len(run_ids) == 1 else None,
+            frame_ids=frame_ids,
+            stage=PipelineStage.ROI_REFINEMENT,
+            status=JobStatus.SUCCEEDED,
             job_id=None if job.get("id") is None else str(job.get("id")),
+            **publication_claim,
         )
-    _mark_frame_stage_status(
-        context,
-        project_id=project_id,
-        frame_ids=frame_ids,
-        stage=PipelineStage.ROI_REFINEMENT,
-        status=JobStatus.SUCCEEDED,
-        job_id=None if job.get("id") is None else str(job.get("id")),
-    )
+    except RefinementPublicationLeaseLost as exc:
+        _raise_refinement_publication_claim_lost(progress, exc)
     _refresh_frame_status_counts(
         context,
         project_id=project_id,

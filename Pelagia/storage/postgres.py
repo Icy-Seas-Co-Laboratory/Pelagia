@@ -4304,10 +4304,26 @@ class PostgresRepository:
         self, *, project_id: str, asset_id: str, run_id: str | None, job_id: str | None,
         method: str, parameters: Mapping[str, Any], assemblies: Sequence[Mapping[str, Any]],
         decisions: Sequence[Mapping[str, Any]], metadata: Mapping[str, Any] | None = None,
+        worker_id: str | None = None, lease_token: str | None = None,
     ) -> dict[str, Any]:
+        if (worker_id is None) != (lease_token is None):
+            raise ValueError("worker_id and lease_token must be supplied together.")
+        if worker_id is not None and job_id is None:
+            raise ValueError("Fenced continuity publication requires job_id.")
         with self.connect() as connection:
             with connection.cursor() as cursor:
                 self._ensure_project_scope(cursor, project_id, asset_id=asset_id)
+                if worker_id is not None and lease_token is not None:
+                    # Continuity has no payload I/O. Acquire the fence before
+                    # rows reference the job so cancellation cannot race this
+                    # audit publication.
+                    self._assert_refinement_publication_claim(
+                        cursor,
+                        job_id=str(job_id),
+                        project_id=project_id,
+                        worker_id=worker_id,
+                        lease_token=lease_token,
+                    )
                 if job_id is not None:
                     cursor.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0));",
@@ -4974,9 +4990,13 @@ class PostgresRepository:
         refined_detection_count: int | None = None,
         unrefined_candidate_count: int | None = None,
         completed_at: datetime | None = None,
+        worker_id: str | None = None,
+        lease_token: str | None = None,
     ) -> int:
         if not frame_ids:
             return 0
+        if (worker_id is None) != (lease_token is None):
+            raise ValueError("worker_id and lease_token must be supplied together.")
         resolved_project_id = self._required_project_id(project_id, "upsert_frame_stage_status")
         normalized_status = self._normalize_frame_processing_status(status)
         stage_value = stage.value if isinstance(stage, PipelineStage) else str(stage)
@@ -4987,6 +5007,8 @@ class PostgresRepository:
         }
         if stage_value not in stage_map:
             raise ValueError("stage must be one of: preprocess_frames, segment, roi_refinement.")
+        if worker_id is not None and (job_id is None or stage_value != PipelineStage.ROI_REFINEMENT.value):
+            raise ValueError("Fenced frame status updates require an ROI refinement job.")
         status_column, job_column, completed_column = stage_map[stage_value]
         self.ensure_frame_status_rows(project_id=resolved_project_id, frame_ids=frame_ids)
         completed_value = completed_at
@@ -5034,6 +5056,23 @@ class PostgresRepository:
             params.extend([resolved_project_id, stage_value, job_id])
         with self.connect() as connection:
             with connection.cursor() as cursor:
+                if worker_id is not None and lease_token is not None:
+                    cursor.execute(
+                        f"""SELECT frame_id
+                            FROM {self.schema}.frame_processing_status
+                            WHERE project_id = %s AND frame_id = ANY(%s::uuid[])
+                            ORDER BY frame_id
+                            FOR NO KEY UPDATE""",
+                        (resolved_project_id, [str(frame_id) for frame_id in frame_ids]),
+                    )
+                    cursor.fetchall()
+                    self._assert_refinement_publication_claim(
+                        cursor,
+                        job_id=str(job_id),
+                        project_id=resolved_project_id,
+                        worker_id=worker_id,
+                        lease_token=lease_token,
+                    )
                 cursor.execute(
                     f"""
                     UPDATE {self.schema}.frame_processing_status AS frame_status

@@ -3,16 +3,21 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import uuid
 
+import pytest
+
 from Pelagia.config import RoiContinuityProcessingConfig
 from Pelagia.domain import (
     AssetKind,
     DetectionRecord,
     FrameRecord,
+    JobStatus,
+    PipelineStage,
     PlannedRun,
     RawAssetManifest,
     RunManifest,
 )
 from Pelagia.services.roi_connection_assessment import assess_refined_roi_connections
+from Pelagia.storage.postgres import RefinementPublicationLeaseLost
 from test_postgres import postgres_repo  # noqa: F401 -- shared live PostgreSQL fixture
 
 
@@ -184,3 +189,63 @@ def test_continuity_service_persists_only_selected_edge_link_without_payload_hyd
     assert len(assemblies) == 1
     assert assemblies[0]["metadata"]["segment_ids"] == [source_id, target_id]
     assert assemblies[0]["metadata"]["link_pairs"] == [[source_id, target_id]]
+
+
+def test_refinement_lease_loss_after_core_publication_blocks_continuity_and_status(postgres_repo):
+    project_id, run_id, asset_id, frames = _line_scan_asset(postgres_repo)
+    frame_id = str(frames[0]["id"])
+    record = _record(run_id=run_id, frame_id=frame_id, roi_index=1, x=40, y=90, width=20, height=10)
+    candidate = postgres_repo.replace_frame_detections(
+        run_id, [frame_id], [record], project_id=project_id,
+    )[0]
+    job = postgres_repo.create_job(
+        PipelineStage.ROI_REFINEMENT,
+        project_id=project_id,
+        run_id=run_id,
+        asset_id=asset_id,
+        payload={"detection_ids": [str(candidate["id"])]},
+    )
+    claimed = postgres_repo.claim_jobs("continuity-fence-worker", limit=1)[0]
+    claim = {
+        "worker_id": "continuity-fence-worker",
+        "lease_token": str(claimed["lease_token"]),
+    }
+
+    core = postgres_repo.upsert_refined_detections(
+        [(str(candidate["id"]), record)],
+        job_id=str(job["id"]),
+        project_id=project_id,
+        **claim,
+    )
+    assert len(core) == 1
+    assert postgres_repo.pause_job(str(job["id"]), project_id=project_id) is not None
+
+    with pytest.raises(RefinementPublicationLeaseLost):
+        postgres_repo.record_roi_continuity(
+            project_id=project_id,
+            asset_id=asset_id,
+            run_id=run_id,
+            job_id=str(job["id"]),
+            method="line_scan_continuity_v2",
+            parameters={},
+            assemblies=[],
+            decisions=[],
+            **claim,
+        )
+    with pytest.raises(RefinementPublicationLeaseLost):
+        postgres_repo.upsert_frame_stage_status(
+            project_id=project_id,
+            frame_ids=[frame_id],
+            stage=PipelineStage.ROI_REFINEMENT,
+            status=JobStatus.SUCCEEDED,
+            job_id=str(job["id"]),
+            **claim,
+        )
+
+    with postgres_repo.connect() as connection:
+        continuity_count = connection.execute(
+            f"SELECT COUNT(*) AS count FROM {postgres_repo.schema}.roi_continuity_runs "
+            "WHERE job_id = %s",
+            (job["id"],),
+        ).fetchone()["count"]
+    assert continuity_count == 0

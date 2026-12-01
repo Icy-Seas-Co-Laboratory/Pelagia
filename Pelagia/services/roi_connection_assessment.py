@@ -30,6 +30,8 @@ def assess_refined_roi_connections(
     defaults: RoiContinuityProcessingConfig,
     run_id: str | None = None,
     job_id: str | None = None,
+    worker_id: str | None = None,
+    lease_token: str | None = None,
 ) -> dict[str, Any]:
     """Recompute and persist line-scan continuity for the supplied assets.
 
@@ -75,6 +77,8 @@ def assess_refined_roi_connections(
             line_scan_declared=True,
             run_id=run_id,
             job_id=job_id,
+            worker_id=worker_id,
+            lease_token=lease_token,
         )
         summary["assessed_asset_count"] += 1
         summary["runs"].append(assessed)
@@ -91,6 +95,8 @@ def assess_asset_roi_connections(
     line_scan_declared: bool,
     run_id: str | None = None,
     job_id: str | None = None,
+    worker_id: str | None = None,
+    lease_token: str | None = None,
 ) -> dict[str, Any]:
     """Record selected links and a compact identity of the assessed input.
 
@@ -120,6 +126,9 @@ def assess_asset_roi_connections(
         "accepted_link_count": len(result.accepted_links),
         "assembly_count": len(result.assemblies),
     }
+    publication_claim = {}
+    if worker_id is not None or lease_token is not None:
+        publication_claim = {"worker_id": worker_id, "lease_token": lease_token}
     stored = repository.record_roi_continuity(
         project_id=project_id,
         asset_id=asset_id,
@@ -156,6 +165,7 @@ def assess_asset_roi_connections(
             "input_fingerprint": fingerprint,
             **counts,
         },
+        **publication_claim,
     )
     # A job retry may reuse its already-published run after more refinement has
     # arrived. Report that run's counts rather than the new calculation's counts.

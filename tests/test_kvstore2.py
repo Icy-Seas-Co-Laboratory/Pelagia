@@ -61,8 +61,11 @@ def test_connection_cache_evicts_least_recently_used(tmp_path):
 def test_connections_are_thread_isolated_and_closed_by_store(tmp_path):
     store = KVStore2(tmp_path / "store")
     path = store.root_path / "index.sqlite"
+    # Initialize WAL once before testing how worker threads cache open handles.
+    with store._connect(path):
+        pass
     handles = []
-    ready = threading.Barrier(3)
+    ready = threading.Barrier(3, timeout=10)
 
     def worker():
         with store._connect(path) as connection:

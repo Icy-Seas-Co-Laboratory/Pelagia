@@ -33,9 +33,8 @@ integration require separate verification.
   runs API, workers, PostgreSQL, SkerryKV, proxy, and optional Oracle services
   (`deploy/docker/compose.yaml`, `deploy/docker/README.md`). No `apps/web`, API
   client package, or `contracts/` existed at the baseline commit.
-- No root software license was found in the checkout. The
-  `CC-BY-4.0` value in `docs/metadata.example.toml` is example dataset metadata,
-  not a Pelagia software license.
+- No root software license was found in the checkout. The `CC-BY-4.0` value
+  in `docs/metadata.example.toml` applies to the example dataset metadata.
 
 ## Capability and parity inventory
 
@@ -49,10 +48,10 @@ integration require separate verification.
 | Exports and analysis | Durable ZIP exports, estimates, checksums, ROI/telemetry products | Shared query/transformation service, typed export specs, reproducibility manifests and seeded analysis | Frozen-input round trips, format validation and failure recovery |
 | Storage and archives | Hot/cold SkerryKV roles, verified migration and backup guidance, no automatic GC | Versioned project archive, catalog, restore/detach state machine, reference-aware cleanup | Corrupt/missing payload, interrupted restore, shared-reference tests |
 | API compatibility | Existing versionless routes and project authorization helpers | Versioned v2 resources, deterministic OpenAPI, generated client, legacy adapters, notifications | API contract diff and legacy route parity checks |
-| Web workspace | PelagiaView is external and documented; backend supports its existing workflows | Local `apps/web` SvelteKit workspace with persistent modes, shared query state, run and review vertical slice | Controlled browser fixture, deep links, auth/project switch, request coalescing |
+| Web workspace | PelagiaView is an external client of the backend | Local `apps/web` SvelteKit workspace with persistent modes, shared query state, run and review vertical slice | Controlled browser fixture, deep links, auth/project switch, request coalescing |
 | Deployment and operations | Compose and scripts cover backend, workers, Postgres, SkerryKV, proxy, sibling UI | Separate backend/web images, headless/standalone modes, upgrade/rollback and compatibility manifest | Build matrix, smoke tests, migration drill, no production detachment |
 | Security and project isolation | Project-scoped routes, storage references, and auth/session code exist | Audit every v2 resolver, selection, payload, job, archive, cache, and event path | Cross-project authorization tests and expired/revoked credential tests |
-| Licensing and distribution | No software license identified in checkout | Record owner decision before publishing or redistributing new web workspace | Explicit policy/ADR; do not infer from metadata examples |
+| Licensing and distribution | No software license identified in checkout | Record owner decision before publishing or redistributing new web workspace | Explicit software distribution policy |
 
 ## Phase acceptance matrix
 
@@ -61,11 +60,11 @@ integration require separate verification.
 | 0 Baseline | Tracker, capability inventory, migration/lineage ADR, isolated fixture, baseline test results | Complete within the repository scope | Verify live and browser dependencies during integration and cutover |
 | 1 Versioned products and runs | A/B/C runs coexist with exact IDs, reuse, experiment isolation, atomic promotion, retry/restart safety, legacy tests retained | Existing queue provides durable planning and execution | Fence refined-output publication, then add processing-run and generation persistence |
 | 2 API/query | Typed v2 resources, deterministic OpenAPI/client, frozen target selection, common filters, legacy adapters | Not implemented | Expose assets, generations, runs, profiles, UUID resolution, and selections over shared services |
-| 3 Web foundation | Connect, authenticate, switch project, browse assets, assemble basket, submit real run, inspect authoritative status without reload | Not implemented in this repo; sibling UI behavior unverified | Add local SvelteKit shell and API client against fixture API |
-| 4 Import/process | Supported sources register idempotently, provenance is exact, presets/revisions and promotion/recovery work | Backend ingestion/process capabilities exist; end-to-end parity unverified | Adapt existing ingestion and queue services to v2 runs and profiles |
+| 3 Web foundation | Connect, authenticate, switch project, browse assets, assemble basket, submit real run, inspect authoritative status without reload | Local workspace pending. Legacy browser parity unverified. | Add local SvelteKit shell and API client against fixture API |
+| 4 Import/process | Supported sources register idempotently, provenance is exact, presets/revisions and promotion/recovery work | Backend ingestion and processing available. End-to-end parity unverified. | Adapt existing ingestion and queue services to v2 runs and profiles |
 | 5 Review/datasets | Local/imported observations share model, annotations preserve history, masks revise safely, frozen datasets remain stable | Existing curation/Registry are separate but tested components | Define compatibility projection and migrate one annotation/review path |
-| 6 Export/analysis | Exports and plots use identical frozen query/transformation semantics, units, seeds, and artifact provenance | Export subsystem exists; shared analytical contract unverified | Extract typed selection/transformation service from export snapshot code |
-| 7 Archives | Verified archive round-trip preserves IDs, relationships, checksums, generations, annotations; interrupted/corrupt operations are recoverable | Backup and migration procedures exist; project archive state machine absent | Specify manifest/catalog and restore fixture before detach or cleanup |
+| 6 Export/analysis | Exports and plots use identical frozen query/transformation semantics, units, seeds, and artifact provenance | Export subsystem available. Shared analytical contract pending. | Extract typed selection/transformation service from export snapshot code |
+| 7 Archives | Verified archive round-trip preserves IDs, relationships, checksums, generations and annotations. Interrupted or corrupt operations are recoverable. | Backup and migration procedures available. Project archive lifecycle pending. | Specify manifest, catalog, and restore fixture before detach or cleanup |
 | 8 Scale/cutover | Measured benchmarks, accessibility, deployment smoke tests, rollback drills, parity inventory, documented limitations | Not evaluated | Benchmark representative fixtures and maintain v1 compatibility through cutover |
 
 ## Phase 0 evidence and blockers

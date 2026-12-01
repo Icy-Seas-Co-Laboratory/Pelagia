@@ -1,9 +1,8 @@
 # v2 migration plan
 
-This plan describes an additive migration from the current Pelagia schema to
-the v2 domain model. It is a design and operating guide. It does not claim that
-generation tables, experimental launches, or a complete historical backfill
-already exist.
+The additive migration from the legacy Pelagia schema begins with frozen
+processing intent. Generation tables, experimental execution, and historical
+lineage backfill are later checkpoints.
 
 ## Current schema and mutation boundary
 
@@ -20,8 +19,8 @@ Several existing paths mutate rows in place. `replace_frames()` deletes all
 frames for an asset before inserting a replacement set. Preprocessing,
 background processing, and storage re-encoding update columns on existing frame
 rows. Payload publication writes to the object store before inserting metadata.
-These paths remain legacy behavior during migration and must not be described as
-immutable generation publication.
+These mutable legacy paths require compatibility changes before they can
+publish immutable generations.
 
 ## Narrow Phase 1 seam
 
@@ -33,8 +32,9 @@ committed job output reuses the same output UUID.
 Migration `0042_processing_run_intents` adds run and target tables without
 backfilling legacy rows. It reuses the project-scoped source and acquisition keys
 from `0010_telemetry` and adds target indexes on the new table. Foreign key
-installation can briefly block writes to the referenced tables. It requires no
-legacy data rewrite. Frozen targets retain the registered checksum and size,
+installation can block concurrent writes to the referenced tables until the
+migration transaction commits. It requires no legacy data rewrite. Frozen
+targets retain the registered checksum and size,
 including a recorded `uncomputed` checksum. The asset deletion endpoint returns
 a conflict when a frozen target references that asset.
 
@@ -60,7 +60,7 @@ still require compatibility work.
    state.
 3. **Backfill in bounded batches.** Preserve every existing UUID. Map known
    acquisition/run and source relationships. Mark unavailable generation,
-   model, parameter, or source provenance as unknown rather than inferring it.
+   model, parameter, or source provenance as unknown.
    Record a migration batch/checksum and make each batch rerunnable.
 4. **Dual-read verification.** Compare legacy projections with the new indexed
    views for counts, IDs, project scope, payload references, and preferred
@@ -72,15 +72,13 @@ still require compatibility work.
 
 ## Rollback and recovery
 
-Schema rollback is not a prerequisite for deployment rollback. Additive tables
-and columns can remain unused if the application is reverted. Never delete
-backfilled rows or drop legacy columns as part of an application rollback.
+Application rollback can leave additive tables and columns in place. Retain
+backfilled rows and legacy columns during application rollback.
 After a failed batch, resume from its recorded cursor or quarantine the batch
 and reconcile counts, UUIDs, foreign keys, and payload checksums before retrying.
-After partial payload publication, mark unreferenced objects for existing
-reference-aware garbage collection; do not delete by age or by failed-job
-status alone. A migration that has written new scientific products must be
-forward-repaired or restored from a verified backup, not reversed by guessing.
+After partial payload publication, reclaim objects only after checking all
+references. Repair a migration that has written new scientific products in
+place or restore from a verified backup.
 
 ## Local verification
 

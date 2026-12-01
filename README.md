@@ -26,6 +26,7 @@ sealed-model inference while remaining a CPU-oriented service.
   [End-User Operations Guide](docs/end-user-support.md).
 - **Develop or extend Pelagia:** start with the [architecture](docs/developer-reference.md#system-architecture),
   [configuration](docs/developer-reference.md#configuration), and [developer reference](docs/index.md#developer-reference).
+- Follow the [v2 implementation status and validation commands](docs/v2/implementation-status.md).
 
 ## How the repositories fit together
 

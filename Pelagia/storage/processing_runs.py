@@ -72,6 +72,7 @@ class ProcessingRunRepository:
         resolved_config: Mapping[str, Any],
         asset_ids: Sequence[UUID | str],
     ) -> UUID:
+        """Persist resolved intent and registered asset metadata in one transaction."""
         project = _uuid(project_id, name="project_id")
         request = _uuid(request_id, name="request_id")
         if not isinstance(pipeline_version, str):

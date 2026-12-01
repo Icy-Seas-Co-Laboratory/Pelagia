@@ -315,7 +315,7 @@ class Worker:
                 )
                 if completed is None and lease_token:
                     get_core_logger("worker").warning(
-                        "Worker %s lost lease before completing job %s; output was not published.",
+                        "Worker %s lost lease before recording completion of job %s.",
                         self.worker_id,
                         job_id,
                     )

@@ -8,6 +8,7 @@ from Pelagia.domain import DetectionRecord, FrameRecord, PipelineStage
 from Pelagia.processing.frame_model import FrameData
 from Pelagia.processing.detection_refinement import RoiRefinementPrediction
 from Pelagia.services.context import AppContext
+from Pelagia.storage.postgres import RefinementPublicationLeaseLost
 from Pelagia.workers.handlers import (
     HandlerRegistry,
     background_frames_handler,
@@ -21,7 +22,7 @@ from Pelagia.workers.handlers import (
 )
 from Pelagia.workers.worker import Worker
 from Pelagia.workers.memory import MemoryAvailability
-from Pelagia.workers.progress import JobPauseRequested, JobProgressReporter
+from Pelagia.workers.progress import JobLeaseLost, JobPauseRequested, JobProgressReporter
 from Pelagia.workers.runtime import worker_runtime_profile
 
 
@@ -2013,6 +2014,39 @@ def test_queued_refinement_stores_rows_before_continuity_failure(monkeypatch):
     assert repo.refined_detections[0][0][0] == "det-1"
 
 
+def test_roi_refinement_handler_stops_after_post_publication_lease_loss(monkeypatch):
+    repo = FakeRepository()
+    context = make_context(repo)
+
+    def lose_lease(**_kwargs):
+        raise RefinementPublicationLeaseLost("refinement publication lease lost")
+
+    monkeypatch.setattr("Pelagia.workers.handlers.assess_refined_roi_connections", lose_lease)
+
+    with pytest.raises(JobLeaseLost, match="refinement publication lease lost"):
+        roi_refinement_handler(
+            {
+                "id": "job-fenced-refinement",
+                "_worker_id": "worker-1",
+                "_lease_token": "lease-1",
+                "project_id": "project-1",
+                "stage": PipelineStage.ROI_REFINEMENT.value,
+                "run_id": "run-1",
+                "asset_id": "asset-1",
+                "payload": {
+                    "detection_ids": ["det-1"],
+                    "method": "identity",
+                    "allow_frame_expansion": False,
+                    "encoding": "raw",
+                },
+            },
+            context,
+        )
+
+    assert len(repo.refined_detections) == 1
+    assert [update["status"] for update in repo.frame_stage_status_updates] == ["working"]
+
+
 def test_roi_refinement_handler_preserves_project_id():
     repo = FakeRepository()
     context = make_context(repo).for_project("project-1")
@@ -2047,6 +2081,8 @@ def test_roi_refinement_handler_preserves_project_id():
             "stage": PipelineStage.ROI_REFINEMENT.value,
             "status": "working",
             "job_id": "job-refine",
+            "worker_id": "worker-refine",
+            "lease_token": "lease-refine",
         },
         {
             "project_id": "project-1",
@@ -2054,6 +2090,8 @@ def test_roi_refinement_handler_preserves_project_id():
             "stage": PipelineStage.ROI_REFINEMENT.value,
             "status": "succeeded",
             "job_id": "job-refine",
+            "worker_id": "worker-refine",
+            "lease_token": "lease-refine",
         },
     ]
     assert repo.frame_status_count_refreshes == [

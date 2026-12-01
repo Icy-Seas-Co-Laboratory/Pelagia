@@ -1,6 +1,6 @@
 # ADR 0001 — Asset-stage generations and legacy provenance
 
-Status: accepted for implementation design.
+Accepted for implementation design.
 
 ## Decision
 
