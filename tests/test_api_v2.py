@@ -1,0 +1,77 @@
+"""Exercise the v2 contract with real authorization, persistence and worker execution."""
+
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from Pelagia.api.routes.v2 import router
+from Pelagia.domain import PipelineStage
+from Pelagia.services.context import AppContext
+from test_postgres import postgres_repo  # noqa: F401 -- shared isolated PostgreSQL fixture
+from test_refinement_generations import _candidate, _worker
+
+
+def _authorization(repository, project_id, role):
+    user = repository.create_user(f"v2-{role}-{uuid4()}", password="test-password")
+    repository.add_project_member(str(user["id"]), str(project_id), role=role)
+    session = repository.create_session(str(user["id"]), str(project_id))
+    return {"Authorization": f"Bearer {session['token']}"}
+
+
+def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
+    project, asset, _, _ = _candidate(postgres_repo)
+    other_project = postgres_repo.create_project("v2-other-project")["id"]
+    manager = _authorization(postgres_repo, project, "manager")
+    viewer = _authorization(postgres_repo, project, "viewer")
+    other = _authorization(postgres_repo, other_project, "manager")
+    app = FastAPI()
+    app.include_router(router)
+    app.state.context = AppContext(config=postgres_repo.config, repository=postgres_repo)
+    client = TestClient(app)
+
+    assert client.get("/v2/projects/current").status_code == 401
+    assert client.get("/v2/projects/current", headers=viewer).json()["id"] == str(project)
+    asset_page = client.get("/v2/assets?limit=1", headers=viewer).json()
+    assert [item["id"] for item in asset_page["assets"]] == [str(asset)]
+    assert asset_page["next_after_id"] is None
+    assert client.get("/v2/assets", headers=other).json()["assets"] == []
+
+    request = {"request_id": str(uuid4()), "asset_ids": [str(asset)], "policy": "experiment"}
+    assert client.post("/v2/processing-runs", headers=viewer, json=request).status_code == 403
+    selected_elsewhere = client.post("/v2/processing-runs", headers=other, json=request)
+    assert selected_elsewhere.status_code == 422
+    accepted = client.post("/v2/processing-runs", headers=manager, json=request)
+    assert accepted.status_code == 202, accepted.text
+    assert client.post("/v2/processing-runs", headers=manager, json=request).json() == accepted.json()
+    assert client.post(
+        "/v2/processing-runs", headers=manager, json={**request, "policy": "refresh"},
+    ).status_code == 409
+
+    run_id = accepted.json()["id"]
+    run_path = f"/v2/processing-runs/{run_id}"
+    assert client.get(run_path, headers=other).status_code == 404
+    [created] = client.get(run_path, headers=viewer).json()["generations"]
+    assert created["completed_at"] is None
+    assert created["job_status"] == "queued"
+    assert client.post(f"{run_path}/actions/pause", headers=viewer).status_code == 403
+    assert client.post(f"{run_path}/actions/pause", headers=manager).json()["affected_jobs"] == 1
+    assert client.post(f"{run_path}/actions/resume", headers=manager).json()["affected_jobs"] == 1
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+
+    [completed] = client.get(run_path, headers=viewer).json()["generations"]
+    assert completed["id"] == created["id"]
+    assert completed["job_status"] == "succeeded"
+    assert completed["completed_at"] is not None
+    observations = f"/v2/generations/{completed['id']}/observations"
+    assert client.get(observations, headers=other).status_code == 404
+    [output] = client.get(observations, headers=viewer).json()["observations"]
+    identity = client.get(f"/v2/resolve/{output['id']}", headers=viewer).json()
+    assert identity["kind"] == "observation"
+    assert client.get(identity["path"], headers=viewer).json() == output
+
+    preference = f"/v2/profiles/production/assets/{asset}"
+    assert client.get(preference, headers=viewer).json()["revision"] == 0
+    promotion = {"generation_id": completed["id"], "expected_revision": 0}
+    assert client.put(preference, headers=viewer, json=promotion).status_code == 403
+    assert client.put(preference, headers=manager, json=promotion).json()["revision"] == 1

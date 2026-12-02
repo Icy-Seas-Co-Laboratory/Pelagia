@@ -1,0 +1,13 @@
+{
+  "name": "pelagia-workspace",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "contracts:generate": ".venv/bin/python scripts/export_v2_openapi.py && openapi-typescript contracts/pelagia-v2.openapi.json -o packages/api-client/src/generated.ts",
+    "contracts:check": ".venv/bin/python scripts/export_v2_openapi.py --check && openapi-typescript contracts/pelagia-v2.openapi.json -o packages/api-client/src/generated.ts --check"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.10.1",
+    "typescript": "5.9.3"
+  }
+}

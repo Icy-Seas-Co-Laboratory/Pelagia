@@ -9,6 +9,7 @@ from ..services.context import AppContext
 from ..storage.output import OutputStore
 from ..version import __version__
 from .routes import assets, auth, collections, curation, detections, exports, frame, health, ingestion, jobs, kvstore, live, live_preview, live_sandbox, logs, models, processing, processing_status, registry, roi_refinement, runs, segmentation, system, telemetry, workers
+from .routes import v2
 
 
 def create_app(config: CoreConfig | None = None):
@@ -125,6 +126,7 @@ def create_app(config: CoreConfig | None = None):
         roi_refinement,
         registry,
         telemetry,
+        v2,
     ):
         if route_module.router is not None:
             app.include_router(route_module.router)

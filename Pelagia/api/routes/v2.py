@@ -1,0 +1,269 @@
+"""Project-scoped API for the first versioned processing pipeline."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+
+try:
+    from fastapi import APIRouter, HTTPException, Query, Request
+    from pydantic import BaseModel, ConfigDict, Field
+except ImportError:  # pragma: no cover
+    router = None
+else:
+    from ...services.refinement_runs import (
+        MAX_VERSIONED_REFINEMENT_ASSETS, VERSIONED_REFINEMENT_PIPELINE_VERSION, RefinementRunService,
+    )
+    from ...storage.processing_runs import ProcessingRunConflict, ProcessingRunRepository
+    from ...storage.refinement_generations import RefinementGenerationRepository
+    from ...storage.refinement_profile import RefinementProfileRepository
+    from ..auth import require_project_manager, require_project_read, require_project_write
+    from ._common import get_repository
+
+    router = APIRouter(prefix="/v2", tags=["v2"])
+
+    class Capabilities(BaseModel):
+        version: Literal[2] = 2
+        pipelines: list[str]
+
+    class Project(BaseModel):
+        id: UUID
+        project_key: str
+        project_name: str
+        role: str
+
+    class AssetSummary(BaseModel):
+        id: UUID
+        acquisition_run_id: UUID
+        filename: str
+        kind: str
+        collections: list[str]
+        size_bytes: int
+        revision: int | None
+        preferred_generation_id: UUID | None
+
+    class AssetPage(BaseModel):
+        assets: list[AssetSummary]
+        next_after_id: UUID | None
+
+    class SubmitRun(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        request_id: UUID
+        asset_ids: list[UUID] = Field(min_length=1, max_length=MAX_VERSIONED_REFINEMENT_ASSETS)
+        policy: Literal["complete", "refresh", "reprocess", "experiment"] = "complete"
+
+    class RunAccepted(BaseModel):
+        id: UUID
+
+    class Generation(BaseModel):
+        id: UUID
+        asset_id: UUID
+        processing_run_id: UUID
+        fingerprint: str
+        job_id: UUID | None = None
+        job_status: str | None = None
+        completed_at: datetime | None
+
+    class ProcessingRun(BaseModel):
+        id: UUID
+        request_id: UUID
+        pipeline_version: str
+        resolved_config: dict[str, Any]
+        created_at: datetime
+        generations: list[Generation]
+
+    class Target(BaseModel):
+        asset_id: UUID
+        acquisition_run_id: UUID
+        source_checksum: str
+        source_size_bytes: int
+
+    class RunTargets(BaseModel):
+        targets: list[Target]
+
+    class RunActionResult(BaseModel):
+        affected_jobs: int
+
+    class Observation(BaseModel):
+        id: UUID
+        generation_id: UUID
+        candidate_detection_id: UUID
+        frame_id: UUID
+        bbox_x: int
+        bbox_y: int
+        bbox_w: int
+        bbox_h: int
+        area: float | None
+        refinement_method: str
+
+    class ObservationPage(BaseModel):
+        observations: list[Observation]
+        next_after_id: UUID | None
+
+    class ProfilePreference(BaseModel):
+        asset_id: UUID
+        revision: int
+        generation_id: UUID | None
+        promoted_at: datetime | None = None
+
+    class PromoteGeneration(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        generation_id: UUID
+        expected_revision: int = Field(ge=0)
+
+    class ResolvedIdentity(BaseModel):
+        id: UUID
+        kind: Literal["asset", "processing_run", "generation", "observation"]
+        path: str
+
+    def _project_id(request: Request) -> UUID:
+        return UUID(require_project_read(request).project_id)
+
+    def _missing() -> HTTPException:
+        return HTTPException(status_code=404, detail="Resource unavailable in this project.")
+
+    @router.get("/capabilities", response_model=Capabilities)
+    def capabilities() -> Capabilities:
+        return Capabilities(pipelines=[VERSIONED_REFINEMENT_PIPELINE_VERSION])
+
+    @router.get("/projects/current", response_model=Project)
+    def current_project(request: Request) -> dict:
+        auth = require_project_read(request)
+        project = get_repository(request).get_project(auth.project_id)
+        if project is None:
+            raise _missing()
+        return {**project, "role": auth.role or "viewer"}
+
+    @router.get("/assets", response_model=AssetPage)
+    def list_assets(request: Request, after_id: UUID | None = None, limit: int = Query(50, ge=1, le=250)) -> dict:
+        project = _project_id(request)
+        rows = RefinementProfileRepository(get_repository(request)).list_assets(
+            project_id=project, after_id=after_id, limit=limit + 1,
+        )
+        return {"assets": rows[:limit], "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+    @router.post("/processing-runs", response_model=RunAccepted, status_code=202)
+    def submit_run(request: Request, body: SubmitRun) -> RunAccepted:
+        auth = require_project_write(request)
+        try:
+            run_id = RefinementRunService(get_repository(request)).submit(
+                project_id=auth.project_id, request_id=body.request_id, asset_ids=body.asset_ids,
+                policy=body.policy, submitted_by_user_id=auth.user_id, submitted_by_username=auth.username,
+            )
+        except ProcessingRunConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return RunAccepted(id=run_id)
+
+    @router.get("/processing-runs/{run_id}", response_model=ProcessingRun)
+    def get_run(request: Request, run_id: UUID) -> dict:
+        project = _project_id(request)
+        repository = get_repository(request)
+        run = ProcessingRunRepository(repository).get(run_id, project_id=project)
+        if run is None:
+            raise _missing()
+        return {**run, "generations": RefinementGenerationRepository(repository).list_for_run(run_id, project_id=project)}
+
+    @router.get("/processing-runs/{run_id}/targets", response_model=RunTargets)
+    def run_targets(request: Request, run_id: UUID) -> dict:
+        project = _project_id(request)
+        runs = ProcessingRunRepository(get_repository(request))
+        if runs.get(run_id, project_id=project) is None:
+            raise _missing()
+        return {"targets": runs.list_targets(run_id, project_id=project)}
+
+    @router.post("/processing-runs/{run_id}/actions/{action}", response_model=RunActionResult)
+    def control_run(
+        request: Request, run_id: UUID, action: Literal["pause", "resume", "cancel", "retry"],
+    ) -> RunActionResult:
+        auth = require_project_write(request)
+        repository = get_repository(request)
+        if ProcessingRunRepository(repository).get(run_id, project_id=auth.project_id) is None:
+            raise _missing()
+        generations = RefinementGenerationRepository(repository).list_for_run(run_id, project_id=auth.project_id)
+        job_ids = [str(row["job_id"]) for row in generations if row["processing_run_id"] == run_id and row["job_id"]]
+        if not job_ids:
+            return RunActionResult(affected_jobs=0)
+        scope = {"project_id": auth.project_id, "reason": "versioned_processing_run"}
+        if action == "pause":
+            result = repository.pause_jobs(job_ids=job_ids, **scope)
+            affected = result["paused_count"] + result["pause_requested_count"]
+        elif action == "resume":
+            affected = repository.resume_jobs(job_ids=job_ids, **scope)["resumed_count"]
+        elif action == "cancel":
+            affected = repository.cancel_jobs(job_ids=job_ids, **scope)["cancelled_count"]
+        else:
+            affected = sum(repository.retry_job(job_id, **scope) is not None for job_id in job_ids)
+        return RunActionResult(affected_jobs=affected)
+
+    @router.get("/generations/{generation_id}", response_model=Generation)
+    def get_generation(request: Request, generation_id: UUID) -> dict:
+        generation = RefinementGenerationRepository(get_repository(request)).get(
+            generation_id, project_id=_project_id(request),
+        )
+        if generation is None:
+            raise _missing()
+        return generation
+
+    @router.get("/generations/{generation_id}/observations", response_model=ObservationPage)
+    def observations(
+        request: Request, generation_id: UUID, after_id: UUID | None = None,
+        limit: int = Query(50, ge=1, le=100),
+    ) -> dict:
+        project = _project_id(request)
+        generations = RefinementGenerationRepository(get_repository(request))
+        if generations.get(generation_id, project_id=project) is None:
+            raise _missing()
+        rows = generations.list_outputs(generation_id, project_id=project, after_id=after_id, limit=limit + 1)
+        return {"observations": rows[:limit], "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+    @router.get("/observations/{observation_id}", response_model=Observation)
+    def get_observation(request: Request, observation_id: UUID) -> dict:
+        observation = RefinementGenerationRepository(get_repository(request)).get_output(
+            observation_id, project_id=_project_id(request),
+        )
+        if observation is None:
+            raise _missing()
+        return observation
+
+    @router.get("/profiles/production/assets/{asset_id}", response_model=ProfilePreference)
+    def get_preference(request: Request, asset_id: UUID) -> dict:
+        project = _project_id(request)
+        repository = get_repository(request)
+        if repository.get_asset(str(asset_id), project_id=str(project)) is None:
+            raise _missing()
+        preference = RefinementProfileRepository(repository).preferred(project_id=project, asset_id=asset_id)
+        return preference or {"asset_id": asset_id, "revision": 0, "generation_id": None}
+
+    @router.put("/profiles/production/assets/{asset_id}", response_model=ProfilePreference)
+    def promote(request: Request, asset_id: UUID, body: PromoteGeneration) -> dict:
+        auth = require_project_manager(request)
+        profiles = RefinementProfileRepository(get_repository(request))
+        try:
+            return profiles.promote(
+                project_id=UUID(auth.project_id), asset_id=asset_id, generation_id=body.generation_id,
+                expected_revision=body.expected_revision, promoted_by=auth.user_id,
+            )
+        except KeyError as exc:
+            raise _missing() from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/resolve/{record_id}", response_model=ResolvedIdentity)
+    def resolve(request: Request, record_id: UUID) -> ResolvedIdentity:
+        project = _project_id(request)
+        repository = get_repository(request)
+        generations = RefinementGenerationRepository(repository)
+        if generations.get_output(record_id, project_id=project) is not None:
+            return ResolvedIdentity(id=record_id, kind="observation", path=f"/v2/observations/{record_id}")
+        if generations.get(record_id, project_id=project) is not None:
+            return ResolvedIdentity(id=record_id, kind="generation", path=f"/v2/generations/{record_id}")
+        if ProcessingRunRepository(repository).get(record_id, project_id=project) is not None:
+            return ResolvedIdentity(id=record_id, kind="processing_run", path=f"/v2/processing-runs/{record_id}")
+        if repository.get_asset(str(record_id), project_id=str(project)) is not None:
+            return ResolvedIdentity(id=record_id, kind="asset", path=f"/assets/{record_id}")
+        raise _missing()

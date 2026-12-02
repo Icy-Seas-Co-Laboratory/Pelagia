@@ -1,0 +1,10 @@
+{
+  "name": "@pelagia/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "check": "tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler src/index.ts"
+  }
+}

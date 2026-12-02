@@ -20,7 +20,7 @@ Two full-suite attempts were stopped after a SQLite thread-isolation test hung d
 | --- | --- | --- |
 | 0. Baseline and migration design | Repository baseline complete | Live dependency, legacy browser, and representative-scale checks remain open. |
 | 1. Versioned products and declarative runs | Identity refinement verified | Generalize to the remaining production stages and migrate legacy lineage. |
-| 2. API and frozen selections | Pending | Typed reads and submissions need durable run and generation identities. |
+| 2. API and frozen selections | Identity-refinement contract verified | Extend query selections, pipeline capabilities, and notification support. |
 | 3. Persistent workspace | Pending | Verify the first browser workflow against the real v2 API. |
 | 4. Import and Process | Pending | Port source discovery, registration and processing controls against tested services. |
 | 5. Review and datasets | Pending | Unify curation and Registry while preserving reviewed identities and frozen revisions. |
@@ -54,3 +54,14 @@ schema replay test caught a duplicate table during an empty migration-ledger
 reset. Migration `0044` now tolerates that supported replay.
 
 [Supported processing lifecycle](processing-lifecycle.md)
+
+## Phase 2 checkpoint
+
+Typed v2 resources cover project scope, keyset asset and observation lists,
+processing-run submissions and controls, retained generations, and Production
+promotion. `./scripts/test_with_postgres.sh -q tests/test_api_v2.py
+tests/test_api.py` passed 209 tests. The v2 integration test exercises a real
+worker run, same-project reads, and cross-project and role denials.
+`npm run contracts:check` and the API client TypeScript check both passed.
+
+[API v2 contract](api-contract.md)
