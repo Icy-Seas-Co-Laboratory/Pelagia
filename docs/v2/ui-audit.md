@@ -134,3 +134,78 @@ once. These timings cover one local run against the fixture.
   status, and the remaining Import, Process and Export workflows in the matrix.
 - Large-catalog testing over a production-like network, calibrated-image
   fixtures, and visual coverage of error and empty states across the other modes.
+
+## Browser review against the proposed workbench
+
+On December 1, 2026, the computer-use plugin opened the local v2 preview in
+Vivaldi and exercised all four modes against the 36-ROI microscopy fixture.
+Review was inspected in light and dark themes. This pass covered desktop
+interaction and previews. The previous Chrome acceptance above covers narrow
+layout and the automated write and download flows.
+
+### Observations from the running app
+
+- **Import.** Opening a configured root and choosing a test image sequence
+  produced a verified source preview with a SHA-256 checksum. The page is a
+  centered form with two cards. An image preview would make the result easier
+  to recognize before registration.
+- **Processing.** The asset checkbox populated the run basket. Build Run
+  correctly previewed one reused generation with 36 candidate inputs and no
+  new jobs. The basket survived navigation away and back. It occupies a
+  full-width text panel below the table and separate from the image workspace.
+- **Review.** Fit tiles showed consistent stages. Original pixels switched the
+  packing, and the scale moved to 110%. A checked ROI stayed selected when
+  switching to Table. Dragging the inspector divider changed its width from
+  320 to 387 CSS pixels. The viewer drew a 31.0 px measurement, toggled the
+  mask, displayed 1:1, navigated to another ROI, and returned focus to the
+  opener on Escape. Human annotation and preferred generation context were
+  visible in the inspector and toolbar.
+- **Export.** The Review action carried the generation into Export. Its preview
+  returned an observation count and fixed area bins, and offered a geometry
+  ZIP. Selection, transformation, and format were a single fixed flow.
+- **Login and shell.** Sign-in and the default instance health check worked.
+  Mode changes kept the session. The active project, theme, inversion, and
+  logout use the header. Connection status and queue counts are separate
+  indicators, and the latter sits in a window-wide footer.
+
+### Workflow gaps to address first
+
+1. **Make Export scope visible before preview.** With one ROI checked, the
+   Review action still previewed all 36 observations. The link passes the
+   generation ID, so the result is valid for that generation. Make the full
+   generation and checked selection explicit choices with counts. Use a
+   project-scoped frozen selection for reproducible partial exports. Offer
+   product-appropriate transformations and compatible outputs such as SQLite,
+   XLSX, JSON, and archives as independent decisions.
+2. **Carry inspection intent between ROIs.** The viewer went from 100% on one
+   crop to 1,230% Fit on the next. Keep the chosen Fit or 1:1 mode when stepping
+   through a sequence. Preserve manual zoom only where meaningful. In Original
+   pixels, retain a compact ROI identifier alongside each image. Fit already
+   shows a caption. Use the same human-readable ROI index in Gallery, Table,
+   and the inspector, with the UUID available as provenance.
+3. **Give all modes the same workbench structure.** Keep the center surface for
+   scientific entities, reuse the category rail and context inspector, and
+   anchor the lower pane to the workspace. Processing can use that pane for a
+   thumbnail basket and Import for a source preview. Put system status, theme,
+   and inversion in the rail footer, and use the header for mode, project, and
+   account controls. The current palette carries across modes. The layout still
+   changes from an image-led workspace in Review to form or table pages in the
+   other modes.
+4. **Give Review and Export one scientific scope.** Add frame and asset browsing,
+   a time-ordered filmstrip, and telemetry, depth, and population plots that
+   follow the same scope, selection, and focused item. Extend the server query
+   contract for filters, units, timestamps, and stable ordering so the backend
+   defines the full dataset. Unify human labels, taxonomy, and model evidence
+   while keeping production outputs identifiable.
+
+### Architecture and acceptance boundaries
+
+| Criterion | Current evidence and remaining work |
+| --- | --- |
+| Pipeline and reprocessing | The browser preview confirmed reuse of compatible results. The v2 backend can freeze an identity-refinement run and retain experimental generations. Building from extraction or segmentation, named presets, stage choices, and run priorities are still needed for the proposed workflow. [Processing lifecycle](processing-lifecycle.md) |
+| Specialized workbenches | Image inspection and run preview have dedicated dialogs. Import preview is inline. Ingestion, Explorer, and preset and pipeline configuration need focused workspaces. Persistent geometry edits and calibrated measurements remain open. |
+| Annotation, storage, and provenance | The PostgreSQL-backed v2 flow exposes preferred and retained generation UUIDs, run lineage, and human annotations. Registry migration, unified evidence and taxonomy, and explicit SQLite interchange from the workspace remain open. [Implementation status](implementation-status.md) |
+| Multi-instance connectivity | The login form exposes a URL field and the default instance reported available. The server supplies configured URLs, and the browser keeps manually entered addresses. Named, centrally managed entries and a clear connection-management flow remain open. |
+| Compatibility and modularity | The modular monorepo has an optional web app and a generated `/v2` client alongside legacy endpoints. This browser pass used one local v2 instance. Legacy and multi-instance compatibility require separate verification. [API contract](api-contract.md) |
+| Archival | Review exposes retained payload verification. Complete project manifests, verified isolated restoration, and cold-storage detachment still require implementation and validation. [Storage and archives](storage-and-archives.md) |
+| Responsiveness | The local fixture was responsive in the browser, and the earlier 240-ROI measurement is documented above. Large operational catalogs still need server-side query and selection tests with production-like storage and network conditions. |
