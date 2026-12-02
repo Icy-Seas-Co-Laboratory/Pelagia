@@ -189,6 +189,38 @@
         "title": "Capabilities",
         "type": "object"
       },
+      "CropRegion": {
+        "properties": {
+          "height": {
+            "exclusiveMinimum": 0.0,
+            "title": "Height",
+            "type": "integer"
+          },
+          "width": {
+            "exclusiveMinimum": 0.0,
+            "title": "Width",
+            "type": "integer"
+          },
+          "x": {
+            "minimum": 0.0,
+            "title": "X",
+            "type": "integer"
+          },
+          "y": {
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "title": "CropRegion",
+        "type": "object"
+      },
       "Generation": {
         "properties": {
           "asset_id": {
@@ -393,6 +425,16 @@
             "title": "Bbox H",
             "type": "integer"
           },
+          "bbox_in_crop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CropRegion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "bbox_w": {
             "title": "Bbox W",
             "type": "integer"
@@ -425,9 +467,42 @@
             "title": "Id",
             "type": "string"
           },
+          "image_height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Height"
+          },
+          "image_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Width"
+          },
           "refinement_method": {
             "title": "Refinement Method",
             "type": "string"
+          },
+          "roi_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Index"
           }
         },
         "required": [
@@ -2031,7 +2106,7 @@
     },
     "/v2/observations/{observation_id}/image": {
       "get": {
-        "description": "Return a maximum-512px PNG preview without exposing object-store references.",
+        "description": "Return a bounded PNG preview or an explicitly requested original-size rendition.",
         "operationId": "observation_image_v2_observations__observation_id__image_get",
         "parameters": [
           {
@@ -2069,10 +2144,28 @@
               "title": "Max Edge",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "original",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Original",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
           "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "422": {

@@ -1,30 +1,56 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import type { PelagiaClient } from '@pelagia/api-client';
-	import { queueThumbnail } from './thumbnailPool';
+	import { galleryImage } from './thumbnailPool';
 
 	let {
 		observationId,
+		domId,
+		roiIndex = null,
 		area,
+		imageWidth = null,
+		imageHeight = null,
 		client,
 		signal,
 		selected = false,
+		focused = false,
+		tabbable = false,
 		inverted = false,
+		compact = false,
+		requestOriginal = false,
 		onselect,
+		oninspect,
+		onnavigate,
 	}: {
 		observationId: string;
+		domId?: string;
+		roiIndex?: number | null;
 		area: number | null;
+		imageWidth?: number | null;
+		imageHeight?: number | null;
 		client: PelagiaClient | null;
 		signal: AbortSignal;
 		selected?: boolean;
+		focused?: boolean;
+		tabbable?: boolean;
 		inverted?: boolean;
-		onselect: () => void;
+		compact?: boolean;
+		/** Only set in original-pixel packing; stays bounded to visible tiles. */
+		requestOriginal?: boolean;
+		onselect: (event: MouseEvent) => void;
+		oninspect?: () => void;
+		onnavigate: (event: KeyboardEvent) => void;
 	} = $props();
 
 	let host = $state<HTMLElement>();
 	let visible = $state(false);
 	let imageUrl = $state<string | null>(null);
 	let failed = $state(false);
+	let retryNumber = $state(0);
+	let nativeUnavailable = $state(false);
+	let loadedNative = $state<boolean | null>(null);
+
+	const requestingNative = $derived(requestOriginal && !nativeUnavailable);
 
 	$effect(() => {
 		if (!host) return;
@@ -41,46 +67,90 @@
 			if (imageUrl) URL.revokeObjectURL(imageUrl);
 			imageUrl = null;
 			failed = false;
+			nativeUnavailable = false;
 			return;
 		}
-		if (!client || imageUrl || failed) return;
+		if (!client || failed) return;
+		if (imageUrl && loadedNative === requestingNative) return;
+		if (imageUrl) {
+			URL.revokeObjectURL(imageUrl);
+			imageUrl = null;
+		}
 		const controller = new AbortController();
 		const requestSignal = AbortSignal.any([signal, controller.signal]);
-		void queueThumbnail(requestSignal, () => client.observationThumbnail(observationId, requestSignal))
+		const retry = retryNumber;
+		void galleryImage(client, observationId, requestingNative, requestSignal)
 			.then((blob) => {
-				if (!requestSignal.aborted) imageUrl = URL.createObjectURL(blob);
+				if (!requestSignal.aborted && retry === retryNumber) {
+					imageUrl = URL.createObjectURL(blob);
+					loadedNative = requestingNative;
+				}
 			})
 			.catch(() => {
-				if (!requestSignal.aborted) failed = true;
+				if (!requestSignal.aborted && retry === retryNumber) {
+					if (requestingNative) {
+						nativeUnavailable = true;
+						retryNumber += 1;
+					} else failed = true;
+				}
 			});
 		return () => controller.abort();
 	});
 
 	onDestroy(() => { if (imageUrl) URL.revokeObjectURL(imageUrl); });
+
+	function retry(event: Event): void {
+		event.stopPropagation();
+		failed = false;
+		retryNumber += 1;
+	}
+
+	function activate(event: MouseEvent): void {
+		if (failed) retry(event);
+		else onselect(event);
+	}
+
+	function keydown(event: KeyboardEvent): void {
+		if (failed && (event.key === 'Enter' || event.key === ' ')) {
+			event.preventDefault();
+			retry(event);
+			return;
+		}
+		if (event.key === 'Enter' && oninspect) {
+			event.preventDefault();
+			oninspect();
+		} else onnavigate(event);
+	}
 </script>
 
-<button bind:this={host} class:selected type="button" aria-pressed={selected} aria-label={`Open ROI tile ${observationId}`} onclick={onselect}>
+<button bind:this={host} id={domId} style:--source-width={imageWidth ?? 1} style:--source-height={imageHeight ?? 1} class:selected class:focused class:compact type="button" tabindex={tabbable ? 0 : -1} aria-pressed={selected} aria-label={failed ? `Retry ROI ${observationId} preview` : `ROI ${observationId}`} onclick={activate} onkeydown={keydown} ondblclick={() => oninspect?.()}>
 	<span class="image-stage">
 		{#if imageUrl}
-			<img src={imageUrl} alt={`ROI ${observationId}`} style:filter={inverted ? 'invert(1)' : undefined} />
+			<img src={imageUrl} alt={`ROI ${observationId}`} decoding="async" style:filter={inverted ? 'invert(1)' : undefined} />
 		{:else if failed}
-			<span class="unavailable">Preview unavailable</span>
+			<span class="unavailable">Preview unavailable <span>Activate to retry</span></span>
 		{:else}
 			<span class="skeleton" aria-hidden="true"></span>
 		{/if}
 	</span>
-	<span class="caption">ROI {observationId.slice(-8)}{#if area !== null}<small>{area.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²</small>{/if}</span>
+	{#if compact && imageUrl && !loadedNative}<span class="resolution" title="Thumbnail proxy; open the viewer for the original-size image.">Proxy</span>{/if}
+	{#if !compact}<span class="caption"><strong>ROI {roiIndex ?? observationId.slice(-8)}</strong>{#if area !== null}<small>{area.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²</small>{/if}</span>{/if}
 </button>
 
 <style>
 	button { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--wb-divider-strong); border-radius: var(--wb-radius-control); background: var(--wb-surface); color: var(--wb-text); cursor: pointer; padding: 0; text-align: left; }
-	button:hover, button.selected { border-color: var(--wb-accent, #5dc7d9); box-shadow: 0 0 0 2px var(--wb-accent-soft, rgb(93 199 217 / .18)); }
-	.image-stage { display: block; width: 100%; aspect-ratio: 1; background: var(--wb-stage); }
-	img { width: 100%; height: 100%; object-fit: contain; display: block; }
-	.caption { display: grid; padding: .35rem .45rem; font-size: var(--wb-font-caption); }
+	button:hover { border-color: var(--wb-accent, #5dc7d9); }
+	button.selected { border-color: var(--wb-accent, #5dc7d9); box-shadow: 0 0 0 2px var(--wb-accent-soft, rgb(93 199 217 / .3)); }
+	button.focused { outline: 2px solid var(--wb-text, #e6eff3); outline-offset: 2px; }
+	button:focus-visible { outline: 3px solid var(--wb-accent, #5dc7d9); outline-offset: 2px; }
+	button.compact { border-radius: 3px; }
+	.image-stage { position: relative; display: block; width: 100%; flex: none; aspect-ratio: 1; background: var(--wb-stage); }
+	.compact .image-stage { aspect-ratio: var(--source-width, 1) / var(--source-height, 1); }
+	img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+	.caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 .35rem; width: 100%; padding: .25rem .4rem; font-size: var(--wb-font-caption); }
 	.caption small { font-size: var(--wb-font-caption); font-weight: 500; color: var(--wb-text-secondary); }
-	.skeleton { display: block; width: 100%; height: 100%; background: linear-gradient(110deg, var(--wb-surface-subtle, #182431) 35%, var(--wb-surface-raised, #243444) 50%, var(--wb-surface-subtle, #182431) 65%); background-size: 220% 100%; animation: shimmer 1.4s infinite linear; }
-	.unavailable { display: grid; place-items: center; width: 100%; height: 100%; padding: .5rem; color: var(--wb-text-muted, #89a0ae); font-size: .72rem; }
-	@keyframes shimmer { to { background-position-x: -220%; } }
-	@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+	.skeleton { display: block; width: 100%; height: 100%; background: var(--wb-surface-subtle); }
+	.unavailable { display: grid; place-items: center; width: 100%; height: 100%; padding: .5rem; color: var(--wb-text-secondary); background: var(--wb-surface-subtle); font-size: .72rem; gap: .3rem; }
+	.unavailable span { color: var(--wb-accent-strong); }
+	.resolution { position: absolute; right: .2rem; bottom: .15rem; padding: .06rem .18rem; background: var(--wb-surface-raised); color: var(--wb-text-secondary); font: 600 .65rem ui-monospace, SFMono-Regular, monospace; }
 </style>

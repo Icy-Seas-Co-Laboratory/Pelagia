@@ -194,6 +194,9 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     observations = f"/v2/generations/{completed['id']}/observations"
     assert client.get(observations, headers=other).status_code == 404
     [output] = client.get(observations, headers=viewer).json()["observations"]
+    assert output["roi_index"] == 0
+    assert (output["image_width"], output["image_height"]) == (2, 2)
+    assert output["bbox_in_crop"] == {"x": 0, "y": 0, "width": 2, "height": 2}
     identity = client.get(f"/v2/resolve/{output['id']}", headers=viewer).json()
     assert identity["kind"] == "observation"
     assert client.get(identity["path"], headers=viewer).json() == output
@@ -207,6 +210,15 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     thumbnail = client.get(image_path, headers=viewer, params={"max_edge": 1})
     assert thumbnail.status_code == 200
     assert unpack(">II", thumbnail.content[16:24]) == (1, 1)
+    assert thumbnail.headers["X-Pelagia-Source-Width"] == "2"
+    assert thumbnail.headers["X-Pelagia-Image-Width"] == "1"
+    for kind in ("roi", "mask"):
+        original = client.get(image_path, headers=viewer, params={"kind": kind, "original": True, "max_edge": 1})
+        assert original.status_code == 200
+        assert unpack(">II", original.content[16:24]) == (2, 2)
+        for dimension in ("Width", "Height"):
+            assert original.headers[f"X-Pelagia-Source-{dimension}"] == original.headers[f"X-Pelagia-Image-{dimension}"] == "2"
+    assert client.get(image_path, headers=other, params={"original": True}).status_code == 404
     assert client.get(image_path, headers=other, params={"max_edge": 1}).status_code == 404
     assert client.get(image_path, headers=viewer, params={"max_edge": 513}).status_code == 422
 

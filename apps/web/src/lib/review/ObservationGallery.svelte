@@ -1,0 +1,203 @@
+<script lang="ts">
+	import { onMount, tick } from 'svelte';
+	import type { PelagiaClient } from '@pelagia/api-client';
+	import ObservationThumbnail from './ObservationThumbnail.svelte';
+
+	/** The gallery deliberately uses source dimensions, never decoded thumbnail dimensions. */
+	export type GalleryObservation = {
+		id: string;
+		roi_index?: number | null;
+		area: number | null;
+		image_width?: number | null;
+		image_height?: number | null;
+	};
+
+	let {
+		observations,
+		client,
+		signal,
+		focusedId = null,
+		selectedIds,
+		inverted = false,
+		onfocus,
+		onselect,
+		oninspect,
+	}: {
+		observations: GalleryObservation[];
+		client: PelagiaClient | null;
+		signal: AbortSignal;
+		focusedId?: string | null;
+		selectedIds: ReadonlySet<string>;
+		inverted?: boolean;
+		onfocus: (id: string) => void;
+		onselect: (id: string, action: 'toggle' | 'range') => void;
+		oninspect: (id: string) => void;
+	} = $props();
+
+	type GalleryMode = 'fit' | 'original';
+	type Anchor = { id: string; offset: number };
+	let host = $state<HTMLDivElement>();
+	let mode = $state<GalleryMode>('fit');
+	let scale = $state(1);
+	let viewportWidth = $state(0);
+	let preferenceReady = $state(false);
+
+	const scalePercent = $derived(Math.round(scale * 100));
+	const hasDimensions = $derived(observations.some(hasSourceDimensions));
+	const widestTile = $derived(observations.reduce((widest, observation) => Math.max(widest, displaySize(observation).width + 2), 150));
+	const hasFallbackTiles = $derived(!observations.every(hasSourceDimensions));
+	const keyboardTarget = $derived(focusedId && observations.some((item) => item.id === focusedId) ? focusedId : observations[0]?.id);
+
+	function hasSourceDimensions(observation: GalleryObservation): boolean {
+		return positiveDimension(observation.image_width) !== null && positiveDimension(observation.image_height) !== null;
+	}
+
+	function positiveDimension(value: number | null | undefined): number | null {
+		return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 20_000 ? Math.round(value) : null;
+	}
+
+	function displaySize(observation: GalleryObservation): { width: number; height: number; fallback: boolean } {
+		const width = positiveDimension(observation.image_width);
+		const height = positiveDimension(observation.image_height);
+		if (!width || !height) return { width: 150, height: 150, fallback: true };
+		return { width: width * scale, height: height * scale, fallback: false };
+	}
+
+	function indexOf(id: string): number { return observations.findIndex((observation) => observation.id === id); }
+
+	function activateTile(observation: GalleryObservation, event: MouseEvent): void {
+		onfocus(observation.id);
+		if (event.shiftKey) onselect(observation.id, 'range');
+		else if (event.metaKey || event.ctrlKey) onselect(observation.id, 'toggle');
+	}
+
+	function explicitSelection(observation: GalleryObservation, event: MouseEvent): void {
+		onselect(observation.id, event.shiftKey ? 'range' : 'toggle');
+	}
+
+	function inspect(observation: GalleryObservation): void {
+		onfocus(observation.id);
+		oninspect(observation.id);
+	}
+
+	function focusByKeyboard(id: string, event: KeyboardEvent): void {
+		if (event.key === ' ') {
+			event.preventDefault();
+			onselect(id, event.shiftKey ? 'range' : 'toggle');
+			return;
+		}
+		let next = Math.max(0, indexOf(id));
+		if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = Math.max(0, next - 1);
+		else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = Math.min(observations.length - 1, next + 1);
+		else return;
+		event.preventDefault();
+		const target = observations[next];
+		onfocus(target.id);
+		document.getElementById(tileDomId(target.id))?.focus();
+	}
+
+	function tileDomId(id: string): string { return `observation-tile-${id}`; }
+
+	function captureAnchor(): Anchor | null {
+		if (!host) return null;
+		const hostTop = host.getBoundingClientRect().top;
+		for (const observation of observations) {
+			const tile = document.getElementById(tileDomId(observation.id));
+			if (!tile) continue;
+			const top = tile.getBoundingClientRect().top;
+			if (top >= hostTop - 2) return { id: observation.id, offset: top - hostTop };
+		}
+		return null;
+	}
+
+	async function setScale(next: number): Promise<void> {
+		const anchor = captureAnchor();
+		scale = Math.max(0.5, Math.min(3, next));
+		await tick();
+		if (!host || !anchor) return;
+		const tile = document.getElementById(tileDomId(anchor.id));
+		if (!tile) return;
+		host.scrollTop += tile.getBoundingClientRect().top - host.getBoundingClientRect().top - anchor.offset;
+	}
+
+	onMount(() => {
+		try {
+			const parsed = JSON.parse(localStorage.getItem('pelagia.review.gallery.v1') ?? '{}') as { mode?: GalleryMode; scale?: number };
+			if (parsed.mode === 'fit' || parsed.mode === 'original') mode = parsed.mode;
+			if (typeof parsed.scale === 'number' && parsed.scale >= 0.5 && parsed.scale <= 3) scale = parsed.scale;
+		} catch { /* Ignore unavailable or malformed local presentation preferences. */ }
+		preferenceReady = true;
+	});
+
+	$effect(() => {
+		try {
+			if (preferenceReady) localStorage.setItem('pelagia.review.gallery.v1', JSON.stringify({ mode, scale }));
+		} catch { /* Keep the in-session presentation preferences. */ }
+	});
+
+	function resize(node: HTMLDivElement): { destroy: () => void } {
+		const observer = new ResizeObserver(([entry]) => { viewportWidth = entry.contentRect.width; });
+		observer.observe(node);
+		return { destroy: () => observer.disconnect() };
+	}
+</script>
+
+<section class="gallery" aria-label="ROI gallery">
+	<div class="tools">
+		<fieldset aria-label="ROI gallery packing">
+			<legend>Packing</legend>
+			<label><input type="radio" name="packing" value="fit" bind:group={mode} /> Fit tiles</label>
+			<label title={hasDimensions ? undefined : 'Source image dimensions are not available for the loaded observations.'}><input type="radio" name="packing" value="original" bind:group={mode} disabled={!hasDimensions} /> Original pixels</label>
+		</fieldset>
+		<div class="scale-control">
+			<label for="roi-gallery-scale">Scale</label>
+			<input id="roi-gallery-scale" aria-label="Gallery scale" type="range" min="0.5" max="3" step="0.1" value={scale} oninput={(event) => void setScale(Number(event.currentTarget.value))} />
+			<output for="roi-gallery-scale">{scalePercent}%</output>
+			<button type="button" onclick={() => void setScale(1)} disabled={scale === 1}>Reset</button>
+		</div>
+	</div>
+	{#if mode === 'original' && hasFallbackTiles}
+		<p class="dimension-note">Tiles without recorded source dimensions use a 150 px fit fallback; their preview dimensions are not treated as scientific image dimensions.</p>
+	{/if}
+	<!-- The region owns scrolling, including when it receives keyboard focus. -->
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<div bind:this={host} use:resize role="region" tabindex="0" aria-label="Scrollable ROI gallery" class="scroll-region">
+		<div class:original-layout={mode === 'original'} class="tiles" style:--viewport-width={`${viewportWidth}px`} style:--widest-tile={`${widestTile}px`} style:--fit-tile={`${150 * scale}px`}>
+			{#each observations as observation (observation.id)}
+				{@const size = displaySize(observation)}
+				<div class:original-tile={mode === 'original'} class="tile-shell" style={mode === 'original' ? `width:${size.width + 2}px; height:${size.height + 2}px` : undefined}>
+					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onselect={(event) => activateTile(observation, event)} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
+					<input class="select-box" aria-label={`Select ROI ${observation.id}`} type="checkbox" tabindex={keyboardTarget === observation.id ? 0 : -1} checked={selectedIds.has(observation.id)} onclick={(event) => explicitSelection(observation, event)} />
+					{#if mode === 'original' && size.fallback}<span class="dimension-fallback">dimensions unavailable</span>{/if}
+				</div>
+			{/each}
+		</div>
+	</div>
+</section>
+
+<style>
+	.gallery { min-height: 0; display: flex; flex-direction: column; background: var(--wb-bg); color: var(--wb-text); }
+	.tools { min-height: 2.8rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .45rem 1rem; padding: .35rem .6rem; border-bottom: 1px solid var(--wb-divider-strong, #40505b); background: var(--wb-surface, #17242e); }
+	fieldset { display: flex; gap: .6rem; align-items: center; padding: 0; border: 0; margin: 0; font-size: var(--wb-font-caption, .78rem); }
+	legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+	label { display: inline-flex; align-items: center; gap: .3rem; }
+	input { accent-color: var(--wb-accent, #5dc7d9); }
+	.scale-control { display: flex; align-items: center; gap: .4rem; font-size: var(--wb-font-caption); }
+	.scale-control input[type=range] { width: min(11rem, 26vw); min-height: 1.6rem; padding: 0; }
+	.scale-control output { min-width: 2.9rem; color: var(--wb-accent, #5dc7d9); font: 700 .75rem ui-monospace, SFMono-Regular, monospace; }
+	.scale-control button { padding: .18rem .38rem; }
+	.dimension-note { margin: 0; padding: .3rem .6rem; border-bottom: 1px solid var(--wb-divider, #30404c); background: color-mix(in srgb, var(--wb-warning, #e6af55) 12%, var(--wb-surface, #17242e)); color: var(--wb-text-secondary, #b2c1c9); font-size: var(--wb-font-caption, .78rem); }
+	.scroll-region { flex: 1; min-height: 0; overflow: auto; padding: .6rem; }
+	.scroll-region:focus-visible { outline-offset: -2px; }
+	.tiles { display: grid; grid-template-columns: repeat(auto-fill, min(var(--fit-tile), 100%)); gap: .65rem; align-items: start; }
+	.tiles.original-layout { display: flex; flex-wrap: wrap; gap: .6rem; align-content: flex-start; width: max(var(--viewport-width), var(--widest-tile)); }
+	.tile-shell { position: relative; min-width: 0; }
+	.tile-shell :global(button) { width: 100%; }
+	.tile-shell.original-tile :global(button) { height: 100%; box-sizing: border-box; }
+	.tile-shell.original-tile { flex: 0 0 auto; }
+	.tile-shell.original-tile :global(.image-stage) { aspect-ratio: auto; height: 100%; }
+	.tile-shell.original-tile :global(img) { image-rendering: auto; }
+	.select-box { position: absolute; z-index: 2; top: .45rem; left: .45rem; min-height: 0; width: 1rem; height: 1rem; margin: 0; padding: 0; opacity: .92; }
+	.dimension-fallback { position: absolute; left: .25rem; bottom: .2rem; padding: .08rem .2rem; background: var(--wb-surface-raised); color: var(--wb-text-secondary); font-size: .67rem; }
+	@media (max-width: 650px) { .tools { align-items: flex-start; } }
+</style>

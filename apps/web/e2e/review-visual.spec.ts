@@ -1,0 +1,187 @@
+import { expect, test, type Page } from '@playwright/test';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const project = process.env.PELAGIA_REVIEW_PROJECT_KEY;
+const generation = process.env.PELAGIA_REVIEW_GENERATION_ID;
+const captureDirectory = process.env.PELAGIA_REVIEW_SCREENSHOTS;
+const baseline = process.env.PELAGIA_REVIEW_BASELINE === '1';
+
+async function signIn(page: Page) {
+	await page.goto('/');
+	await expect(page.getByRole('heading', { name: 'Sign in to Pelagia' })).toBeVisible();
+	await expect(page.getByText('Server availability: available', { exact: true })).toBeVisible();
+	await page.getByLabel('Username').fill('review-visual-admin');
+	await page.getByLabel('Password').fill('fixture-password');
+	await page.getByLabel('Project key').fill(project!);
+	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await expect(page).toHaveURL(`/projects/${project}/process`);
+}
+
+async function setTheme(page: Page, theme: 'light' | 'dark') {
+	const menu = page.getByRole('button', { name: 'Menu', exact: true });
+	if (await menu.isVisible()) await menu.click();
+	await page.getByLabel('Color theme').selectOption(theme);
+	await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+}
+
+async function capture(page: Page, name: string) {
+	if (!captureDirectory) return;
+	await mkdir(captureDirectory, { recursive: true });
+	await page.screenshot({ path: join(captureDirectory, `${name}.png`), fullPage: true });
+}
+
+test.skip(!project || !generation, 'Run from tests/test_review_ui.py or supply the isolated Review fixture environment.');
+
+test('scientific Review workbench visual and interaction acceptance', async ({ page }) => {
+	test.skip(baseline, 'The detached baseline uses its dedicated capture test.');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	// Use client-side navigation so the in-memory authenticated workspace is
+	// retained. A hard browser navigation intentionally starts a fresh session.
+	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
+	await expect(page.getByRole('heading', { name: 'Retained ROIs' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'ROI gallery', exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: /^ROI / }).first()).toBeVisible();
+	await expect(page.getByRole('listitem').getByText('Diatom validation sample', { exact: true })).toBeVisible();
+	const fitStages = page.locator('button[aria-label^="ROI "] .image-stage');
+	const fitBounds = await Promise.all([0, 1, 2, 3].map(async (index) => fitStages.nth(index).boundingBox()));
+	if (fitBounds.some((bound) => bound === null)) throw new Error('Expected the first four fit tiles to have visible image stages.');
+	const fitWidths = fitBounds.map((bound) => bound!.width);
+	const fitHeights = fitBounds.map((bound) => bound!.height);
+	expect(Math.max(...fitWidths) - Math.min(...fitWidths)).toBeLessThanOrEqual(1);
+	expect(Math.max(...fitHeights) - Math.min(...fitHeights)).toBeLessThanOrEqual(1);
+
+	await setTheme(page, 'light');
+	await capture(page, 'review-light-1440x900-fit');
+	await setTheme(page, 'dark');
+	await capture(page, 'review-dark-1440x900-fit');
+
+	// Source dimensions, not rendered thumbnail dimensions, control original-pixel layout.
+	await page.getByLabel('Original pixels').check();
+	await expect(page.getByLabel('Gallery scale')).toBeEnabled();
+	await page.getByLabel('Gallery scale').fill('1.5');
+	await expect(page.getByText('150%', { exact: true })).toBeVisible();
+	await capture(page, 'review-dark-1440x900-original-pixels');
+	await page.getByLabel('Fit tiles').check();
+	await setTheme(page, 'light');
+
+	// Keyboard selection and contextual inspection must remain independent of the thumbnail load order.
+	const tiles = page.getByRole('button', { name: /^ROI / });
+	await tiles.first().focus();
+	await page.keyboard.press('ArrowRight');
+	await expect(tiles.nth(1)).toBeFocused();
+	await page.keyboard.press('Enter');
+	const viewer = page.getByRole('dialog', { name: /^Scientific image viewer for / });
+	await expect(viewer).toBeVisible();
+	const original = viewer.getByRole('img', { name: /^Original ROI / });
+	await expect.poll(() => original.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(80);
+	await viewer.getByRole('button', { name: '1:1' }).click();
+	await viewer.getByRole('button', { name: 'Measure' }).click();
+	const box = await original.boundingBox();
+	if (!box) throw new Error('Original ROI image did not have a layout box.');
+	const dimensions = await original.evaluate((image: HTMLImageElement) => ({ width: image.naturalWidth, height: image.naturalHeight }));
+	expect(box.width).toBe(dimensions.width);
+	expect(box.height).toBe(dimensions.height);
+	await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.4);
+	await page.mouse.down();
+	await page.mouse.move(box.x + box.width * 0.58, box.y + box.height * 0.61);
+	await page.mouse.up();
+	await expect(viewer.getByText(/^Line \d+\.\d px/)).toBeVisible();
+	await viewer.getByRole('button', { name: 'Measure' }).click();
+	// A separate drag verifies panning after measurement mode is left.
+	await page.mouse.move(box.x + box.width * 0.48, box.y + box.height * 0.48);
+	await page.mouse.down();
+	await page.mouse.move(box.x + box.width * 0.42, box.y + box.height * 0.42);
+	await page.mouse.up();
+	await expect(viewer.getByLabel('ROI mask')).toBeEnabled();
+	await expect(viewer.getByText(/^x \d+, y \d+/)).toBeVisible();
+	await expect(viewer.locator('svg')).toBeVisible();
+	await viewer.getByLabel('ROI mask').uncheck();
+	await viewer.getByLabel('ROI mask').check();
+	const roiBounds = await original.boundingBox();
+	expect(await viewer.locator('img.mask').boundingBox()).toEqual(roiBounds);
+	await viewer.getByRole('button', { name: 'Fit' }).click();
+	await capture(page, 'viewer-light-1440x900-mask-measure');
+	for (const [name, suffix] of [
+		['Download original-size PNG', 'roi'], ['Download mask', 'mask'],
+		['Download masked ROI', 'masked'], ['Download annotated ROI', 'annotated'],
+	]) {
+		const downloading = page.waitForEvent('download');
+		await viewer.getByRole('button', { name, exact: true }).click();
+		const file = await downloading;
+		expect(file.suggestedFilename()).toMatch(new RegExp(`-${suffix}\\.png$`));
+		expect(await file.failure()).toBeNull();
+	}
+	await viewer.getByRole('button', { name: 'Close viewer' }).click();
+	await expect(viewer).toHaveCount(0);
+	await expect(tiles.nth(1)).toBeFocused();
+	await expect(page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).resolves.toBe(true);
+	await setTheme(page, 'dark');
+	await page.keyboard.press('Enter');
+	await expect(viewer).toBeVisible();
+	await expect(viewer.getByLabel('ROI mask')).toBeEnabled();
+	await capture(page, 'viewer-dark-1440x900-mask');
+	await viewer.getByRole('button', { name: 'Close viewer' }).click();
+	await expect(tiles.nth(1)).toBeFocused();
+
+	// Selection is independent of focus and persists across the gallery/table renderers.
+	const selectedTile = await tiles.nth(1).getAttribute('aria-label');
+	if (!selectedTile) throw new Error('Focused gallery tile did not expose an accessible ROI label.');
+	const selectedId = selectedTile.replace(/^ROI\s+/, '');
+	await page.getByLabel(`Select ROI ${selectedId}`).check();
+	await page.getByRole('button', { name: 'Table', exact: true }).click();
+	await expect(page.getByRole('table', { name: 'Observation table' }).getByLabel(`Select ROI ${selectedId}`)).toBeChecked();
+	await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+
+	// Resizable rails are real separators and retain their changed geometry.
+	for (const label of ['Resize filters', 'Resize inspector']) {
+		const separator = page.getByRole('separator', { name: label });
+		await expect(separator).toBeVisible();
+		await separator.focus();
+		await page.keyboard.press(label === 'Resize filters' ? 'ArrowRight' : 'ArrowLeft');
+		await expect(separator).toBeFocused();
+		const separatorBox = await separator.boundingBox();
+		if (!separatorBox) throw new Error(`${label} did not have a layout box.`);
+		await page.mouse.move(separatorBox.x + separatorBox.width / 2, separatorBox.y + 80);
+		await page.mouse.down();
+		await page.mouse.move(separatorBox.x + 45, separatorBox.y + 80);
+		await page.mouse.up();
+	}
+
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.getByLabel('Gallery scale').fill('1.4');
+	await expect(page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).resolves.toBe(true);
+	await setTheme(page, 'light');
+	await capture(page, 'review-light-1280x800');
+	await setTheme(page, 'dark');
+	await capture(page, 'review-dark-1280x800');
+
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expect(page.getByLabel('Selected observation')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Open inspector' })).toBeVisible();
+	await page.getByRole('button', { name: 'Open inspector' }).click();
+	await expect(page.getByLabel('Selected observation')).toBeVisible();
+	await capture(page, 'review-dark-390x820');
+	await page.getByRole('button', { name: 'Close inspector' }).click();
+	await page.getByLabel('Gallery scale').fill('1');
+	await capture(page, 'review-dark-390x820-gallery');
+});
+
+test('scientific Review workbench baseline visual capture', async ({ page }) => {
+	test.skip(!baseline, 'Only used against the detached v2 baseline worktree.');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
+	await expect(page.getByRole('heading', { name: /Review retained observations|Retained ROIs/ })).toBeVisible();
+	await expect(page.getByRole('img', { name: /^ROI / }).first()).toBeVisible();
+	await setTheme(page, 'light');
+	await capture(page, 'baseline-light-1440x900');
+	await setTheme(page, 'dark');
+	await capture(page, 'baseline-dark-1440x900');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await setTheme(page, 'light');
+	await capture(page, 'baseline-light-1280x800');
+	await setTheme(page, 'dark');
+	await capture(page, 'baseline-dark-1280x800');
+});

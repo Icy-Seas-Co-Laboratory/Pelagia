@@ -9,8 +9,15 @@ Browse assets with `GET /v2/assets`. Use `next_after_id` to fetch the next page.
 Each row includes the acquisition run and current Production generation pointer.
 Review can filter the paginated asset list to Production sources with
 `preferred_only=true`. The authenticated observation image endpoint accepts
-`max_edge` from 1 to 512. The gallery requests 160-pixel thumbnails and the
-inspector uses the default preview size.
+`max_edge` from 1 to 512. Fit tiles request 160-pixel thumbnails and the
+inspector uses the default preview size. Pass `original=true` to request a PNG
+at the retained array dimensions for ROI or mask inspection. The interactive
+limit is 8192 pixels on either axis and 16 Mi pixels total. The response includes
+`X-Pelagia-Source-Width`, `X-Pelagia-Source-Height`, `X-Pelagia-Image-Width`, and
+`X-Pelagia-Image-Height` to distinguish the retained array shape from any
+resize. Original-size PNGs are display renditions. The mask PNG renders finite
+positive values as white, and the ROI PNG encoder can convert unsupported PNG
+sample types. Stored payloads and the existing proxy behavior are unchanged.
 
 `GET /v2/imports/browse` lists configured import roots for a project editor.
 Passing a directory lists its immediate visible entries, subject to the browse
@@ -30,7 +37,9 @@ its targets endpoint returns the registered source checksums and acquisition IDs
 
 Generation and observation UUIDs resolve within the selected project even
 after a different generation is promoted. Observation lists use keyset pages
-and carry geometry metadata. Status distinguishes committed scientific output
+and carry frame-coordinate geometry, the retained crop dimensions when available,
+and crop-local bounds when the recorded crop and payload dimensions agree.
+Status distinguishes committed scientific output
 from the job's terminal acknowledgment. Pause, resume, cancel, and retry only
 affect jobs created by the requested run. Production promotion requires manager
 access and the expected per-asset revision. Other writes require editor access.

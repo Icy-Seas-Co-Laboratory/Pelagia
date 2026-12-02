@@ -1,13 +1,12 @@
-# Pelagia v2 UI baseline audit
+# Pelagia v2 UI audit and Review acceptance
 
-This is a read-only baseline, recorded before any remediation. It distinguishes
-normative requirements from observed implementation. The normative sources are
+The parity matrix records the source state before remediation. The normative sources are
 the supplied `PELAGIA_V2_UI_STANDARD.md` (visual/interaction requirements) and
 `PELAGIA_V2_IMPLEMENTATION.md` (architecture and mode contracts). The legacy
 comparison is the sibling `PelagiaView` checkout at commit
 `14b350734d7444150709182f9b871354b82e209e`; the v2 checkout inspected was at
-`1cccfb6e95dc8afb38ab5a4aa1250f2553b95908`. No running-app screenshot or
-interactive browser test is claimed by this document.
+`1cccfb6e95dc8afb38ab5a4aa1250f2553b95908`. The acceptance notes below cover the
+subsequent Review implementation.
 
 ## Legacy visual baseline
 
@@ -59,23 +58,79 @@ without a running-app test).
 | Explorer workbench | missing | No v2 Explorer route/component found under `apps/web/src` | Legacy Explorer has live preview, mask/comparison layers and stale-request handling; this v2 vertical slice does not expose it. |
 | Accessibility and responsive behavior | partial | Focus styles `app.css:13`; mobile shell rules `app.css:37`; review mobile rules `review/+page.svelte:479-488` | Focus and narrow layout rules exist; keyboard gallery navigation, modal focus trap/return, keyboard pane resize and desktop no-scroll acceptance remain unverified/not evident. |
 
-## Release-gate checklist still outstanding
+## Review reference implementation
 
-The source standard requires evidence, not compilation alone. Before calling the
-Review vertical slice beta-ready, capture the real app at 1440×900 and
-1280×800 in light and dark themes using representative mixed-aspect ROI data,
-labels, masks and metadata; exercise fit and original-pixel scaling, pane
-resize/collapse, selection persistence, full inspection, image coordinate
-alignment, loading/error/empty states and narrow layout. Add deterministic
-Playwright interactions and visual snapshots, inspect them manually, and report
-device/dataset/network plus duplicate-request findings. The current source
-inventory does not establish those gates.
+- Fit uses uniform, uncropped tiles. Original pixels uses retained crop
+  dimensions at a common scale. A labelled thumbnail proxy or fit fallback
+  covers unavailable original-size images or missing geometry. Keyboard and
+  pointer selection share the same loaded result order across Gallery and Table.
+- The filter and inspector dividers take pointer and keyboard input and save
+  widths locally. The gallery and both rails have independent scroll areas. On
+  narrow screens, the two rails open as drawers.
+- The inspector shows the immutable crop, frame geometry, record identifiers,
+  generation provenance and human annotation history. Review remains scoped to
+  one preferred or explicitly retained generation at a time.
+- The native dialog uses crop coordinates for zoom, pans, measurements, a pixel
+  scale bar, and composable detection bounds and mask overlays. Original-size
+  PNGs, masks, masked ROIs and annotated ROIs can be downloaded. Annotated and
+  masked PNGs are display derivatives. The retained observations and masks are
+  immutable.
 
-## Representative fixture note
+## Running-app acceptance
 
-The repository contains the legacy visual capture above but no claim is made
-that it is a suitable scientific-data fixture. For deterministic automated
-coverage, use sanitized mixed-aspect ROI crops with explicit source dimensions,
-bounding boxes, masks, calibration-present and calibration-absent records, and
-immutable generation IDs. Keep the fixture separate from runtime data and
-include provenance needed to distinguish source pixels from derived products.
+The opt-in browser suite runs the SvelteKit app, a local FastAPI instance, an
+isolated PostgreSQL project, and a real versioned refinement worker. The visual
+fixture contains 36 mixed-aspect crops from a 1,280×841 copy of Gordon T.
+Taylor's diatom micrograph in the NOAA Corps Collection. The masks are derived
+by thresholding for display validation. The sample label is fixture data.
+[NOAA image attribution and source](https://commons.wikimedia.org/wiki/File:Diatoms_through_the_microscope.jpg)
+
+Run from the repository root. Set `PELAGIA_REVIEW_IMAGE_DIR` to a directory
+containing the micrograph, or put a local copy at `tmp/review-visual/diatoms.jpg`.
+The fixture uses synthetic input when neither path provides a usable image.
+`PELAGIA_BETA_CHROMIUM` can point to an installed Chrome executable.
+
+```sh
+PELAGIA_TEST_REVIEW_UI=1 ./scripts/test_with_postgres.sh -q tests/test_review_ui.py
+```
+
+Browser captures are written to `tmp/review-visual/artifacts/` by default.
+The checked views include 1440×900 and 1280×800 in both themes, 150% original
+pixels, the viewer with the mask on in both themes, and the narrow inspector at
+390×820. Browser interactions exercise keyboard navigation, independent
+selection and focus, actual-size display, measurement, panning, overlay
+visibility, downloads, both dividers, focus return and desktop scroll ownership.
+
+The before-change v2 captures are in `tmp/review-visual/baseline-artifacts/`.
+They use the detached v2 revision above and the same microscopy source. The
+baseline shows mixed stage heights in Fit, a width slider in the inspector,
+and an extra heading above the workbench. The updated captures show equal
+Fit stages, image-first inspection, and a thinner header and pane dividers.
+They retain the legacy three-pane layout, dark image stages, compact controls,
+and wide center gallery.
+
+The gallery bounds concurrent fetches to four and caches compressed responses
+within the authenticated browser session, capped at 96 images or 12 MiB. The
+inspector fetches the label list once per Review session and fetches annotation
+history on focus. The viewer reuses the already loaded ROI and mask for downloads.
+
+A separate 240-ROI run profiled Chrome 158 on a Mac15,8 at 1440×900, with
+100 ms of emulated latency and 10 Mbit/s throughput to the local development
+stack. The first tile decoded 1.84 seconds after opening Review. Loading all
+five metadata pages at the top of the gallery fetched 20 unique thumbnails
+with four requests in flight at peak. Gallery → Table → Gallery fetched zero
+additional thumbnails for the unchanged viewport. The label palette fetched
+once. These timings cover one local run against the fixture.
+
+## Remaining parity and validation
+
+- Server-side frozen selections, whole-generation facets and query-backed
+  sorting. Current search, sorting and range selection cover loaded observations.
+- Frame, telemetry and Registry browsing, filmstrip and plot renderers, and
+  cross-generation comparison with explicit correspondence.
+- Calibrated units, source-variant switching, independent mask outline/exclusion
+  layers, persistent measurement and revision-backed geometry or evidence edits.
+- Shared workbench patterns for the remaining modes, Explorer, actionable system
+  status, and the remaining Import, Process and Export workflows in the matrix.
+- Large-catalog testing over a production-like network, calibrated-image
+  fixtures, and visual coverage of error and empty states across the other modes.

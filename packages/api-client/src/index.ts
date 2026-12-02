@@ -81,6 +81,18 @@ export class PelagiaClient {
     return (await this.response(`/v2/observations/${encodeURIComponent(id)}/image?max_edge=160`, { signal })).blob();
   }
 
+  async observationOriginal(id: string, kind: 'roi' | 'mask', signal?: AbortSignal): Promise<Blob> {
+    const response = await this.response(`/v2/observations/${encodeURIComponent(id)}/image?kind=${kind}&original=true`, { signal });
+    const headers = response.headers;
+    for (const axis of ['Width', 'Height']) {
+      const source = headers.get(`X-Pelagia-Source-${axis}`);
+      if (!source || !/^[1-9][0-9]*$/.test(source) || headers.get(`X-Pelagia-Image-${axis}`) !== source) {
+        throw new PelagiaApiError(422, 'This API did not return an original-size image. Update the Pelagia backend to inspect source pixels.');
+      }
+    }
+    return response.blob();
+  }
+
   productionPreference(assetId: string, signal?: AbortSignal): Promise<Schema['ProfilePreference']> {
     return this.request(`/v2/profiles/production/assets/${encodeURIComponent(assetId)}`, { signal });
   }

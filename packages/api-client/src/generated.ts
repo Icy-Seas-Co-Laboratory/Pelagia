@@ -241,7 +241,7 @@ export interface paths {
         };
         /**
          * Observation Image
-         * @description Return a maximum-512px PNG preview without exposing object-store references.
+         * @description Return a bounded PNG preview or an explicitly requested original-size rendition.
          */
         get: operations["observation_image_v2_observations__observation_id__image_get"];
         put?: never;
@@ -457,6 +457,17 @@ export interface components {
              */
             version: 2;
         };
+        /** CropRegion */
+        CropRegion: {
+            /** Height */
+            height: number;
+            /** Width */
+            width: number;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
         /** Generation */
         Generation: {
             /**
@@ -534,6 +545,7 @@ export interface components {
             area: number | null;
             /** Bbox H */
             bbox_h: number;
+            bbox_in_crop?: components["schemas"]["CropRegion"] | null;
             /** Bbox W */
             bbox_w: number;
             /** Bbox X */
@@ -560,8 +572,14 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Image Height */
+            image_height?: number | null;
+            /** Image Width */
+            image_width?: number | null;
             /** Refinement Method */
             refinement_method: string;
+            /** Roi Index */
+            roi_index?: number | null;
         };
         /** ObservationAnnotation */
         ObservationAnnotation: {
@@ -1369,6 +1387,7 @@ export interface operations {
             query?: {
                 kind?: "roi" | "mask";
                 max_edge?: number;
+                original?: boolean;
             };
             header?: never;
             path: {
@@ -1383,7 +1402,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "image/png": string;
+                };
             };
             /** @description Validation Error */
             422: {

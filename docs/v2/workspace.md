@@ -59,13 +59,30 @@ the existing PelagiaView deployment.
 
 The workspace uses a compact branded header, shared light and dark controls,
 global image inversion, and a project queue summary that refreshes while the
-tab is visible. Review opens a gallery with a filter rail and a collapsible,
-keyboard-resizable inspector. On narrower screens the inspector opens from the
-bottom. Gallery and table preserve the focused observation.
-The method filter and area sort apply to loaded observations. Thumbnail
-requests are limited to four at a time and released as tiles move off-screen.
-Review can browse Production sources by page or open a specific retained
-generation from Process. The inspector loads ROI and mask previews on demand.
+tab is visible. Review uses collapsible filter and inspector panes. Drag either
+divider or use its arrow keys to resize it, with Home and End for the limits.
+Widths persist in the browser. On narrow screens the panes open as drawers.
+
+Fit tiles show the full ROI within a uniform cell. Original pixels preserves each
+crop's source dimensions at the selected scale. Items without verified native
+images show a labelled proxy or fit fallback. The scale runs from 50% to 300%.
+Image requests from the gallery are limited to four at a time. Zooming the
+gallery changes layout without requesting a new rendition for each scale.
+
+Click a tile to focus it, use its checkbox, Space, or Ctrl/Command-click to
+toggle selection, or Shift-select to extend a range in the current order.
+Gallery and Table share focus and selection. Search, method and area sort apply to loaded
+observations. Review can browse Production sources or open a specific retained
+generation from Process.
+
+Double-click a tile, press Enter on it, or use **Open image viewer** to inspect
+the original-size PNG. Use the wheel to zoom around the pointer and drag to pan.
+`0` fits the crop, `1` shows one source pixel per CSS pixel, and `M` toggles
+line measurement. Arrow keys step through loaded results. The viewer can show
+crop-local detection bounds, a mask overlay with adjustable opacity, and a
+scale bar. Readout and measurements use crop pixels. The original-size PNG,
+mask, masked ROI, and annotated ROI are available as downloads. The inspector
+shows record IDs, generation provenance, and human annotation history.
 
 Import browses configured server locations and previews and registers one
 server-side video or image sequence. Manual paths are also supported.
@@ -82,8 +99,9 @@ Run links open retained observations in
 Review. Authorized users can revise human labels on an immutable observation.
 Export previews and downloads
 geometry for one generation and reads the existing project artifact history.
-Geometry editing, sustained scale measurements, and durable v2 export jobs
-are later checkpoints.
+Geometry editing, persistent measurements, and durable v2 export jobs are later
+checkpoints. See the [Review audit](ui-audit.md) for the design baseline and
+remaining parity work.
 
 ## Parity milestones
 

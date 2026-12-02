@@ -113,6 +113,12 @@ else:
     class RunActionResult(BaseModel):
         affected_jobs: int
 
+    class CropRegion(BaseModel):
+        x: int = Field(ge=0)
+        y: int = Field(ge=0)
+        width: int = Field(gt=0)
+        height: int = Field(gt=0)
+
     class Observation(BaseModel):
         id: UUID
         generation_id: UUID
@@ -124,6 +130,10 @@ else:
         bbox_h: int
         area: float | None
         refinement_method: str
+        roi_index: int | None = None
+        image_width: int | None = None
+        image_height: int | None = None
+        bbox_in_crop: CropRegion | None = None
 
     class ObservationPage(BaseModel):
         observations: list[Observation]
@@ -151,6 +161,21 @@ else:
 
     def _missing() -> HTTPException:
         return HTTPException(status_code=404, detail="Resource unavailable in this project.")
+
+    def _observation_view(row: dict[str, Any]) -> dict[str, Any]:
+        shape = row.get("roi_shape")
+        if not isinstance(shape, list) or len(shape) != 2 or any(type(side) is not int or side < 1 for side in shape):
+            return row
+        height, width = shape
+        bounds = None
+        if row.get("crop_bbox_w") == width and row.get("crop_bbox_h") == height:
+            crop_x, crop_y = row.get("crop_bbox_x"), row.get("crop_bbox_y")
+            if isinstance(crop_x, int) and isinstance(crop_y, int):
+                x, y = row["bbox_x"] - crop_x, row["bbox_y"] - crop_y
+                w, h = row["bbox_w"], row["bbox_h"]
+                if 0 <= x < x + w <= width and 0 <= y < y + h <= height:
+                    bounds = {"x": x, "y": y, "width": w, "height": h}
+        return {**row, "image_width": width, "image_height": height, "bbox_in_crop": bounds}
 
     @router.get("/capabilities", response_model=Capabilities)
     def capabilities() -> Capabilities:
@@ -262,7 +287,10 @@ else:
         if generations.get(generation_id, project_id=project) is None:
             raise _missing()
         rows = generations.list_outputs(generation_id, project_id=project, after_id=after_id, limit=limit + 1)
-        return {"observations": rows[:limit], "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None}
+        return {
+            "observations": [_observation_view(row) for row in rows[:limit]],
+            "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
 
     @router.get("/observations/{observation_id}", response_model=Observation)
     def get_observation(request: Request, observation_id: UUID) -> dict:
@@ -271,7 +299,7 @@ else:
         )
         if observation is None:
             raise _missing()
-        return observation
+        return _observation_view(observation)
 
     @router.get("/profiles/production/assets/{asset_id}", response_model=ProfilePreference)
     def get_preference(request: Request, asset_id: UUID) -> dict:
