@@ -34,6 +34,8 @@ identities. Frame extraction remains a separate operation.
 Process browses the current project, queues a versioned refinement run, and
 reports per-generation publication and job status. Its run links open retained
 observations in Review. The focused inspector fetches an authenticated image on
-demand and applies image inversion in the browser. Exports reads the existing
-project artifact history. Editing observations, sustained scale measurements,
-and new export creation are later checkpoints.
+demand and applies image inversion in the browser. Authorized users can revise
+human labels on an immutable observation. Exports previews and downloads
+geometry for one generation and reads the existing project artifact history.
+Geometry editing, sustained scale measurements, and durable v2 export jobs
+are later checkpoints.

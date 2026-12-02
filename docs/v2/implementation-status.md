@@ -24,7 +24,7 @@ Two full-suite attempts were stopped after a SQLite thread-isolation test hung d
 | 3. Persistent workspace | Process-to-Review browser flow verified | Expand shared data ownership, stage summaries, and mode parity. |
 | 4. Import and Process | Source registration verified | Add immutable source staging, extraction orchestration, collections, and preset workflows. |
 | 5. Review and datasets | Versioned observation assertions verified | Add Registry migration, shared review decisions, geometry revisions, and frozen datasets. |
-| 6. Analytical exports | Pending | Reuse query and transformation semantics and pin reproducible inputs. |
+| 6. Analytical exports | Single-generation geometry verified | Integrate larger artifacts with the durable export worker and extend analytical selections. |
 | 7. Storage and archive | Pending | Verify full project round-trip and shared payload retention before enabling detach. |
 | 8. Deployment and cutover readiness | Pending | Assess compatibility, recovery, accessibility and representative performance. |
 
@@ -103,3 +103,16 @@ still projects its own ROI annotations.
 tests/test_processing_runs.py tests/test_api_v2.py tests/test_postgres.py`
 passed 85 tests. It covered actor attribution, stale revisions, project
 isolation, and preservation of the legacy annotation response during upgrade.
+
+## Phase 6 checkpoint
+
+Export previews one completed generation and downloads a reproducible ZIP of
+observation geometry, area bins, and a checksummed manifest. Preview and ZIP
+use the same calculation and distinguish missing area from zero. Bins are
+lower-inclusive and upper-exclusive, expressed in square pixels. The endpoint
+is a bounded synchronous product for up to 1,000 immutable observations.
+
+`./scripts/test_with_postgres.sh -q tests/test_v2_refinement_products.py
+tests/test_api_v2.py` passed 3 tests, including byte-for-byte replay, valid
+manifest hashes, preview/export agreement, and cross-project denial. Broader
+transforms, annotation-aware datasets, and durable v2 exports remain open.

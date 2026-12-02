@@ -257,6 +257,7 @@
 			<div>
 				<p><strong>Job</strong> {generation.job_status ?? 'unknown'}</p>
 				<p><strong>Completed</strong> {generation.completed_at ?? 'not completed'}</p>
+			{#if generation.completed_at}<a href={`/projects/${encodeURIComponent(page.params.project ?? '')}/export?generation=${encodeURIComponent(generation.id)}`}>Export geometry</a>{/if}
 				<p><strong>Fingerprint</strong> <code>{generation.fingerprint}</code></p>
 			</div>
 		</div>

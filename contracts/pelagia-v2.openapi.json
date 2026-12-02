@@ -1,6 +1,36 @@
 {
   "components": {
     "schemas": {
+      "AreaBin": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "lower_inclusive": {
+            "title": "Lower Inclusive",
+            "type": "integer"
+          },
+          "upper_exclusive": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper Exclusive"
+          }
+        },
+        "required": [
+          "lower_inclusive",
+          "upper_exclusive",
+          "count"
+        ],
+        "title": "AreaBin",
+        "type": "object"
+      },
       "AssetPage": {
         "properties": {
           "assets": {
@@ -224,6 +254,44 @@
           "completed_at"
         ],
         "title": "Generation",
+        "type": "object"
+      },
+      "GeometrySummary": {
+        "properties": {
+          "area_bins": {
+            "items": {
+              "$ref": "#/components/schemas/AreaBin"
+            },
+            "title": "Area Bins",
+            "type": "array"
+          },
+          "area_units": {
+            "const": "px2",
+            "title": "Area Units",
+            "type": "string"
+          },
+          "generation_id": {
+            "format": "uuid",
+            "title": "Generation Id",
+            "type": "string"
+          },
+          "missing_area_count": {
+            "title": "Missing Area Count",
+            "type": "integer"
+          },
+          "observation_count": {
+            "title": "Observation Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation_id",
+          "area_units",
+          "observation_count",
+          "missing_area_count",
+          "area_bins"
+        ],
+        "title": "GeometrySummary",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -1102,6 +1170,90 @@
         "summary": "Get Generation",
         "tags": [
           "v2"
+        ]
+      }
+    },
+    "/v2/generations/{generation_id}/geometry-export": {
+      "get": {
+        "operationId": "geometry_export_v2_generations__generation_id__geometry_export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Geometry Export",
+        "tags": [
+          "v2",
+          "v2-products"
+        ]
+      }
+    },
+    "/v2/generations/{generation_id}/geometry-summary": {
+      "get": {
+        "operationId": "geometry_summary_v2_generations__generation_id__geometry_summary_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeometrySummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Geometry Summary",
+        "tags": [
+          "v2",
+          "v2-products"
         ]
       }
     },

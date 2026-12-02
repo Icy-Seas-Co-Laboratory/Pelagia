@@ -16,7 +16,7 @@ export class PelagiaClient {
     this.base = base.replace(/\/+$/, '');
   }
 
-  async request<T>(path: `/${string}`, init: RequestInit = {}): Promise<T> {
+  private async response(path: `/${string}`, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
     if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
@@ -26,18 +26,11 @@ export class PelagiaClient {
       const message = typeof body.detail === 'string' ? body.detail : `Request failed (${response.status}).`;
       throw new PelagiaApiError(response.status, message);
     }
-    return response.json() as Promise<T>;
+    return response;
   }
 
-  async image(path: `/${string}`, signal?: AbortSignal): Promise<Blob> {
-    const headers = new Headers();
-    if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
-    const response = await this.transport(`${this.base}${path}`, { headers, signal, redirect: 'error' });
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      throw new PelagiaApiError(response.status, typeof body.detail === 'string' ? body.detail : `Request failed (${response.status}).`);
-    }
-    return response.blob();
+  async request<T>(path: `/${string}`, init: RequestInit = {}): Promise<T> {
+    return (await this.response(path, init)).json() as Promise<T>;
   }
 
   capabilities(signal?: AbortSignal): Promise<Schema['Capabilities']> {
@@ -70,7 +63,15 @@ export class PelagiaClient {
     return this.request(`/v2/generations/${encodeURIComponent(id)}/observations${suffix}`, { signal });
   }
 
-  observationImage(id: string, kind: 'roi' | 'mask' = 'roi', signal?: AbortSignal): Promise<Blob> {
-    return this.image(`/v2/observations/${encodeURIComponent(id)}/image?kind=${kind}`, signal);
+  async observationImage(id: string, kind: 'roi' | 'mask' = 'roi', signal?: AbortSignal): Promise<Blob> {
+    return (await this.response(`/v2/observations/${encodeURIComponent(id)}/image?kind=${kind}`, { signal })).blob();
+  }
+
+  geometrySummary(id: string, signal?: AbortSignal): Promise<Schema['GeometrySummary']> {
+    return this.request(`/v2/generations/${encodeURIComponent(id)}/geometry-summary`, { signal });
+  }
+
+  async geometryExport(id: string, signal?: AbortSignal): Promise<Blob> {
+    return (await this.response(`/v2/generations/${encodeURIComponent(id)}/geometry-export`, { signal })).blob();
   }
 }

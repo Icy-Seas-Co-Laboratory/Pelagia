@@ -55,6 +55,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/generations/{generation_id}/geometry-export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Geometry Export */
+        get: operations["geometry_export_v2_generations__generation_id__geometry_export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/generations/{generation_id}/geometry-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Geometry Summary */
+        get: operations["geometry_summary_v2_generations__generation_id__geometry_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/generations/{generation_id}/observations": {
         parameters: {
             query?: never;
@@ -305,6 +339,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AreaBin */
+        AreaBin: {
+            /** Count */
+            count: number;
+            /** Lower Inclusive */
+            lower_inclusive: number;
+            /** Upper Exclusive */
+            upper_exclusive: number | null;
+        };
         /** AssetPage */
         AssetPage: {
             /** Assets */
@@ -385,6 +428,25 @@ export interface components {
              * Format: uuid
              */
             processing_run_id: string;
+        };
+        /** GeometrySummary */
+        GeometrySummary: {
+            /** Area Bins */
+            area_bins: components["schemas"]["AreaBin"][];
+            /**
+             * Area Units
+             * @constant
+             */
+            area_units: "px2";
+            /**
+             * Generation Id
+             * Format: uuid
+             */
+            generation_id: string;
+            /** Missing Area Count */
+            missing_area_count: number;
+            /** Observation Count */
+            observation_count: number;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -788,6 +850,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Generation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    geometry_export_v2_generations__generation_id__geometry_export_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                generation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    geometry_summary_v2_generations__generation_id__geometry_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                generation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeometrySummary"];
                 };
             };
             /** @description Validation Error */
