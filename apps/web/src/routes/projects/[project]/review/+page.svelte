@@ -2,13 +2,16 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
-	import type { PelagiaClient, Schema } from '@pelagia/api-client';
+	import { PelagiaApiError, type PelagiaClient, type Schema } from '@pelagia/api-client';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import { reviewSelection, saveReviewSelection } from '#lib/review/observationSelection';
 	import ScientificImageViewer from '../../../../lib/imaging/ScientificImageViewer.svelte';
 	import ObservationGallery from '../../../../lib/review/ObservationGallery.svelte';
+	import ObservationTable from '../../../../lib/review/ObservationTable.svelte';
+	import ReviewClassificationBar from '../../../../lib/review/ReviewClassificationBar.svelte';
 	import ReviewRegistry from '../../../../lib/review/ReviewRegistry.svelte';
 	import ReviewScatterPlot from '../../../../lib/review/ReviewScatterPlot.svelte';
+	import ReviewTaxonomy from '../../../../lib/review/ReviewTaxonomy.svelte';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
 
 	type Asset = Schema['AssetSummary'];
@@ -48,6 +51,9 @@
 	let annotationNotes = $state('');
 	let annotationSaving = $state(false);
 	let annotationSaveError = $state('');
+	let annotationSuccess = $state('');
+	let annotationHistoryFor = $state<string | null>(null);
+	let annotationHistoryRevision = $state(0);
 	let newLabelName = $state('');
 	let labelEditorOpen = $state(false);
 	let creatingLabel = $state(false);
@@ -57,6 +63,9 @@
 	let verifying = $state(false);
 	const views = [['gallery', 'Gallery'], ['table', 'Table'], ['plot', 'Plot'], ['registry', 'Registry']] as const;
 	let viewMode = $state<View>('gallery');
+	let registryLayout = $state<'images' | 'list'>('images');
+	let classificationOpen = $state(true);
+	let stagedClassification = $state('');
 	let plotVisited = $state(false);
 	let plotRevision = $state(0);
 	let methodFilter = $state('');
@@ -107,6 +116,8 @@
 	});
 	const viewerObservation = $derived(observations.find((observation) => observation.id === viewerId) ?? (offPageObservation?.id === viewerId ? offPageObservation : null));
 	const viewerIndex = $derived(observations.findIndex((observation) => observation.id === viewerId));
+	const registryIndex = $derived(observations.findIndex((observation) => observation.id === selectedObservationId));
+	const classificationPreferenceScope = $derived(`${workspace.server}:${workspace.project?.id ?? ''}`);
 
 	async function verifyPayloads() {
 		const client = workspace.client;
@@ -167,6 +178,7 @@
 			const view = localStorage.getItem(viewPreferencesKey);
 			const saved = views.find(([mode]) => mode === view);
 			if (saved) { viewMode = saved[0]; plotVisited = viewMode === 'plot'; }
+			if (localStorage.getItem('pelagia.review.registry-layout.v1') === 'list') registryLayout = 'list';
 		} catch { /* The workspace remains usable if preferences cannot be read. */ }
 	});
 
@@ -174,6 +186,33 @@
 		viewMode = mode;
 		if (mode === 'plot') plotVisited = true;
 		try { localStorage.setItem(viewPreferencesKey, mode); } catch { /* Keep the in-session preference. */ }
+	}
+
+	function setRegistryLayout(layout: 'images' | 'list'): void {
+		registryLayout = layout;
+		try { localStorage.setItem('pelagia.review.registry-layout.v1', layout); } catch { /* Keep the in-session layout. */ }
+	}
+
+	function registryTileHasKeyboardFocus(): boolean {
+		return document.activeElement?.id.startsWith('observation-tile-') ?? false;
+	}
+
+	async function revealRegistryFocus(id: string, moveKeyboard = false): Promise<void> {
+		await tick();
+		if (viewMode !== 'registry' || selectedObservationId !== id) return;
+		const element = document.getElementById(registryLayout === 'images' ? `observation-tile-${id}` : `registry-row-${id}`);
+		if (moveKeyboard && registryTileHasKeyboardFocus() && registryLayout === 'images') element?.focus({ preventScroll: true });
+		element?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+	}
+
+	async function stepRegistry(offset: -1 | 1): Promise<void> {
+		const focused = selectedObservationId;
+		const index = registryIndex + offset;
+		const revision = requestNumber;
+		if (offset === 1 && index >= observations.length && nextCursor) await loadMore();
+		if (requestNumber !== revision || selectedObservationId !== focused) return;
+		const item = observations[index];
+		if (item) { focusObservation(item.id); await revealRegistryFocus(item.id, registryTileHasKeyboardFocus()); }
 	}
 
 	function toggleRail(which: 'filters' | 'inspector'): void {
@@ -242,8 +281,9 @@
 		selectedIds = next;
 	}
 
-	function changeSelection(id: string, action: 'toggle' | 'range'): void {
+	function changeSelection(id: string, action: 'toggle' | 'range', anchorId?: string): void {
 		const next = new Set(selectedIds);
+		if (action === 'range' && !selectionAnchor && anchorId) selectionAnchor = anchorId;
 		const anchor = observations.findIndex((observation) => observation.id === selectionAnchor);
 		const position = observations.findIndex((observation) => observation.id === id);
 		if (action === 'range' && anchor >= 0 && position >= 0) {
@@ -278,6 +318,8 @@
 		const client = workspace.client;
 		const signal = workspace.signal;
 		labels = [];
+		stagedClassification = '';
+		annotationSuccess = '';
 		if (client) void getLabelPalette(client, signal).then((result) => {
 			if (!signal.aborted) labels = result.labels;
 		}).catch(() => { /* The annotation editor reports a failed palette alongside history. */ });
@@ -285,11 +327,13 @@
 
 	$effect(() => {
 		const observation = inspectorOpen ? selectedObservation : null;
+		annotationHistoryRevision;
 		const client = workspace.client;
 		const scope = workspace.signal;
 		const request = new AbortController();
 		let stale = false;
 		annotations = [];
+		annotationHistoryFor = null;
 		annotationError = null;
 		annotationSaveError = '';
 		annotationsLoading = Boolean(observation && client);
@@ -301,6 +345,7 @@
 			if (stale || scope.aborted) return;
 			labels = labelResult.labels;
 			annotations = annotationResult.annotations;
+			annotationHistoryFor = observation.id;
 			const current = annotationResult.annotations.find((annotation) => annotation.is_current);
 			const active = labelResult.labels.filter((label) => !label.deprecated_at);
 			chosenLabelId = active.find((label) => label.id === current?.label_id)?.id ?? active[0]?.id ?? '';
@@ -314,37 +359,63 @@
 		return () => { stale = true; request.abort(); };
 	});
 
-	async function assignAnnotation(): Promise<void> {
+	async function assignAnnotation(labelId = chosenLabelId, notes = annotationNotes, advance = false): Promise<void> {
 		const observation = selectedObservation;
 		const client = workspace.client;
 		const scope = workspace.signal;
-		if (!observation || !client || !chosenLabelId || annotationSaving) return;
+		if (!observation || !client || !mayAnnotate || !labelId || annotationSaving) return;
+		const expected = annotationHistoryFor === observation.id ? currentAnnotation?.id : observation.current_annotation?.id;
+		const revision = requestNumber;
 		annotationSaving = true;
 		annotationSaveError = '';
+		annotationSuccess = '';
 		try {
 			const created = await client.request<Annotation>(`/v2/observations/${encodeURIComponent(observation.id)}/annotations`, {
 				method: 'POST', signal: scope,
-				body: JSON.stringify({ label_id: chosenLabelId, expected_current_id: currentAnnotation?.id ?? null, notes: annotationNotes || null })
+				body: JSON.stringify({ label_id: labelId, expected_current_id: expected ?? null, notes: notes || null })
 			});
 			if (scope.aborted) return;
 			if (selectedObservation?.id === observation.id) {
-				annotations = [...annotations.map((annotation) => ({ ...annotation, is_current: false })), created];
+				if (annotationHistoryFor === observation.id) annotations = [...annotations.map((annotation) => ({ ...annotation, is_current: false })), created];
+				else if (inspectorOpen) annotationHistoryRevision++;
 				annotationNotes = '';
 			}
 			const label = labels.find((item) => item.id === created.label_id);
-			const summary = { label_id: created.label_id, label_name: label?.display_name ?? label?.name ?? created.label_id,
+			const summary = { id: created.id, label_id: created.label_id, label_name: label?.display_name ?? label?.name ?? created.label_id,
 				status: created.status, actor_username: created.actor_username, created_at: created.created_at };
 			// Keep the ordered results and exact focused record consistent with the saved revision.
 			const loaded = observations.find((item) => item.id === observation.id);
 			if (loaded) loaded.current_annotation = summary;
 			else if (offPageObservation?.id === observation.id) offPageObservation.current_annotation = summary;
 			plotRevision++;
-			if (labelFilter || annotationState !== 'any') void reload();
+			annotationSuccess = `${summary.label_name} recorded for ${observationTitle(observation)}.`;
+			if (requestNumber !== revision) return;
+			const canAdvance = advance && viewMode === 'registry' && selectedObservationId === observation.id;
+			if (labelFilter || annotationState !== 'any') {
+				const index = observations.findIndex((item) => item.id === observation.id);
+				const next = canAdvance && index >= 0 ? observations[index + 1]?.id : selectedObservationId;
+				await reload(query, next);
+				if (next) await revealRegistryFocus(next);
+			} else if (canAdvance) await stepRegistry(1);
 		} catch (caught) {
-			if (!scope.aborted && selectedObservation?.id === observation.id) annotationSaveError = message(caught);
+			if (!scope.aborted && selectedObservation?.id === observation.id) {
+				if (caught instanceof PelagiaApiError && caught.status === 409) {
+					const current = await client.observationContext(observation.id, scope).catch(() => null);
+					if (scope.aborted || selectedObservationId !== observation.id) return;
+					const row = observations.find((item) => item.id === observation.id) ?? offPageObservation;
+					if (row?.id === observation.id && current) row.current_annotation = current.current_annotation;
+					annotationHistoryRevision++;
+					await tick();
+					annotationSaveError = 'The current label changed. Review the new label before trying again.';
+				} else annotationSaveError = message(caught);
+			}
 		} finally {
 			annotationSaving = false;
 		}
+	}
+
+	function observationTitle(observation: Observation): string {
+		return `ROI ${observation.roi_index ?? observation.id.slice(-8)}`;
 	}
 
 	async function createLabel(): Promise<void> {
@@ -400,14 +471,13 @@
 		}
 	}
 
-	async function reload(requested = query): Promise<void> {
+	async function reload(requested = query, previousFocus = selectedObservationId): Promise<void> {
 		const client = workspace.client;
 		if (!client || !workspace.project) return;
 		observationRequest?.abort();
 		observationRequest = new AbortController();
 		const signal = AbortSignal.any([workspace.signal, observationRequest.signal]);
 		const currentRequest = ++requestNumber;
-		const previousFocus = selectedObservationId;
 		selectedObservationId = null;
 		offPageObservation = null;
 		loading = true;
@@ -527,13 +597,20 @@
 		</label>
 		<label>Sort <select aria-label="Sort observations" bind:value={sortOrder}><option value="recorded">Record order</option><option value="area">Largest area</option></select></label>
 		<details class="provenance" open={viewMode === 'registry' || annotationState !== 'any' || Boolean(labelFilter)}>
-			<summary>Annotation filters</summary>
+			<summary>Annotation filters{labelFilter || annotationState !== 'any' ? ` · ${Number(Boolean(labelFilter)) + Number(annotationState !== 'any')} active` : ''}</summary>
 			<label>Human annotation <select aria-label="Human annotation state" value={annotationState} onchange={(event) => {
 				annotationState = event.currentTarget.value as typeof annotationState;
 				if (annotationState === 'unannotated') labelFilter = '';
 			}}><option value="any">Any</option><option value="annotated">Annotated</option><option value="unannotated">Unannotated</option></select></label>
-			<label>Human label <select aria-label="Filter by human label" bind:value={labelFilter} disabled={annotationState === 'unannotated'}><option value="">Any label</option>{#each labels as label (label.id)}<option value={label.id}>{label.display_name ?? label.name}{label.deprecated_at ? ' (deprecated)' : ''}</option>{/each}</select></label>
+			{#if viewMode !== 'registry'}
+				<label>Human label <select aria-label="Filter by human label" bind:value={labelFilter} disabled={annotationState === 'unannotated'}><option value="">Any label</option>{#each labels as label (label.id)}<option value={label.id}>{label.display_name ?? label.name}{label.deprecated_at ? ' (deprecated)' : ''}</option>{/each}</select></label>
+			{/if}
 		</details>
+		{#if viewMode === 'registry'}
+			<ReviewTaxonomy {labels} activeId={labelFilter}
+				onfilter={(id) => { if (id && annotationState === 'unannotated') annotationState = 'any'; labelFilter = id; }}
+				onpick={mayAnnotate ? (id) => { stagedClassification = id; classificationOpen = true; } : undefined} />
+		{/if}
 		{#if search || methodFilter || labelFilter || annotationState !== 'any'}
 			<button type="button" onclick={() => { search = ''; searchTerm = ''; methodFilter = ''; labelFilter = ''; annotationState = 'any'; }}>Clear filters</button>
 		{/if}
@@ -560,10 +637,22 @@
 	</div>
 {/snippet}
 
+{#snippet classification()}
+	<ReviewClassificationBar labels={activeLabels} target={selectedObservation ? observationTitle(selectedObservation) : null}
+		targetLabel={selectedObservation?.current_annotation?.label_name ?? null} preferenceScope={classificationPreferenceScope}
+		ready={Boolean(selectedObservation && !loading)} busy={annotationSaving} error={annotationSaveError} status={annotationSuccess}
+		canPrevious={registryIndex > 0} canNext={(registryIndex + 1 < observations.length) || Boolean(nextCursor && !loadingMore)}
+		bind:stagedLabel={stagedClassification} shortcutsEnabled={!viewerId}
+		onassign={(id, advance) => void assignAnnotation(id, '', advance)}
+		onprevious={() => void stepRegistry(-1)} onnext={() => void stepRegistry(1)} onclose={() => classificationOpen = false} />
+{/snippet}
+
 <section aria-labelledby="review-heading">
 	<h1 id="review-heading" class="visually-hidden">Retained ROIs</h1>
 	{#if workspace.project}
-		<WorkbenchPanes mode="review" bind:filtersOpen={filterOpen} bind:inspectorOpen {filters} {inspector}>
+		<WorkbenchPanes mode="review" bind:filtersOpen={filterOpen} bind:inspectorOpen bind:lowerOpen={classificationOpen}
+			{filters} {inspector} lower={viewMode === 'registry' && mayAnnotate ? classification : undefined}
+			initialLowerHeight={152} minimumLowerHeight={115}>
 
 			<div class="gallery-region" aria-label="Observation results">
 				<div class="gallery-toolbar">
@@ -572,6 +661,7 @@
 					{#if selectedIds.size}<button type="button" aria-label="Clear observation selection" onclick={() => { saveSelection(new Set()); selectionAnchor = null; }}>{selectedIds.size} selected{hiddenSelectedCount ? ` · ${hiddenSelectedCount} hidden` : ''} ×</button>{/if}
 					{#if !filterOpen}<button type="button" onclick={() => toggleRail('filters')}>Open filters</button>{/if}
 					{#if !inspectorOpen}<button type="button" onclick={() => toggleRail('inspector')}>Open inspector</button>{/if}
+					{#if viewMode === 'registry' && mayAnnotate && !classificationOpen}<button type="button" onclick={() => classificationOpen = true}>Open classification</button>{/if}
 					{#if exportGenerationId && !loading && !error}
 						{@const target = exportGenerationId}
 						<a href={exportHref(target)} onclick={() => carryExportSelection(target)}>
@@ -603,21 +693,32 @@
 							onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
 					</div>
 				{:else if viewMode === 'registry'}
+					<div class="registry-toolbar">
+						<div class="view-toggle" aria-label="Registry layout">
+							<button type="button" aria-pressed={registryLayout === 'images'} onclick={() => setRegistryLayout('images')}>Images</button>
+							<button type="button" aria-pressed={registryLayout === 'list'} onclick={() => setRegistryLayout('list')}>List</button>
+						</div>
+						{#if mayAnnotate && selectedObservation && registryLayout === 'images'}
+							<button type="button" onclick={() => void openAnnotation(selectedObservation!.id)}>Edit focused annotation</button>
+						{/if}
+					</div>
 					<div class="renderer">
+						{#if registryLayout === 'images'}
+							<ObservationGallery {observations} client={workspace.client} signal={workspace.signal} showSources={!generationId && !assetId} showAnnotations
+								focusedId={selectedObservationId} {selectedIds} inverted={workspace.invertImages}
+								onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
+						{:else}
 						<ReviewRegistry {observations} {selectedIds} focusedId={selectedObservationId} {mayAnnotate}
 							onfocus={focusObservation} ontoggle={(id, event) => changeSelection(id, event.shiftKey ? 'range' : 'toggle')}
 							onopen={openImageViewer} onannotate={openAnnotation} />
+						{/if}
 					</div>
 				{:else}
-					<div class="table-wrap"><table aria-label="Observation table"><thead><tr><th scope="col">Select</th><th scope="col">ROI</th><th scope="col">Source</th><th scope="col">Method</th><th scope="col">Area (px²)</th></tr></thead><tbody>
-						{#each observations as observation (observation.id)}
-							<tr class:focused-row={observation.id === selectedObservationId} class:selected-row={selectedIds.has(observation.id)}>
-								<td><input type="checkbox" aria-label={`Select ROI ${observation.id}`} checked={selectedIds.has(observation.id)} onclick={(event) => changeSelection(observation.id, event.shiftKey ? 'range' : 'toggle')} /></td>
-								<td><button type="button" aria-pressed={observation.id === selectedObservationId} onclick={() => focusObservation(observation.id)} ondblclick={() => openImageViewer(observation.id)}>ROI {observation.roi_index ?? observation.id}</button></td>
-								<td>{observation.asset_filename}</td><td>{observation.refinement_method}</td><td>{observation.area ?? '—'}</td>
-							</tr>
-						{/each}
-					</tbody></table></div>
+					<div class="renderer">
+						<ObservationTable {observations} client={workspace.client} signal={workspace.signal} {selectedIds}
+							focusedId={selectedObservationId} inverted={workspace.invertImages}
+							onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
+					</div>
 				{/if}
 				{#if nextCursor}
 					<div class="paging">
@@ -753,18 +854,13 @@
 	.more { margin-top: .55rem; }
 	.gallery-region { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: var(--wb-bg); }
 	.gallery-toolbar { flex-wrap: wrap; padding: .4rem .65rem; border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface); font-size: var(--wb-font-small); }
+	.registry-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .35rem; padding: .35rem .65rem; border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface-subtle); }
 	.gallery-toolbar > div:first-child { margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
 	.view-toggle { display: flex; gap: .2rem; }
-	.renderer { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+	.renderer { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 	.renderer[hidden] { display: none; }
 	.gallery-region > .empty { margin: .65rem; }
 	.paging { display: grid; justify-items: center; gap: .35rem; padding: .45rem; border-top: 1px solid var(--wb-divider); }
-	.table-wrap { flex: 1; min-height: 0; overflow: auto; }
-	table { width: 100%; border-collapse: collapse; font-size: var(--wb-font-small); }
-	th, td { padding: .45rem .55rem; text-align: left; border-bottom: 1px solid var(--wb-divider); }
-	th { position: sticky; top: 0; background: var(--wb-surface); }
-	.selected-row { background: var(--wb-accent-soft); }
-	.focused-row td:nth-child(2) button { border-color: var(--wb-accent-strong); }
 	.inspector-actions { flex-wrap: wrap; justify-content: space-between; }
 	.selection-summary { font-size: var(--wb-font-small); margin-top: .6rem; }
 	.selection-summary p { margin-top: .3rem; color: var(--wb-text-secondary); }

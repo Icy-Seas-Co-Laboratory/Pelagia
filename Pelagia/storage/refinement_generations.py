@@ -409,6 +409,7 @@ class RefinementGenerationRepository:
     @staticmethod
     def _current_annotation_projection() -> str:
         return """CASE WHEN current_label.id IS NOT NULL THEN jsonb_build_object(
+            'id', current_annotation.id,
             'label_id', current_label.id,
             'label_name', coalesce(current_label.display_name, current_label.name),
             'status', current_annotation.status, 'actor_username', current_annotation.actor_username,

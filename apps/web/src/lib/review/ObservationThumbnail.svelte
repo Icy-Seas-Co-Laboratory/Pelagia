@@ -11,6 +11,9 @@
 		area,
 		imageWidth = null,
 		imageHeight = null,
+		imageStageHeight,
+		annotationLabel,
+		annotationStatus,
 		client,
 		signal,
 		selected = false,
@@ -30,6 +33,9 @@
 		area: number | null;
 		imageWidth?: number | null;
 		imageHeight?: number | null;
+		imageStageHeight?: number;
+		annotationLabel?: string | null;
+		annotationStatus?: string | null;
 		client: PelagiaClient | null;
 		signal: AbortSignal;
 		selected?: boolean;
@@ -125,7 +131,7 @@
 	}
 </script>
 
-<button bind:this={host} id={domId} style:--source-width={imageWidth ?? 1} style:--source-height={imageHeight ?? 1} class:selected class:focused class:compact type="button" tabindex={tabbable ? 0 : -1} aria-pressed={selected} aria-label={failed ? `Retry ROI ${observationId} preview` : `ROI ${observationId}`} onclick={activate} onkeydown={keydown} ondblclick={() => oninspect?.()}>
+<button bind:this={host} id={domId} style:--source-width={imageWidth ?? 1} style:--source-height={imageHeight ?? 1} style:--normalized-height={imageStageHeight ? `${imageStageHeight}px` : undefined} class:selected class:focused class:compact class:normalized={imageStageHeight !== undefined} type="button" tabindex={tabbable ? 0 : -1} aria-pressed={selected} aria-label={failed ? `Retry ROI ${observationId} preview` : `ROI ${observationId}${annotationLabel ? `, human label ${annotationLabel}` : ''}`} onclick={activate} onkeydown={keydown} ondblclick={() => oninspect?.()}>
 	<span class="image-stage">
 		{#if imageUrl}
 			<img src={imageUrl} alt={`ROI ${observationId}`} decoding="async" style:filter={inverted ? 'invert(1)' : undefined} />
@@ -141,6 +147,7 @@
 			<strong>ROI {roiIndex ?? observationId.slice(-8)}</strong>
 			{#if area !== null}<small>{area.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²</small>{/if}
 			{#if source}<small class="source" title={source}>{source}</small>{/if}
+			{#if annotationLabel}<small class="annotation" title={annotationLabel}>{annotationLabel}{annotationStatus ? ` · ${annotationStatus}` : ''}</small>{/if}
 		</span>
 	{/if}
 </button>
@@ -154,10 +161,12 @@
 	button.compact { border-radius: 3px; }
 	.image-stage { position: relative; display: block; width: 100%; flex: none; aspect-ratio: 1; background: var(--wb-stage); }
 	.compact .image-stage { aspect-ratio: var(--source-width, 1) / var(--source-height, 1); }
+	.normalized .image-stage { height: var(--normalized-height); aspect-ratio: auto; }
 	img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 	.caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 .35rem; width: 100%; padding: .25rem .4rem; font-size: var(--wb-font-caption); }
 	.caption small { font-size: var(--wb-font-caption); font-weight: 500; color: var(--wb-text-secondary); }
 	.caption .source { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.caption .annotation { flex-basis: 100%; overflow: hidden; color: var(--wb-accent-strong); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 	.skeleton { display: block; width: 100%; height: 100%; background: var(--wb-surface-subtle); }
 	.unavailable { display: grid; place-items: center; width: 100%; height: 100%; padding: .5rem; color: var(--wb-text-secondary); background: var(--wb-surface-subtle); font-size: .72rem; gap: .3rem; }
 	.unavailable span { color: var(--wb-accent-strong); }

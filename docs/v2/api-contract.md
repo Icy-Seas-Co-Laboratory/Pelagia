@@ -55,7 +55,7 @@ exclusive.
 or frame UUID, or an ROI index. `method` filters by exact refinement method.
 `annotation_state` filters observations by whether they have a current human
 annotation. `label_id` filters by its exact label. Each row exposes the current
-human annotation summary when present. `GET /v2/observations/{id}/context`
+human annotation summary and revision ID when present. `GET /v2/observations/{id}/context`
 returns this projection for an exact authorized observation, including one
 outside the current gallery page. The original observation endpoint retains its
 existing fields.
@@ -84,6 +84,8 @@ remain separate work.
 returns `409` when an exact name already exists in the project. Annotation writes
 still take the expected current revision and append a new assertion. `GET
 /v2/labels?include_deprecated=true` includes labels referenced by prior revisions.
+Label responses include the parent ID where an existing project label has a
+parent.
 
 For a published generation, `GET /v2/generations/{id}/geometry-count` returns
 the count for the entire generation. The existing GET requests to

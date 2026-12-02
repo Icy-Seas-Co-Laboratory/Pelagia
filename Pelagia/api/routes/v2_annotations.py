@@ -25,6 +25,7 @@ else:
         name: str
         display_name: str | None = None
         stable_concept_id: str | None = None
+        parent_label_id: UUID | None = None
         deprecated_at: datetime | None = None
 
     class LabelList(BaseModel):

@@ -72,7 +72,7 @@
 				{#each observations as observation (observation.id)}
 					{@const selected = selectedIds.has(observation.id)}
 					{@const focused = focusedId === observation.id}
-					<div class:selected class:focused class="registry-row" role="row">
+					<div id={`registry-row-${observation.id}`} class:selected class:focused class="registry-row" role="row">
 						<span class="selection" role="cell">
 							<input aria-label={`Select ${observationTitle(observation)} ${observation.id}`} type="checkbox" checked={selected} onclick={(event) => ontoggle(observation.id, event)} />
 						</span>

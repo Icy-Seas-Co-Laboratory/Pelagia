@@ -11,6 +11,10 @@
 		area: number | null;
 		image_width?: number | null;
 		image_height?: number | null;
+		current_annotation?: {
+			label_name?: string | null;
+			status?: string | null;
+		} | null;
 	};
 
 	let {
@@ -21,6 +25,7 @@
 		selectedIds,
 		inverted = false,
 		showSources = false,
+		showAnnotations = false,
 		onfocus,
 		onselect,
 		oninspect,
@@ -32,12 +37,14 @@
 		selectedIds: ReadonlySet<string>;
 		inverted?: boolean;
 		showSources?: boolean;
+		/** Registry can show the current human assertion inside each image-first tile. */
+		showAnnotations?: boolean;
 		onfocus: (id: string) => void;
-		onselect: (id: string, action: 'toggle' | 'range') => void;
+		onselect: (id: string, action: 'toggle' | 'range', anchorId?: string) => void;
 		oninspect: (id: string) => void;
 	} = $props();
 
-	type GalleryMode = 'fit' | 'original';
+	type GalleryMode = 'fit' | 'original' | 'normalize';
 	type Anchor = { id: string; offset: number };
 	let host = $state<HTMLDivElement>();
 	let mode = $state<GalleryMode>('fit');
@@ -47,7 +54,8 @@
 
 	const scalePercent = $derived(Math.round(scale * 100));
 	const hasDimensions = $derived(observations.some(hasSourceDimensions));
-	const widestTile = $derived(observations.reduce((widest, observation) => Math.max(widest, displaySize(observation).width + 2), 150));
+	const widestTile = $derived(observations.reduce((widest, observation) => Math.max(widest,
+		(mode === 'normalize' ? normalizeSize(observation) : displaySize(observation)).width + 2), 150));
 	const hasFallbackTiles = $derived(!observations.every(hasSourceDimensions));
 	const keyboardTarget = $derived(focusedId && observations.some((item) => item.id === focusedId) ? focusedId : observations[0]?.id);
 
@@ -64,6 +72,14 @@
 		const height = positiveDimension(observation.image_height);
 		if (!width || !height) return { width: 150, height: 150, fallback: true };
 		return { width: width * scale, height: height * scale, fallback: false };
+	}
+
+	function normalizeSize(observation: GalleryObservation): { width: number; height: number; fallback: boolean } {
+		const width = positiveDimension(observation.image_width);
+		const height = positiveDimension(observation.image_height);
+		const normalizedHeight = 150 * scale;
+		if (!width || !height) return { width: normalizedHeight, height: normalizedHeight, fallback: true };
+		return { width: Math.max(1, width / height * normalizedHeight), height: normalizedHeight, fallback: false };
 	}
 
 	function indexOf(id: string): number { return observations.findIndex((observation) => observation.id === id); }
@@ -95,6 +111,7 @@
 		else return;
 		event.preventDefault();
 		const target = observations[next];
+		if (event.shiftKey) onselect(target.id, 'range', id);
 		onfocus(target.id);
 		document.getElementById(tileDomId(target.id))?.focus();
 	}
@@ -126,7 +143,7 @@
 	onMount(() => {
 		try {
 			const parsed = JSON.parse(localStorage.getItem('pelagia.review.gallery.v1') ?? '{}') as { mode?: GalleryMode; scale?: number };
-			if (parsed.mode === 'fit' || parsed.mode === 'original') mode = parsed.mode;
+			if (parsed.mode === 'fit' || parsed.mode === 'original' || parsed.mode === 'normalize') mode = parsed.mode;
 			if (typeof parsed.scale === 'number' && parsed.scale >= 0.5 && parsed.scale <= 3) scale = parsed.scale;
 		} catch { /* Ignore unavailable or malformed local presentation preferences. */ }
 		preferenceReady = true;
@@ -151,6 +168,7 @@
 			<legend>Packing</legend>
 			<label><input type="radio" name="packing" value="fit" bind:group={mode} /> Fit tiles</label>
 			<label title={hasDimensions ? undefined : 'Source image dimensions are not available for the loaded observations.'}><input type="radio" name="packing" value="original" bind:group={mode} disabled={!hasDimensions} /> Original pixels</label>
+			<label><input type="radio" name="packing" value="normalize" bind:group={mode} /> Normalize height</label>
 		</fieldset>
 		<div class="scale-control">
 			<label for="roi-gallery-scale">Scale</label>
@@ -159,19 +177,20 @@
 			<button type="button" onclick={() => void setScale(1)} disabled={scale === 1}>Reset</button>
 		</div>
 	</div>
-	{#if mode === 'original' && hasFallbackTiles}
-		<p class="dimension-note">Tiles without recorded source dimensions use a 150 px fit fallback; their preview dimensions are not treated as scientific image dimensions.</p>
+	{#if (mode === 'original' || mode === 'normalize') && hasFallbackTiles}
+		<p class="dimension-note">Tiles without recorded source dimensions use a fit fallback.</p>
 	{/if}
 	<!-- The region owns scrolling, including when it receives keyboard focus. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div bind:this={host} use:resize role="region" tabindex="0" aria-label="Scrollable ROI gallery" class="scroll-region">
-		<div class:original-layout={mode === 'original'} class="tiles" style:--viewport-width={`${viewportWidth}px`} style:--widest-tile={`${widestTile}px`} style:--fit-tile={`${150 * scale}px`}>
+		<div class:original-layout={mode === 'original'} class:normalize-layout={mode === 'normalize'} class="tiles" style:--viewport-width={`${viewportWidth}px`} style:--widest-tile={`${widestTile}px`} style:--fit-tile={`${150 * scale}px`}>
 			{#each observations as observation (observation.id)}
 				{@const size = displaySize(observation)}
-				<div class:original-tile={mode === 'original'} class="tile-shell" style={mode === 'original' ? `width:${size.width + 2}px; height:${size.height + 2}px` : undefined}>
-					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onselect={(event) => activateTile(observation, event)} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
+				{@const normalized = normalizeSize(observation)}
+				<div class:original-tile={mode === 'original'} class:normalize-tile={mode === 'normalize'} class="tile-shell" style={mode === 'original' ? `width:${size.width + 2}px; height:${size.height + 2}px` : mode === 'normalize' ? `width:${normalized.width + 2}px` : undefined}>
+					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} imageStageHeight={mode === 'normalize' ? normalized.height : undefined} annotationLabel={showAnnotations ? observation.current_annotation?.label_name : undefined} annotationStatus={showAnnotations ? observation.current_annotation?.status : undefined} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onselect={(event) => activateTile(observation, event)} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
 					<input class="select-box" aria-label={`Select ROI ${observation.id}`} type="checkbox" tabindex={keyboardTarget === observation.id ? 0 : -1} checked={selectedIds.has(observation.id)} onclick={(event) => explicitSelection(observation, event)} />
-					{#if mode === 'original' && size.fallback}<span class="dimension-fallback">dimensions unavailable</span>{/if}
+					{#if (mode === 'original' && size.fallback) || (mode === 'normalize' && normalized.fallback)}<span class="dimension-fallback">dimensions unavailable</span>{/if}
 				</div>
 			{/each}
 		</div>
@@ -179,9 +198,9 @@
 </section>
 
 <style>
-	.gallery { min-height: 0; display: flex; flex-direction: column; background: var(--wb-bg); color: var(--wb-text); }
-	.tools { min-height: 2.8rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .45rem 1rem; padding: .35rem .6rem; border-bottom: 1px solid var(--wb-divider-strong, #40505b); background: var(--wb-surface, #17242e); }
-	fieldset { display: flex; gap: .6rem; align-items: center; padding: 0; border: 0; margin: 0; font-size: var(--wb-font-caption, .78rem); }
+	.gallery { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--wb-bg); color: var(--wb-text); }
+	.tools { flex: none; min-height: 2.8rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .45rem 1rem; padding: .35rem .6rem; border-bottom: 1px solid var(--wb-divider-strong, #40505b); background: var(--wb-surface, #17242e); }
+	fieldset { display: flex; min-width: 0; flex-wrap: wrap; gap: .25rem .6rem; align-items: center; padding: 0; border: 0; margin: 0; font-size: var(--wb-font-caption, .78rem); }
 	legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 	label { display: inline-flex; align-items: center; gap: .3rem; }
 	input { accent-color: var(--wb-accent, #5dc7d9); }
@@ -189,17 +208,20 @@
 	.scale-control input[type=range] { width: min(11rem, 26vw); min-height: 1.6rem; padding: 0; }
 	.scale-control output { min-width: 2.9rem; color: var(--wb-accent, #5dc7d9); font: 700 .75rem ui-monospace, SFMono-Regular, monospace; }
 	.scale-control button { padding: .18rem .38rem; }
-	.dimension-note { margin: 0; padding: .3rem .6rem; border-bottom: 1px solid var(--wb-divider, #30404c); background: color-mix(in srgb, var(--wb-warning, #e6af55) 12%, var(--wb-surface, #17242e)); color: var(--wb-text-secondary, #b2c1c9); font-size: var(--wb-font-caption, .78rem); }
-	.scroll-region { flex: 1; min-height: 0; overflow: auto; padding: .6rem; }
+	.dimension-note { flex: none; margin: 0; padding: .3rem .6rem; border-bottom: 1px solid var(--wb-divider, #30404c); background: color-mix(in srgb, var(--wb-warning, #e6af55) 12%, var(--wb-surface, #17242e)); color: var(--wb-text-secondary, #b2c1c9); font-size: var(--wb-font-caption, .78rem); }
+	.scroll-region { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: .6rem; }
 	.scroll-region:focus-visible { outline-offset: -2px; }
 	.tiles { display: grid; grid-template-columns: repeat(auto-fill, min(var(--fit-tile), 100%)); gap: .65rem; align-items: start; }
 	.tiles.original-layout { display: flex; flex-wrap: wrap; gap: .6rem; align-content: flex-start; width: max(var(--viewport-width), var(--widest-tile)); }
+	.tiles.normalize-layout { display: flex; flex-wrap: wrap; gap: .6rem; align-content: flex-start; width: max(var(--viewport-width), var(--widest-tile)); }
 	.tile-shell { position: relative; min-width: 0; }
 	.tile-shell :global(button) { width: 100%; }
 	.tile-shell.original-tile :global(button) { height: 100%; box-sizing: border-box; }
 	.tile-shell.original-tile { flex: 0 0 auto; }
+	.tile-shell.normalize-tile { flex: 0 0 auto; min-width: 4rem; }
 	.tile-shell.original-tile :global(.image-stage) { aspect-ratio: auto; height: 100%; }
 	.tile-shell.original-tile :global(img) { image-rendering: auto; }
+	.tile-shell.normalize-tile :global(.image-stage) { height: var(--normalized-height); aspect-ratio: auto; }
 	.select-box { position: absolute; z-index: 2; top: .45rem; left: .45rem; min-height: 0; width: 1rem; height: 1rem; margin: 0; padding: 0; opacity: .92; }
 	.dimension-fallback { position: absolute; left: .25rem; bottom: .2rem; padding: .08rem .2rem; background: var(--wb-surface-raised); color: var(--wb-text-secondary); font-size: .67rem; }
 	@media (max-width: 650px) { .tools { align-items: flex-start; } }

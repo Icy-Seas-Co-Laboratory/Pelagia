@@ -21,15 +21,17 @@ async function signIn(page: Page, returnTo?: string) {
 
 async function setTheme(page: Page, theme: 'light' | 'dark') {
 	const menu = page.getByRole('button', { name: 'Menu', exact: true });
-	if (await menu.isVisible()) await menu.click();
+	const openMenu = await menu.isVisible() && await menu.getAttribute('aria-expanded') === 'false';
+	if (openMenu) await menu.click();
 	await page.getByLabel('Color theme').selectOption(theme);
 	await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+	if (openMenu) await menu.click();
 }
 
 async function capture(page: Page, name: string) {
 	if (!captureDirectory) return;
 	await mkdir(captureDirectory, { recursive: true });
-	await page.screenshot({ path: join(captureDirectory, `${name}.png`), fullPage: true });
+	await page.screenshot({ path: join(captureDirectory, `${name}.png`) });
 }
 
 test.skip(!project || !generation, 'Run from tests/test_review_ui.py or supply the isolated Review fixture environment.');
@@ -282,8 +284,7 @@ test('scientific Review workbench searches the whole Production project', async 
 	const table = page.getByRole('table', { name: 'Observation table' });
 	await expect(table.getByRole('row')).toHaveCount(37);
 	await expect.poll(async () => {
-		const result = await table.locator('tbody td:last-child').allTextContents();
-		const areas = result.map(Number);
+		const areas = await table.locator('tbody td:last-child').evaluateAll((cells) => cells.map((cell) => Number(cell.getAttribute('data-area') ?? NaN)));
 		return areas.length === 36 && areas.every((area, index) => Number.isFinite(area) && (index === 0 || areas[index - 1] >= area));
 	}).toBe(true);
 });
@@ -345,6 +346,7 @@ test('scientific Review workbench links scatter, Registry and annotation', async
 	await page.getByRole('button', { name: 'Clear observation selection' }).click();
 
 	await switcher.getByRole('button', { name: 'Registry' }).click();
+	await page.getByRole('button', { name: 'List', exact: true }).click();
 	const registry = page.getByRole('table', { name: 'Observation registry' });
 	await expect(registry.getByText('Diatom validation sample', { exact: false }).first()).toBeVisible();
 	const unannotated = registry.getByRole('row').filter({ hasText: 'No human label' }).first();
@@ -380,4 +382,96 @@ test('scientific Review workbench links scatter, Registry and annotation', async
 	await expect(points).toHaveCount(2);
 	await expect(plot.getByText('2 points', { exact: true })).toBeVisible();
 	await capture(page, 'review-plot-light-390x820');
+});
+
+test('scientific Review workbench scales table thumbnails and classifies from Registry images', async ({ page }) => {
+	test.skip(baseline || !offPage, 'Requires the two-asset microscopy fixture.');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
+	const switcher = page.locator('[aria-label="Review layout"]');
+	await switcher.getByRole('button', { name: 'Table', exact: true }).click();
+	const table = page.getByRole('table', { name: 'Observation table' });
+	const previews = table.locator('tbody button');
+	const firstImage = previews.first().locator('img');
+	await expect(firstImage).toBeVisible();
+	await expect.poll(() => firstImage.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+	const firstSrc = await firstImage.getAttribute('src');
+	const firstStage = previews.first().locator('.thumbnail');
+	const initialWidth = (await firstStage.boundingBox())?.width;
+	expect(initialWidth).toBe(56);
+	await setTheme(page, 'light');
+	await capture(page, 'review-table-light-1440x900');
+	const scale = page.getByRole('slider', { name: 'Table thumbnail scale' });
+	await scale.fill('1.5');
+	await expect.poll(async () => (await firstStage.boundingBox())?.width).toBe(84);
+	await expect(firstImage).toHaveAttribute('src', firstSrc!);
+	await setTheme(page, 'dark');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await capture(page, 'review-table-dark-1280x800');
+	await previews.first().focus();
+	await page.keyboard.press('Shift+ArrowDown');
+	await expect(previews.nth(1)).toBeFocused();
+	await expect(table.getByRole('checkbox', { checked: true })).toHaveCount(2);
+	await page.keyboard.press('Enter');
+	const viewer = page.getByRole('dialog', { name: /^Scientific image viewer for / });
+	await expect(viewer).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(viewer).toHaveCount(0);
+
+	await switcher.getByRole('button', { name: 'Registry' }).click();
+	const gallery = page.getByRole('region', { name: 'ROI gallery', exact: true });
+	const tiles = gallery.locator('button[id^="observation-tile-"]');
+	await expect(tiles).toHaveCount(50);
+	await expect(gallery.getByText('Diatom validation sample · accepted', { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toContainText('2 selected');
+	const tools = page.getByRole('region', { name: 'Classification tools' });
+	await expect(tools).toBeVisible();
+	await page.getByRole('button', { name: 'Expand Microscopy fixture labels' }).click();
+	await page.getByRole('button', { name: 'Use Diatom validation sample for the pending annotation' }).click();
+	await expect(tools.getByRole('button', { name: 'Assign label' })).toBeEnabled();
+	await gallery.getByLabel('Normalize height', { exact: true }).check();
+	const stages = gallery.locator('.image-stage');
+	await expect.poll(async () => (await stages.nth(0).boundingBox())?.height).toBe((await stages.nth(1).boundingBox())?.height);
+	const widthSet = await stages.evaluateAll((elements) => new Set(elements.slice(0, 8).map((element) => element.getBoundingClientRect().width)).size);
+	expect(widthSet).toBeGreaterThan(1);
+	await tools.getByRole('button', { name: 'Shortcuts', exact: true }).click();
+	const shortcuts = page.getByRole('dialog', { name: 'Classification shortcuts' });
+	await shortcuts.getByLabel('Assign shortcut 1').selectOption({ label: 'Diatom validation sample' });
+	await shortcuts.getByRole('button', { name: 'Close classification shortcuts' }).click();
+	await expect(tools.getByLabel('Auto-advance')).toBeChecked();
+	await capture(page, 'review-registry-images-dark-1280x800');
+	await page.getByRole('button', { name: 'Close inspector', exact: true }).click();
+	await tiles.first().focus();
+	await tiles.first().click();
+	const saving = page.waitForResponse((response) => response.url().endsWith('/annotations') && response.request().method() === 'POST');
+	await page.keyboard.press('1');
+	expect((await saving).status()).toBe(201);
+	await expect(tools.getByRole('status')).toContainText('Diatom validation sample recorded');
+	await expect(tiles.nth(1)).toBeFocused();
+	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toContainText('2 selected');
+	await page.getByRole('button', { name: 'Open inspector', exact: true }).click();
+
+	const search = tools.getByRole('combobox', { name: 'Search classifications' });
+	await search.fill('microscopy fixture');
+	await expect(tools.getByRole('option', { name: 'Microscopy fixture labels' })).toBeVisible();
+	await search.press('Escape');
+	await page.getByRole('button', { name: 'Images', exact: true }).focus();
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await setTheme(page, 'light');
+	await capture(page, 'review-registry-images-light-1440x900');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
+	await gallery.getByRole('slider', { name: 'Gallery scale' }).click({ position: { x: 28, y: 10 } });
+	await gallery.getByRole('slider', { name: 'Gallery scale' }).fill('1');
+	await expect(page.getByRole('heading', { name: 'Project observations' })).toBeInViewport();
+	await expect(stages.first()).toBeInViewport({ ratio: .25 });
+	await capture(page, 'review-registry-images-light-390x820');
+	await switcher.getByRole('button', { name: 'Table', exact: true }).click();
+	await expect(scale).toHaveValue('1.5');
+	await page.getByRole('button', { name: 'Reset table thumbnail scale' }).click();
+	await expect(scale).toHaveValue('1');
+	await setTheme(page, 'dark');
+	await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
+	await capture(page, 'review-table-dark-390x820');
 });

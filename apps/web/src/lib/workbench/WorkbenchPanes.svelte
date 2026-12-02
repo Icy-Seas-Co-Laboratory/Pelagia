@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import PaneResizeHandle from '../review/PaneResizeHandle.svelte';
 
@@ -14,6 +14,8 @@
 		filtersOpen = $bindable(true),
 		inspectorOpen = $bindable(true),
 		lowerOpen = $bindable(true),
+		initialLowerHeight = 230,
+		minimumLowerHeight = 140,
 	}: {
 		mode: string;
 		filters?: Snippet;
@@ -23,10 +25,12 @@
 		filtersOpen?: boolean;
 		inspectorOpen?: boolean;
 		lowerOpen?: boolean;
+		initialLowerHeight?: number;
+		minimumLowerHeight?: number;
 	} = $props();
 
-	const defaults: Widths = { filters: 270, inspector: 324, lower: 230 };
-	const minimums: Widths = { filters: 220, inspector: 270, lower: 140 };
+	const defaults: Widths = { filters: 270, inspector: 324, lower: untrack(() => initialLowerHeight) };
+	const minimums = $derived<Widths>({ filters: 220, inspector: 270, lower: minimumLowerHeight });
 	const maximums: Widths = { filters: 420, inspector: 480, lower: 460 };
 	let widths = $state<Widths>({ ...defaults });
 	let narrow = $state(false);

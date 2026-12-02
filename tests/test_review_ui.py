@@ -127,10 +127,12 @@ def _seed_review_generation(
     [generation] = RefinementGenerationRepository(repository).list_for_run(refinement_run, project_id=project_id)
     if not mirror:
         first_observation = RefinementGenerationRepository(repository).list_outputs(generation["id"], project_id=project_id)[0]
+        parent = repository.create_curation_label(project_id=project_id, name="Microscopy fixture labels")
         label = repository.create_curation_label(
             project_id=project_id,
             name="diatom_validation_sample",
             display_name="Diatom validation sample",
+            parent_label_id=str(parent["id"]),
             metadata={"fixture_note": "Meaningful display-only label for Review acceptance."},
         )
         ObservationAnnotationRepository(repository).assign(

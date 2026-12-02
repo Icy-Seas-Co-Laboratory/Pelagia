@@ -151,6 +151,7 @@ else:
         limit: int = Field(default=50, ge=1, le=250)
 
     class CurrentAnnotationSummary(BaseModel):
+        id: UUID
         label_id: UUID
         label_name: str
         status: str

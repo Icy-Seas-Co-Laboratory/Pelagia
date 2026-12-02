@@ -287,8 +287,12 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     assert client.get(context_path, headers=other).status_code == 404
     context = client.get(context_path, headers=viewer).json()
     assert context["asset_filename"] == "incremental.avi"
+    assert context["current_annotation"]["id"] == written.json()["id"]
     assert context["current_annotation"]["label_name"] == "versioned-api-label"
     assert context["current_annotation"]["actor_username"] == written.json()["actor_username"]
+    child = postgres_repo.create_curation_label(project_id=str(project), name="child-label", parent_label_id=label["id"])
+    choices = client.get("/v2/labels", headers=viewer).json()["labels"]
+    assert next(choice for choice in choices if choice["id"] == str(child["id"]))["parent_label_id"] == label["id"]
     assert client.post("/v2/query/observations", headers=viewer, json={
         "annotation_state": "annotated", "label_id": str(label["id"]),
     }).json()["observations"] == [context]

@@ -119,16 +119,26 @@ The plot distinguishes matching observations, missing values and a sampled
 display. Cluster assignments describe the plotted points and have no effect on
 their annotations.
 
-**Registry** shows the current human label, actor and date alongside the ROI
-and its source. The shared rail filters for annotated, unannotated or a specific
-human label across the selected scope. **Annotate** opens the focused ROI's label
-editor and revision history in the inspector. Project editors can add a project
-label there, then record it with notes. Gallery, Table, Plot and Registry keep
-the same observation selection.
+**Table** shows an ROI preview on each row. Its thumbnail slider changes the
+row height and preview size from 50% to 200%. The browser remembers the scale.
+Use Up and Down to move focus, Shift with an arrow to extend selection, and
+Enter to open the viewer.
+
+**Registry** opens with an image gallery and current human labels. **List**
+shows the actor and date for each current label. The left rail shows the
+project label hierarchy and filters the full scope by annotation state or an
+exact label. **Use** stages a label in the classification tray. Choose a label
+by name or concept ID, assign it to the focused observation, or configure 1–9
+shortcuts. Auto-advance moves focus after a successful save. The tray can be
+resized or collapsed. **Annotate** in List and **Edit focused annotation** in
+Images open revision history and editing with notes. Project editors can also
+add a label from the inspector. Gallery, Table, Plot and Registry keep the
+same observation selection.
 
 Fit tiles show the full ROI within a uniform cell. Original pixels preserves each
 crop's source dimensions at the selected scale. Items without verified native
-images show a labelled proxy or fit fallback. Adjust the scale from 50% to 300%
+images show a labelled proxy or fit fallback. Normalize height renders ROIs at
+the same displayed height, preserving each image's aspect ratio. Adjust the gallery scale from 50% to 300%
 or reset it to 100%. Drag either divider or use its arrow keys to resize it, with
 Home and End for the limits. Widths persist in the browser. On narrow screens
 the filter rail and inspector open as drawers.

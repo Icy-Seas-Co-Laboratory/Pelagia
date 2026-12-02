@@ -607,6 +607,11 @@ export interface components {
              */
             created_at: string;
             /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
              * Label Id
              * Format: uuid
              */
@@ -689,6 +694,8 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Parent Label Id */
+            parent_label_id?: string | null;
             /** Stable Concept Id */
             stable_concept_id?: string | null;
         };
