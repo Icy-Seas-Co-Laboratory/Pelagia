@@ -2,8 +2,9 @@
 
 The SvelteKit workspace runs from `apps/web` independently of the Python
 backend. `packages/api-client` supplies the generated v2 types and the session
-transport. Session credentials stay in the mounted tab. The server directory
-always includes same-origin `/api`. Set `PELAGIA_SERVER_DIRECTORY` to a
+transport. The bearer token and its API address are saved in tab-scoped session
+storage. The server directory always includes same-origin `/api`. Set
+`PELAGIA_SERVER_DIRECTORY` to a
 comma-separated list of additional browser-accessible Pelagia API base URLs.
 Availability checks go from the browser to the selected server with a short
 timeout. Remote APIs need to allow the workspace origin through their CORS
@@ -31,8 +32,8 @@ The launcher initializes storage using the existing development stack's
 PostgreSQL and Skerry configuration. The [getting-started guide](../getting-started.md)
 covers configuring those services and creating your first login and project.
 On a fresh test instance, sign in with its administrator account and create the
-first project from the workspace. Sessions stay only in the current browser tab,
-so reloads and deep links return to sign-in before opening the requested project.
+first project from the workspace. Refreshing a workspace or reopening a project
+link in the same tab validates the existing session and restores the page.
 
 When an API is already running, start only the web workspace with:
 
@@ -69,7 +70,8 @@ The header switches between Import, Process, Review, and Export and between
 projects available to your account. Choose System, Light, or Dark and toggle
 image inversion for display. The footer shows the current project, API base,
 and active and queued job counts. It refreshes while the tab is visible.
-The session stays in the current tab and a full reload asks you to sign in again.
+Log out to clear the saved session. An expired or revoked session returns to
+sign-in. If the API is temporarily unavailable during reload, use **Retry session**.
 
 ### Import a source
 
@@ -165,11 +167,11 @@ mask, masked ROI, and annotated ROI are available as downloads.
 
 ### Export geometry
 
-Open Export from Review to carry the generation and any checked ROIs, or enter
+Open Export from Review to carry the generation and any selected ROIs, or enter
 a generation UUID in Export. Choose **Selected ROIs** or **Whole generation**.
-The selection is available in the signed-in tab. The generation total appears
-when the backend supplies the count. A selected-export link opened in a fresh
-session requires a new selection or an explicit switch to Whole generation.
+The selection is available while the workspace is open. The generation total
+appears when the backend supplies the count. Opening a selected-export link in
+another tab or refreshing requires a new selection or an explicit switch to Whole generation.
 Project-wide Review can send a selection from one loaded generation into the
 current geometry export. Multi-generation data products remain open.
 

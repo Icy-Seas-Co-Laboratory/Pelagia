@@ -13,6 +13,8 @@ test('onboard a projectless admin', async ({ page }) => {
 	await page.goto('/');
 	await signIn(page);
 	await expect(page.getByRole('heading', { name: /create.*project/i })).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole('heading', { name: /create.*project/i })).toBeVisible();
 	await page.getByLabel('Project key').fill('beta-first');
 	await page.getByLabel('Project name').fill('Beta first project');
 	await page.route('**/api/auth/switch-project', (route) => route.abort(), { times: 1 });
@@ -85,7 +87,24 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await page.setViewportSize({ width: 1280, height: 720 });
 
 	const reviewUrl = page.url();
+	const restoredIdentity = page.waitForRequest('**/api/auth/me');
 	await page.reload();
+	await expect(page).toHaveURL(reviewUrl);
+	await expect(preview).toHaveJSProperty('naturalWidth', 2);
+	const authorization = await (await restoredIdentity).headerValue('authorization');
+	expect(authorization).toBeTruthy();
+	await page.route('**/api/auth/me', (route) => route.fulfill({ status: 503 }), { times: 1 });
+	await page.reload();
+	await expect(page.getByRole('button', { name: 'Retry session' })).toBeVisible();
+	await expect(page).toHaveURL(reviewUrl);
+	await page.getByRole('button', { name: 'Retry session' }).click();
+	await expect(preview).toHaveJSProperty('naturalWidth', 2);
+
+	const revoked = await page.request.post('/api/auth/logout', { headers: { authorization: authorization! } });
+	await expect(revoked).toBeOK();
+	expect((await revoked.json()).revoked).toBe(true);
+	await page.reload();
+	await expect(page.getByRole('heading', { name: 'Sign in to Pelagia' })).toBeVisible();
 	await signIn(page, project);
 	await expect(page).toHaveURL(reviewUrl);
 	await expect(preview).toHaveJSProperty('naturalWidth', 2);
@@ -102,6 +121,11 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await page.getByLabel('Active project').selectOption('beta-empty');
 	await expect(page).toHaveURL('/projects/beta-empty/process');
 	await expect(page.getByText('This project has no available assets yet.')).toBeVisible();
+	await page.reload();
+	await expect(page).toHaveURL('/projects/beta-empty/process');
+	await expect(page.getByText('This project has no available assets yet.')).toBeVisible();
 	await page.getByRole('button', { name: 'Log out' }).click();
+	await expect(page.getByRole('heading', { name: 'Sign in to Pelagia' })).toBeVisible();
+	await page.reload();
 	await expect(page.getByRole('heading', { name: 'Sign in to Pelagia' })).toBeVisible();
 });

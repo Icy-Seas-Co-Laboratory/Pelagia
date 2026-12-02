@@ -223,9 +223,11 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await expect(page.getByText('36 observations. 0 missing area values.')).toBeVisible();
 
 	// A fresh tab cannot recover the old session's selected observation IDs.
-	await signIn(page, page.url());
-	await expect(page.getByRole('radio', { name: 'Selected ROIs (0)' })).toBeChecked();
-	await expect(page.getByRole('button', { name: 'Preview geometry' })).toBeDisabled();
+	const otherTab = await page.context().newPage();
+	await signIn(otherTab, page.url());
+	await expect(otherTab.getByRole('radio', { name: 'Selected ROIs (0)' })).toBeChecked();
+	await expect(otherTab.getByRole('button', { name: 'Preview geometry' })).toBeDisabled();
+	await otherTab.close();
 });
 
 test('scientific Review workbench baseline visual capture', async ({ page }) => {

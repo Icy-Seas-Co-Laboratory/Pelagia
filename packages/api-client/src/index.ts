@@ -38,7 +38,7 @@ export class PelagiaClient {
   }
 
   project(signal?: AbortSignal): Promise<Schema['Project']> {
-    return this.request('/v2/projects/current', { signal });
+    return this.request('/v2/projects/current', { signal, cache: 'no-store' });
   }
 
   assets(afterId?: string, signal?: AbortSignal): Promise<Schema['AssetPage']> {

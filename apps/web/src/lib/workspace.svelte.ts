@@ -8,8 +8,11 @@ export type Theme = 'system' | 'light' | 'dark';
 export type Workspace = ReturnType<typeof createWorkspace>;
 
 const CONNECTIONS_KEY = 'pelagia.connections.v1';
+const SESSION_KEY = 'pelagia.session.v1';
 const THEME_KEY = 'pelagia.theme.v1';
 const INVERT_KEY = 'pelagia.image-invert.v1';
+
+type SavedSession = { server: string; token: string };
 
 function browser(): boolean {
 	return typeof window !== 'undefined';
@@ -26,6 +29,23 @@ function savedConnections(): string[] {
 	} catch {
 		return [];
 	}
+}
+
+function savedSession(): SavedSession | null {
+	try {
+		const saved: unknown = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? 'null');
+		if (!saved || typeof saved !== 'object' || !('server' in saved) || !('token' in saved)) return null;
+		if (typeof saved.server !== 'string' || normalizeServerBase(saved.server) !== saved.server || typeof saved.token !== 'string' || !saved.token) return null;
+		return { server: saved.server, token: saved.token };
+	} catch { return null; }
+}
+
+function persistSession(session: SavedSession | null): void {
+	if (!browser()) return;
+	try {
+		if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+		else sessionStorage.removeItem(SESSION_KEY);
+	} catch { /* The session can still run in memory if tab storage is unavailable. */ }
 }
 
 function createWorkspace(configuredServers: string[]) {
@@ -51,13 +71,15 @@ function createWorkspace(configuredServers: string[]) {
 
 	const persist = () => {
 		if (!browser()) return;
-		localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(servers.filter((item) => !directory.has(item))));
+		try { localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(servers.filter((item) => !directory.has(item)))); }
+		catch { /* Keep the server available in this workspace. */ }
 	};
 
-	const loadIdentity = async (scope: AbortController, expectedServer: string, sessionToken: string, projectCreationRequired: boolean) => {
+	const loadIdentity = async (signal: AbortSignal, expectedServer: string, sessionToken: string) => {
 		const active = new PelagiaClient(expectedServer, sessionToken);
-		const identity = await active.request<{ projects: Schema['Project'][] }>('/auth/me', { signal: scope.signal });
-		const currentProject = projectCreationRequired ? null : await active.project(scope.signal);
+		const identity = await active.request<{ auth: { project_id: string | null }; projects: Schema['Project'][] }>('/auth/me', { signal, cache: 'no-store' });
+		const projectCreationRequired = identity.auth.project_id === null;
+		const currentProject = projectCreationRequired ? null : await active.project(signal);
 		return { currentProject, projects: identity.projects, projectCreationRequired };
 	};
 
@@ -67,7 +89,42 @@ function createWorkspace(configuredServers: string[]) {
 		projects = identity.projects;
 		projectCreationRequired = identity.projectCreationRequired;
 		connection = 'available';
+		persistSession({ server, token: sessionToken });
 	};
+
+	const clearIdentity = () => {
+		resetScope();
+		persistSession(null);
+		token = null;
+		project = null;
+		projects = [];
+		projectCreationRequired = false;
+	};
+
+	async function restoreSession() {
+		const saved = savedSession();
+		if (!saved) {
+			persistSession(null);
+			return;
+		}
+		// Restore only against the server recorded with this token.
+		server = saved.server;
+		servers = [...new Set([...servers, server])];
+		const expectedToken = token;
+		const scope = aborter;
+		const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(5_000)]);
+		try {
+			const identity = await loadIdentity(signal, saved.server, saved.token);
+			if (isCurrent(scope, saved.server, expectedToken)) commitIdentity(saved.token, identity);
+		} catch (reason) {
+			if (!isCurrent(scope, saved.server, expectedToken)) return;
+			if (reason instanceof PelagiaApiError && [401, 403, 404].includes(reason.status)) {
+				clearIdentity();
+				return;
+			}
+			throw reason;
+		}
+	}
 
 	const switchProject = async (projectKey: string) => {
 		const active = client;
@@ -80,7 +137,7 @@ function createWorkspace(configuredServers: string[]) {
 			method: 'POST', signal: scope.signal, redirect: 'error', body: JSON.stringify({ project_key: projectKey })
 		});
 		if (!isCurrent(scope, expectedServer, previousToken)) return;
-		const identity = await loadIdentity(scope, expectedServer, response.token, false);
+		const identity = await loadIdentity(scope.signal, expectedServer, response.token);
 		if (!isCurrent(scope, expectedServer, previousToken)) return;
 		commitIdentity(response.token, identity);
 	};
@@ -131,20 +188,19 @@ function createWorkspace(configuredServers: string[]) {
 		},
 		loadTheme() {
 			if (!browser()) return;
-			const value = localStorage.getItem(THEME_KEY);
-			if (value === 'system' || value === 'light' || value === 'dark') theme = value;
-			invertImages = localStorage.getItem(INVERT_KEY) === 'true';
+			try {
+				const value = localStorage.getItem(THEME_KEY);
+				if (value === 'system' || value === 'light' || value === 'dark') theme = value;
+				invertImages = localStorage.getItem(INVERT_KEY) === 'true';
+			} catch { /* Start with the defaults if browser storage is unavailable. */ }
 		},
+		restoreSession,
 		setServer(value: string) {
 			const normalized = normalizeServerBase(value);
 			if (!normalized) throw new Error('Use same-origin /api, HTTPS, or a loopback HTTP server.');
-			resetScope();
+			clearIdentity();
 			server = normalized;
 			connection = 'unknown';
-			token = null;
-			project = null;
-			projects = [];
-			projectCreationRequired = false;
 			servers = [...new Set([DEFAULT_API_SERVER, normalized, ...servers])];
 			persist();
 		},
@@ -187,7 +243,7 @@ function createWorkspace(configuredServers: string[]) {
 			const body = await response.json().catch(() => ({}));
 			if (!response.ok || typeof body.token !== 'string') throw new PelagiaApiError(response.status, body.detail ?? 'Login failed.');
 			if (!isCurrent(scope, expectedServer, previousToken)) return;
-			const identity = await loadIdentity(scope, expectedServer, body.token, body.project_creation_required === true);
+			const identity = await loadIdentity(scope.signal, expectedServer, body.token);
 			if (!isCurrent(scope, expectedServer, previousToken)) return;
 			commitIdentity(body.token, identity);
 		},
@@ -195,11 +251,7 @@ function createWorkspace(configuredServers: string[]) {
 		createProject,
 		async logout() {
 			const active = client;
-			resetScope();
-			token = null;
-			project = null;
-			projects = [];
-			projectCreationRequired = false;
+			clearIdentity();
 			if (active) await active.request('/auth/logout', { method: 'POST', signal: AbortSignal.timeout(3_000) }).catch(() => undefined);
 		}
 	};

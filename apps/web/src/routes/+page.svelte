@@ -12,7 +12,10 @@
 	let server = $state(workspace.server);
 	let error = $state('');
 	let busy = $state(false);
-	onMount(() => { void workspace.checkConnection(); });
+	onMount(() => {
+		if (workspace.project) void openProject(true);
+		else if (!workspace.projectCreationRequired) void workspace.checkConnection();
+	});
 
 	function checkServer() {
 		error = '';
@@ -35,11 +38,11 @@
 		finally { busy = false; }
 	}
 
-	async function openProject() {
+	async function openProject(replace = false) {
 		if (!workspace.project) return;
 		const project = `/projects/${encodeURIComponent(workspace.project.project_key)}`;
 		const requested = page.url.searchParams.get('next');
-		await goto(requested?.startsWith(`${project}/`) ? requested : `${project}/process`);
+		await goto(requested?.startsWith(`${project}/`) ? requested : `${project}/process`, { replace });
 	}
 
 	async function createProject() {
@@ -64,8 +67,10 @@
 <main class="login-shell">
 	<section class="login-card" aria-labelledby="login-title">
 		<img class="login-brand" src="/brand/pelagia_icon.png" alt="" />
-		<h1 id="login-title">{workspace.projectCreationRequired ? 'Create your first project' : 'Sign in to Pelagia'}</h1>
-		{#if workspace.projectCreationRequired}
+		{#if workspace.project}
+			<h1 id="login-title">Opening project…</h1>
+		{:else if workspace.projectCreationRequired}
+			<h1 id="login-title">Create your first project</h1>
 			<p class="muted">This administrator account needs its first project. Create one to continue.</p>
 			<form onsubmit={(event) => { event.preventDefault(); createProject(); }}>
 				<label>Project key <input bind:value={projectKey} autocomplete="organization" required /></label>
@@ -83,6 +88,7 @@
 			{/if}
 			<button class="quiet return-to-login" disabled={busy} onclick={() => workspace.logout()}>Use another account or server</button>
 		{:else}
+			<h1 id="login-title">Sign in to Pelagia</h1>
 			<form onsubmit={(event) => { event.preventDefault(); submit(); }}>
 				<label>Server <input bind:value={server} list="servers" autocomplete="url" onchange={checkServer} required /></label>
 				<datalist id="servers">{#each workspace.servers as option}<option value={option}></option>{/each}</datalist>
