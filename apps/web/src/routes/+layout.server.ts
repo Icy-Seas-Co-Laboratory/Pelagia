@@ -1,9 +1,7 @@
-import { normalizeServerBase } from '#lib/connection-directory';
+import { readServerEntries, serverDirectory, SERVER_DIRECTORY_COOKIE } from '#lib/server/server-directory';
 import type { LayoutServerLoad } from './$types';
 
-export const load: LayoutServerLoad = () => ({
-  servers: (process.env.PELAGIA_SERVER_DIRECTORY ?? '').split(',').flatMap((value) => {
-    const server = normalizeServerBase(value);
-    return server ? [server] : [];
-  }),
-});
+export const load: LayoutServerLoad = ({ cookies, setHeaders }) => {
+  setHeaders({ 'cache-control': 'private, no-store' });
+  return { servers: serverDirectory(readServerEntries(cookies.get(SERVER_DIRECTORY_COOKIE) ?? '[]')) };
+};

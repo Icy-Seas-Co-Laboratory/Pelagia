@@ -1,20 +1,41 @@
 import { expect, test, type Page } from '@playwright/test';
 
-async function signIn(page: Page, project?: string) {
+async function signIn(page: Page, project?: string, username = 'beta-admin') {
 	await expect(page.getByRole('heading', { name: 'Sign in to Pelagia' })).toBeVisible();
-	await expect(page.getByText('Server availability: available', { exact: true })).toBeVisible();
-	await page.getByLabel('Username').fill('beta-admin');
+	await expect(page.getByText('Available', { exact: true })).toBeVisible();
+	await expect(page.getByLabel('Project key')).toHaveCount(0);
+	await page.getByLabel('Username').fill(username);
 	await page.getByLabel('Password').fill('fixture-password');
-	if (project) await page.getByLabel('Project key').fill(project);
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await expect(page.getByRole('heading', { name: 'Choose a project' })).toBeVisible();
+	if (project) await page.getByRole('group', { name: 'Available projects' }).getByText(project, { exact: true }).click();
 }
 
 test('onboard a projectless admin', async ({ page }) => {
 	await page.goto('/');
-	await signIn(page);
-	await expect(page.getByRole('heading', { name: /create.*project/i })).toBeVisible();
+	const servers = page.getByLabel('Server', { exact: true });
+	await expect(servers).toHaveValue('/api');
+	await expect(servers.locator('option[value="/api"]')).toHaveText('Local test · Available · /api');
+	await expect(servers.locator('option[value="http://127.0.0.1:1"]')).toHaveText('Offline test · Unavailable · http://127.0.0.1:1');
+	await page.getByRole('button', { name: 'Add server' }).click();
+	await page.getByLabel('Server name').fill('Personal server');
+	await page.getByLabel('API address').fill('http://127.0.0.1:7/');
+	await page.getByRole('button', { name: 'Save server' }).click();
+	await expect(servers).toHaveValue('http://127.0.0.1:7');
+	await expect(page.getByText('Unavailable', { exact: true })).toBeVisible();
 	await page.reload();
-	await expect(page.getByRole('heading', { name: /create.*project/i })).toBeVisible();
+	await expect(servers.locator('option[value="http://127.0.0.1:7"]')).toHaveText('Personal server · Unavailable · http://127.0.0.1:7');
+	const anotherBrowser = await page.context().browser()!.newContext();
+	try {
+		const anotherTab = await anotherBrowser.newPage();
+		await anotherTab.goto('/');
+		await expect(anotherTab.getByRole('option', { name: /Personal server/ })).toHaveCount(0);
+	} finally {
+		await anotherBrowser.close();
+	}
+	await signIn(page);
+	await page.reload();
+	await expect(page.getByRole('heading', { name: 'Choose a project' })).toBeVisible();
 	await page.getByLabel('Project key').fill('beta-first');
 	await page.getByLabel('Project name').fill('Beta first project');
 	await page.route('**/api/auth/switch-project', (route) => route.abort(), { times: 1 });
@@ -29,7 +50,19 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	const project = process.env.PELAGIA_BETA_PROJECT_KEY!;
 	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
 	await page.goto('/');
-	await signIn(page, project);
+	await signIn(page, undefined, 'beta-viewer');
+	const projects = page.getByRole('group', { name: 'Available projects' });
+	await expect(projects.getByRole('button')).toHaveCount(1);
+	await expect(projects.getByText(project, { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'New project' })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Use another account or server' }).click();
+	await signIn(page);
+	await expect(projects.getByText('beta-unassigned', { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'New project' })).toBeVisible();
+	await page.getByRole('button', { name: 'New project' }).click();
+	await expect(page.getByRole('form', { name: 'Create a project' })).toBeVisible();
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await projects.getByText(project, { exact: true }).click();
 	await expect(page).toHaveURL(`/projects/${project}/process`);
 
 	await nav.getByRole('link', { name: 'Import' }).click();

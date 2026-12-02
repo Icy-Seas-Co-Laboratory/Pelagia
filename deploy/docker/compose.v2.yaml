@@ -8,3 +8,5 @@ services:
       args: !reset {}
     environment:
       PELAGIA_SERVER_DIRECTORY: ${PELAGIA_SERVER_DIRECTORY:-}
+      ORIGIN: ${PELAGIA_WEB_ORIGIN:-}
+      PROTOCOL_HEADER: X-Forwarded-Proto

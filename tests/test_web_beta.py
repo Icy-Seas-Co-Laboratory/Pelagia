@@ -1,6 +1,7 @@
 """Opt-in Playwright smoke against real project auth, PostgreSQL and a worker."""
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import socket
@@ -38,6 +39,10 @@ def test_web_beta(postgres_repo, tmp_path, scenario, seed_refinement):
     env = dict(os.environ)
     env["PELAGIA_BETA_RESULTS"] = str(tmp_path / "playwright")
     env["PELAGIA_WEB_STATE_DIR"] = str(tmp_path / "web-state")
+    env["PELAGIA_SERVER_DIRECTORY"] = json.dumps([
+        {"name": "Local test", "url": "/api"},
+        {"name": "Offline test", "url": "http://127.0.0.1:1"},
+    ])
     worker = None
     if seed_refinement:
         from test_v2_source_registration import _source
@@ -46,8 +51,11 @@ def test_web_beta(postgres_repo, tmp_path, scenario, seed_refinement):
         project = repository.get_project(str(project_id))
         assert project is not None
         repository.add_project_member(str(user["id"]), str(project_id), role="admin")
+        viewer = repository.create_user("beta-viewer", password="fixture-password")
+        repository.add_project_member(str(viewer["id"]), str(project_id), role="viewer")
         empty_project = repository.create_project("beta-empty")
         repository.add_project_member(str(user["id"]), str(empty_project["id"]), role="admin")
+        repository.create_project("beta-unassigned")
         source = tmp_path / "import" / "sequence"
         _source(source)
         repository.config.file_browser.root_path_import_dir = source.parent

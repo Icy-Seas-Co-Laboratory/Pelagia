@@ -1181,6 +1181,12 @@ class FakeRepository:
 
     def list_projects(self, **kwargs):
         active_only = kwargs.get("active_only", True)
+        user_id = kwargs.get("user_id")
+        if user_id is not None:
+            return [
+                project for project in self.list_user_projects(user_id)
+                if not active_only or project.get("is_active")
+            ]
         return [
             dict(project)
             for project in self.projects.values()
@@ -1191,9 +1197,10 @@ class FakeRepository:
         user = self.get_user(user_id)
         if user is None:
             raise ValueError("missing user")
-        if project_id is None and not user.get("is_admin"):
-            raise PermissionError("Only user admins may create a session without a project.")
-        if not user.get("is_admin") and (user_id, project_id) not in self.memberships:
+        if project_id is None:
+            if not kwargs.get("allow_projectless") and not user.get("is_admin"):
+                raise PermissionError("Only user admins may create a session without a project.")
+        elif not user.get("is_admin") and (user_id, project_id) not in self.memberships:
             raise PermissionError("User is not a member of the requested project.")
         token = f"token-{len(self.sessions) + 1}"
         session = {
@@ -2349,6 +2356,34 @@ def test_api_admin_can_create_project_and_non_admin_cannot(tmp_path):
     assert not project_kvstore_root.exists()
     assert repo.memberships[("user-admin", body["project"]["id"])] == "admin"
     assert duplicate.status_code == 409
+
+
+def test_api_project_selection_requires_a_separate_authorized_switch():
+    client, _, _ = make_client(auth_enabled=True)
+    credentials = {"username": "ada", "password": "secret", "project_selection": True}
+    assert client.post("/auth/login", json={**credentials, "password": "wrong"}).status_code == 401
+    assert client.post("/auth/login", json={**credentials, "project_key": "other"}).status_code == 422
+
+    login = client.post("/auth/login", json=credentials)
+    assert login.status_code == 200
+    assert login.json()["project"] is None
+    assert "project_creation_required" not in login.json()
+    headers = {"Authorization": f"Bearer {login.json()['token']}"}
+
+    me = client.get("/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["auth"]["project_id"] is None
+    assert "password_hash" not in me.json()["user"]
+    assert [project["project_key"] for project in me.json()["projects"]] == ["default"]
+    assert client.get("/assets", headers=headers).status_code == 403
+    assert client.post("/projects", headers=headers, json={"project_key": "new"}).status_code == 403
+    assert client.post("/auth/switch-project", headers=headers, json={"project_key": "other"}).status_code == 403
+
+    switched = client.post("/auth/switch-project", headers=headers, json={"project_key": "default"})
+    assert switched.status_code == 200
+    assert switched.json()["project"]["role"] == "editor"
+    scoped_headers = {"Authorization": f"Bearer {switched.json()['token']}"}
+    assert client.get("/assets", headers=scoped_headers).status_code == 200
 
 
 def test_api_projectless_admin_login_can_create_and_switch_to_first_project(tmp_path):

@@ -11,11 +11,12 @@ const baseline = process.env.PELAGIA_REVIEW_BASELINE === '1';
 async function signIn(page: Page, returnTo?: string) {
 	await page.goto(returnTo ?? '/');
 	await expect(page.getByRole('heading', { name: 'Sign in to Pelagia' })).toBeVisible();
-	await expect(page.getByText('Server availability: available', { exact: true })).toBeVisible();
+	await expect(page.getByText(baseline ? 'Server availability: available' : 'Available', { exact: true })).toBeVisible();
 	await page.getByLabel('Username').fill('review-visual-admin');
 	await page.getByLabel('Password').fill('fixture-password');
-	await page.getByLabel('Project key').fill(project!);
+	if (baseline) await page.getByLabel('Project key').fill(project!);
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	if (!baseline) await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
 	await expect(page).toHaveURL(returnTo ?? `/projects/${project}/process`);
 }
 
@@ -40,8 +41,6 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	test.skip(baseline, 'The detached baseline uses its dedicated capture test.');
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
-	// Use client-side navigation so the in-memory authenticated workspace is
-	// retained. A hard browser navigation intentionally starts a fresh session.
 	const source = page.getByRole('row').filter({ hasText: 'microscopy-validation-frame.png' });
 	const assetButton = source.getByRole('button', { name: 'microscopy-validation-frame.png', exact: true });
 	await assetButton.click();

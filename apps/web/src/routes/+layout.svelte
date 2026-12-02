@@ -38,7 +38,7 @@
 				<h1>Couldn’t restore your session</h1>
 				<p>The API could not verify your session. Try again or sign in.</p>
 				<button type="button" onclick={() => void restore()}>Retry session</button>
-				<button type="button" class="quiet" onclick={() => { workspace.setServer(workspace.server); sessionState = 'ready'; }}>Go to sign-in</button>
+				<button type="button" class="quiet" onclick={() => { workspace.clearSession(); sessionState = 'ready'; }}>Go to sign-in</button>
 			{/if}
 		</section>
 	</main>

@@ -22,11 +22,10 @@ a { color: inherit; }
 .login-card { width: min(100%, 31rem); padding: clamp(1.4rem, 5vw, 2.8rem); border: 1px solid var(--wb-divider-strong); border-radius: var(--wb-radius-overlay); background: var(--wb-surface);  }
 .eyebrow { margin: 0; color: var(--wb-accent-strong); font-size: var(--wb-font-caption); font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 h1 { margin: .45rem 0 .7rem; font-size: clamp(1.65rem, 4vw, 2.35rem); line-height: 1.1; }
-.muted, .connection { color: var(--wb-text-secondary); line-height: var(--wb-line-reading); }
+.muted { color: var(--wb-text-secondary); line-height: var(--wb-line-reading); }
 form { display: grid; gap: .9rem; margin-top: 1.45rem; }
 label { display: grid; gap: .35rem; font-size: var(--wb-font-small); font-weight: 700; }
 .optional { color: var(--wb-text-secondary); font-weight: 400; }.form-error { margin: 0; color: var(--wb-bad); }
-.project-recovery { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--wb-divider); }.project-choice { display: block; width: 100%; margin-top: .5rem; border-color: var(--wb-divider-strong); text-align: left; }.return-to-login { margin-top: 1.2rem; padding-left: 0; }
 .workspace-shell { height: 100dvh; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; background: var(--wb-bg); }
 .workspace-header { display: grid; grid-template-columns: minmax(13rem, auto) minmax(20rem, 1fr) auto; align-items: stretch; gap: var(--wb-space-3); min-height: 3.25rem; padding: .25rem var(--wb-space-4); border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface); }
 .wordmark { display: inline-flex; align-items: center; gap: .55rem; min-width: 0; color: var(--wb-text); text-decoration: none; }.wordmark img { width: 2.05rem; height: 2.05rem; object-fit: contain; }.wordmark strong { display: block; font-size: 1rem; letter-spacing: -.02em; }

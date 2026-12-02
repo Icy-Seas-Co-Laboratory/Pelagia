@@ -37,6 +37,7 @@ if APIRouter is not None:
         project_id: str | None = None
         project_key: str | None = None
         create_project: ProjectKVStoreRequest | None = None
+        project_selection: bool = False
         ttl_seconds: int | None = None
         metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -251,7 +252,11 @@ if APIRouter is not None:
             raise HTTPException(status_code=401, detail="Invalid username or password.")
         project_created = False
         project_kvstore = None
-        if body.create_project is not None:
+        if body.project_selection:
+            if any(value is not None for value in (body.project_id, body.project_key, body.create_project)):
+                raise HTTPException(status_code=422, detail="Project selection cannot be combined with a project.")
+            project = None
+        elif body.create_project is not None:
             if not user.get("is_admin"):
                 raise HTTPException(status_code=403, detail="User admin permission is required to create projects.")
             if repository.list_projects(active_only=True, limit=1, offset=0):
@@ -278,6 +283,7 @@ if APIRouter is not None:
             result = repository.create_session(
                 str(user["id"]),
                 None if project is None else str(project["id"]),
+                allow_projectless=body.project_selection,
                 ttl_seconds=_session_ttl_seconds(request, body.ttl_seconds),
                 user_agent=request.headers.get("user-agent"),
                 remote_addr=None if request.client is None else request.client.host,
@@ -288,7 +294,7 @@ if APIRouter is not None:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         response = _session_response(repository, result["token"])
-        if project is None:
+        if project is None and not body.project_selection:
             response["project_creation_required"] = True
         if project_created:
             response["project_created"] = True
@@ -301,12 +307,17 @@ if APIRouter is not None:
         repository = get_repository(request)
         user = repository.get_user(auth.user_id)
         project = None if auth.project_id is None else repository.get_project(auth.project_id)
+        projects = (
+            repository.list_projects(user_id=None if auth.is_admin else auth.user_id, limit=None)
+            if auth.project_id is None
+            else repository.list_user_projects(auth.user_id)
+        )
         return as_response(
             {
                 "auth": auth.as_dict(),
-                "user": user,
+                "user": _public_user(user),
                 "project": project,
-                "projects": repository.list_user_projects(auth.user_id),
+                "projects": projects,
             }
         )
 

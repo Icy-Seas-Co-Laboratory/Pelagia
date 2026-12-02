@@ -7,6 +7,7 @@ the detailed operational and format references.
 ## Getting started
 
 - [Backend installation and local stack](getting-started.md)
+- [Pelagia v2 UI guides](v2/ui/README.md)
 - [Run PelagiaView](https://github.com/Icy-Seas-Co-Laboratory/PelagiaView)
 - [Docker deployment](../deploy/docker/README.md)
 - [Python environment](python-environment.md)

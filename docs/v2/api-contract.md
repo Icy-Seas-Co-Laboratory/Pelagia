@@ -5,6 +5,14 @@ the backend under `/api`. Requests use the existing project-scoped bearer
 session. `GET /v2/capabilities` exposes the supported pipeline name. Existing
 login, project switch, and logout endpoints issue, replace, or revoke sessions.
 
+The browser sends `project_selection: true` with the username and password to
+`POST /auth/login` to obtain a session without a project scope. Omit
+`project_id`, `project_key`, and `create_project` in this flow. `GET /auth/me`
+lists the active projects the account can choose. A server administrator may
+create a project with `POST /projects`. `POST /auth/switch-project` with the
+chosen project key issues the scoped session used for scientific requests.
+Clients that omit `project_selection` retain their existing login behavior.
+
 Browse assets with `GET /v2/assets`. Use `next_after_id` to fetch the next page.
 Each row includes the acquisition run and current Production generation pointer.
 Review can filter the paginated asset list to Production sources with

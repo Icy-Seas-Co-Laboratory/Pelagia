@@ -12,7 +12,9 @@ services:
       context: ../..
       dockerfile: apps/web/Dockerfile
     environment:
-      PELAGIA_SERVER_DIRECTORY: /api
+      PELAGIA_SERVER_DIRECTORY: ${PELAGIA_SERVER_DIRECTORY:-/api}
+      ORIGIN: ${PELAGIA_WEB_ORIGIN:-}
+      PROTOCOL_HEADER: X-Forwarded-Proto
     expose: ["3000"]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]

@@ -149,8 +149,10 @@ production web build passed on Node 24.5.0.
 ## Test-instance UI beta
 
 The standalone web stack connects to an existing Pelagia v2 API through a
-same-origin proxy. Testers can sign in on a fresh instance and create the first
-project. Use existing segmented assets to exercise the versioned refinement
+same-origin proxy. The login page shows the configured server directory and
+checks availability. Users choose their project after signing in. Server
+administrators can create a project from the chooser.
+Use existing segmented assets to exercise the versioned refinement
 workflow. The Import screen registers a checked server-side source, and source
 extraction and segmentation still use the existing tools.
 
@@ -165,8 +167,9 @@ PELAGIA_TEST_WEB_BETA=1 ./scripts/test_with_postgres.sh -q tests/test_web_beta.p
 ```
 
 The tests use isolated PostgreSQL schemas, a test blob adapter, a real FastAPI
-server, and the real refinement worker. They cover first-project creation and
-recovery, source registration, running refinement on a seeded segmented
+server, and the real refinement worker. They cover the server picker, personal
+entries, role-specific project choices, first-project creation and recovery,
+source registration, running refinement on a seeded segmented
 asset, rendering its ROI, opening a retained link after re-authentication,
 downloading geometry, and switching projects.
 
@@ -175,4 +178,4 @@ the JPEG XS test because the installed codec lacks support. The client and web
 typechecks, generated API contract check, and production web build passed.
 The locked npm dependency audit reported zero advisories.
 
-[Test-instance deployment and smoke check](deployment.md#test-instance-workspace)
+[UI guides](ui/README.md) · [Test-instance deployment and smoke check](deployment.md#test-instance-workspace)

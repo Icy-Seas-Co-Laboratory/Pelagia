@@ -1,13 +1,12 @@
 import { PelagiaApiError, PelagiaClient, type Schema } from '@pelagia/api-client';
 import { getContext, setContext } from 'svelte';
-import { DEFAULT_API_SERVER, normalizeServerBase } from './connection-directory';
+import { mergeServers, normalizeServerBase, serverFromAddress, type ServerEntry } from './connection-directory';
 
 export type ConnectionState = 'unknown' | 'available' | 'incompatible' | 'unavailable';
 export type Theme = 'system' | 'light' | 'dark';
 
 export type Workspace = ReturnType<typeof createWorkspace>;
 
-const CONNECTIONS_KEY = 'pelagia.connections.v1';
 const SESSION_KEY = 'pelagia.session.v1';
 const THEME_KEY = 'pelagia.theme.v1';
 const INVERT_KEY = 'pelagia.image-invert.v1';
@@ -16,19 +15,6 @@ type SavedSession = { server: string; token: string };
 
 function browser(): boolean {
 	return typeof window !== 'undefined';
-}
-
-function savedConnections(): string[] {
-	if (!browser()) return [];
-	try {
-		const stored = JSON.parse(localStorage.getItem(CONNECTIONS_KEY) ?? '[]');
-		return Array.isArray(stored) ? stored.flatMap((item) => {
-			const value = typeof item === 'string' ? normalizeServerBase(item) : null;
-			return value ? [value] : [];
-		}) : [];
-	} catch {
-		return [];
-	}
 }
 
 function savedSession(): SavedSession | null {
@@ -48,15 +34,15 @@ function persistSession(session: SavedSession | null): void {
 	} catch { /* The session can still run in memory if tab storage is unavailable. */ }
 }
 
-function createWorkspace(configuredServers: string[]) {
-	const directory = new Set([DEFAULT_API_SERVER, ...configuredServers]);
-	let servers = $state([...new Set([...directory, ...savedConnections()])]);
-	let server = $state(DEFAULT_API_SERVER);
-	let connection = $state<ConnectionState>('unknown');
+function createWorkspace(directory: ServerEntry[]) {
+	let servers = $state(directory);
+	let server = $state(directory[0].url);
+	let connections = $state<Record<string, ConnectionState>>({});
+	let connection = $derived(connections[server] ?? 'unknown');
 	let token = $state<string | null>(null);
 	let project = $state<Schema['Project'] | null>(null);
 	let projects = $state<Schema['Project'][]>([]);
-	let projectCreationRequired = $state(false);
+	let canCreateProject = $state(false);
 	let theme = $state<Theme>('system');
 	let invertImages = $state(false);
 	let aborter = new AbortController();
@@ -69,26 +55,19 @@ function createWorkspace(configuredServers: string[]) {
 	const isCurrent = (scope: AbortController, expectedServer: string, expectedToken?: string | null) =>
 		aborter === scope && server === expectedServer && (expectedToken === undefined || token === expectedToken);
 
-	const persist = () => {
-		if (!browser()) return;
-		try { localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(servers.filter((item) => !directory.has(item)))); }
-		catch { /* Keep the server available in this workspace. */ }
-	};
-
 	const loadIdentity = async (signal: AbortSignal, expectedServer: string, sessionToken: string) => {
 		const active = new PelagiaClient(expectedServer, sessionToken);
-		const identity = await active.request<{ auth: { project_id: string | null }; projects: Schema['Project'][] }>('/auth/me', { signal, cache: 'no-store' });
-		const projectCreationRequired = identity.auth.project_id === null;
-		const currentProject = projectCreationRequired ? null : await active.project(signal);
-		return { currentProject, projects: identity.projects, projectCreationRequired };
+		const identity = await active.request<{ auth: { project_id: string | null; is_admin: boolean }; projects: Schema['Project'][] }>('/auth/me', { signal, cache: 'no-store' });
+		const currentProject = identity.auth.project_id === null ? null : await active.project(signal);
+		return { currentProject, projects: identity.projects, canCreateProject: identity.auth.is_admin };
 	};
 
 	const commitIdentity = (sessionToken: string, identity: Awaited<ReturnType<typeof loadIdentity>>) => {
 		token = sessionToken;
 		project = identity.currentProject;
 		projects = identity.projects;
-		projectCreationRequired = identity.projectCreationRequired;
-		connection = 'available';
+		canCreateProject = identity.canCreateProject;
+		connections[server] = 'available';
 		persistSession({ server, token: sessionToken });
 	};
 
@@ -98,7 +77,7 @@ function createWorkspace(configuredServers: string[]) {
 		token = null;
 		project = null;
 		projects = [];
-		projectCreationRequired = false;
+		canCreateProject = false;
 	};
 
 	async function restoreSession() {
@@ -109,7 +88,7 @@ function createWorkspace(configuredServers: string[]) {
 		}
 		// Restore only against the server recorded with this token.
 		server = saved.server;
-		servers = [...new Set([...servers, server])];
+		servers = mergeServers(servers, [serverFromAddress(server)]);
 		const expectedToken = token;
 		const scope = aborter;
 		const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(5_000)]);
@@ -161,7 +140,6 @@ function createWorkspace(configuredServers: string[]) {
 		} catch (reason) {
 			if (server === expectedServer && token === expectedToken) {
 				projects = [...projects.filter((item) => item.project_key !== created.project.project_key), created.project];
-				projectCreationRequired = true;
 			}
 			throw new Error(`Project ${created.project.project_key} was created, but it could not be opened. Retry Open ${created.project.project_name}.`, { cause: reason });
 		}
@@ -171,10 +149,11 @@ function createWorkspace(configuredServers: string[]) {
 		get client(): PelagiaClient | null { return client; },
 		get project(): Schema['Project'] | null { return project; },
 		get projects(): Schema['Project'][] { return projects; },
-		get projectCreationRequired(): boolean { return projectCreationRequired; },
+		get canCreateProject(): boolean { return canCreateProject; },
 		get server(): string { return server; },
-		get servers(): string[] { return servers; },
+		get servers(): ServerEntry[] { return servers; },
 		get connection(): ConnectionState { return connection; },
+		serverStatus(url: string): ConnectionState { return connections[url] ?? 'unknown'; },
 		get signal(): AbortSignal { return aborter.signal; },
 		get theme(): Theme { return theme; },
 		get invertImages(): boolean { return invertImages; },
@@ -195,42 +174,50 @@ function createWorkspace(configuredServers: string[]) {
 			} catch { /* Start with the defaults if browser storage is unavailable. */ }
 		},
 		restoreSession,
-		setServer(value: string) {
-			const normalized = normalizeServerBase(value);
-			if (!normalized) throw new Error('Use same-origin /api, HTTPS, or a loopback HTTP server.');
+		clearSession: clearIdentity,
+		setServer(url: string) {
+			if (url === server || !servers.some((entry) => entry.url === url)) return;
 			clearIdentity();
-			server = normalized;
-			connection = 'unknown';
-			servers = [...new Set([DEFAULT_API_SERVER, normalized, ...servers])];
-			persist();
+			server = url;
 		},
-		async checkConnection() {
-			if (!browser()) return;
-			const scope = aborter;
-			const expectedServer = server;
-			connection = 'unknown';
-			const timeout = new AbortController();
-			const timer = window.setTimeout(() => timeout.abort(), 3_000);
+		async addServer(entry: ServerEntry, signal: AbortSignal) {
+			const response = await fetch('/servers', {
+				method: 'POST', signal,
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(entry)
+			});
+			if (!response.ok) {
+				const body = await response.json().catch(() => null);
+				throw new Error(body?.message ?? 'Unable to add the server.');
+			}
+			const added: ServerEntry = await response.json();
+			servers = mergeServers(servers, [added]);
+			return added.url;
+		},
+		async checkConnection(url: string, scope: AbortSignal) {
+			connections[url] = 'unknown';
+			const options: RequestInit = {
+				signal: AbortSignal.any([scope, AbortSignal.timeout(3_000)]),
+				redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer'
+			};
 			try {
 				const [health, capabilities] = await Promise.all([
-					fetch(`${expectedServer}/health`, { signal: AbortSignal.any([scope.signal, timeout.signal]), redirect: 'error' }),
-					fetch(`${expectedServer}/v2/capabilities`, { signal: AbortSignal.any([scope.signal, timeout.signal]), redirect: 'error' })
+					fetch(`${url}/health`, options),
+					fetch(`${url}/v2/capabilities`, options)
 				]);
 				const capabilityBody: unknown = capabilities.ok ? await capabilities.json().catch(() => null) : null;
 				const supportsRefinement = typeof capabilityBody === 'object' && capabilityBody !== null &&
 					'version' in capabilityBody && capabilityBody.version === 2 &&
 					'pipelines' in capabilityBody && Array.isArray(capabilityBody.pipelines) &&
 					capabilityBody.pipelines.includes('versioned_roi_refinement.v1');
-				if (isCurrent(scope, expectedServer)) {
-					connection = !health.ok ? 'unavailable' : supportsRefinement ? 'available' : 'incompatible';
+				if (!scope.aborted && !token) {
+					connections[url] = !health.ok ? 'unavailable' : supportsRefinement ? 'available' : 'incompatible';
 				}
 			} catch {
-				if (isCurrent(scope, expectedServer) && !scope.signal.aborted) connection = 'unavailable';
-			} finally {
-				window.clearTimeout(timer);
+				if (!scope.aborted && !token) connections[url] = 'unavailable';
 			}
 		},
-		async login(username: string, password: string, projectKey?: string) {
+		async login(username: string, password: string) {
 			const previousToken = token;
 			resetScope();
 			const scope = aborter;
@@ -238,7 +225,7 @@ function createWorkspace(configuredServers: string[]) {
 			const response = await fetch(`${expectedServer}/auth/login`, {
 				method: 'POST', signal: scope.signal, redirect: 'error',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ username, password, ...(projectKey?.trim() ? { project_key: projectKey.trim() } : {}) })
+				body: JSON.stringify({ username, password, project_selection: true })
 			});
 			const body = await response.json().catch(() => ({}));
 			if (!response.ok || typeof body.token !== 'string') throw new PelagiaApiError(response.status, body.detail ?? 'Login failed.');
@@ -260,7 +247,7 @@ function createWorkspace(configuredServers: string[]) {
 const workspaceContext = Symbol('pelagia-workspace');
 
 /** Install one tab-local controller at the root layout boundary. */
-export function setWorkspace(configuredServers: string[]): Workspace {
+export function setWorkspace(configuredServers: ServerEntry[]): Workspace {
 	const workspace = createWorkspace(configuredServers);
 	setContext(workspaceContext, workspace);
 	return workspace;

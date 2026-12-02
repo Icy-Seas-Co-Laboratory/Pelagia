@@ -16,12 +16,10 @@ docker compose -f deploy/docker/compose.yaml -f deploy/docker/compose.v2.yaml up
 ```
 
 The overlay serves the workspace at `/` through Caddy and keeps the backend
-at `/api`. `PELAGIA_SERVER_DIRECTORY` is a runtime comma-separated list of
-browser-accessible API bases intended for display before login. The server
-publishes the validated list and the browser makes its own availability
-requests. A standalone Node deployment can connect to these instances through
-their configured CORS policy. Local development uses `PELAGIA_DEV_API` for the
-Vite same-origin proxy.
+at `/api`. The Node service reads `PELAGIA_SERVER_DIRECTORY` at runtime and
+defaults to the same-origin backend. See the [server directory guide](ui/server-directory.md)
+for named entries, remote HTTPS and CORS, and personal additions. Local
+development uses `PELAGIA_DEV_API` for the Vite same-origin proxy.
 
 Test migrations on a staging copy with `pelagia migrate-db` and verify schema
 readiness before enabling this view. Keep a CPU worker registered for
@@ -51,6 +49,9 @@ PELAGIA_API_UPSTREAM=https://pelagia-api.test.example.org
 PELAGIA_API_UPSTREAM_PREFIX=
 PELAGIA_BIND_ADDRESS=127.0.0.1
 PELAGIA_HTTP_PORT=8081
+# Set this to the public UI origin when using a separate TLS terminator.
+PELAGIA_WEB_ORIGIN=https://pelagia-ui.test.example.org
+PELAGIA_SERVER_DIRECTORY=/api
 # Replace with the exact output of `git rev-parse --short HEAD`.
 PELAGIA_WEB_IMAGE=pelagia/web:beta-REPLACE_WITH_COMMIT_SHA
 ```
@@ -67,7 +68,10 @@ docker compose --env-file "$HOME/.pelagia-v2-web.env" \
 
 Keep the bind address loopback when a TLS terminator routes the public test
 hostname to port 8081. The public hostname must forward both `/` and `/api/*`
-to this deployment. `PELAGIA_API_UPSTREAM` is an origin without `/api` because
+to this deployment. Set `PELAGIA_WEB_ORIGIN` to the browser-facing origin so
+the web server can validate server-directory submissions and set the cookie
+over HTTPS. Leave it empty for direct loopback testing. `PELAGIA_API_UPSTREAM`
+is an origin without `/api` because
 the proxy removes that prefix before forwarding. Leave
 `PELAGIA_API_UPSTREAM_PREFIX` empty for a direct API origin. Set it to `/api`
 when the upstream is an existing Pelagia Caddy ingress.

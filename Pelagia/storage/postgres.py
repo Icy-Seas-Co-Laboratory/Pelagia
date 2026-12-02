@@ -996,7 +996,7 @@ class PostgresRepository:
         *,
         user_id: str | None = None,
         active_only: bool = True,
-        limit: int = 100,
+        limit: int | None = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
@@ -1214,6 +1214,7 @@ class PostgresRepository:
         user_id: str,
         project_id: str | None,
         *,
+        allow_projectless: bool = False,
         ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS,
         user_agent: str | None = None,
         remote_addr: str | None = None,
@@ -1223,7 +1224,7 @@ class PostgresRepository:
         if user is None or not user.get("is_active"):
             raise ValueError("Cannot create a session for an inactive or missing user.")
         if project_id is None:
-            if not user.get("is_admin"):
+            if not allow_projectless and not user.get("is_admin"):
                 raise PermissionError("Only user admins may create a session without a project.")
         else:
             project = self.get_project(project_id)

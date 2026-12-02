@@ -3,12 +3,8 @@
 The SvelteKit workspace runs from `apps/web` independently of the Python
 backend. `packages/api-client` supplies the generated v2 types and the session
 transport. The bearer token and its API address are saved in tab-scoped session
-storage. The server directory always includes same-origin `/api`. Set
-`PELAGIA_SERVER_DIRECTORY` to a
-comma-separated list of additional browser-accessible Pelagia API base URLs.
-Availability checks go from the browser to the selected server with a short
-timeout. Remote APIs need to allow the workspace origin through their CORS
-configuration.
+storage. See the [v2 UI guides](ui/README.md) for daily use and [server directory
+setup](ui/server-directory.md) for instance configuration.
 
 ## Local development
 
@@ -60,11 +56,11 @@ the existing PelagiaView deployment.
 
 ### Sign in and choose a workspace
 
-Choose a configured server or enter an API address. The sign-in page probes
-the active server's health and checks for the v2 refinement capability. Enter
-your credentials and, optionally, a project key. An administrator whose account
-needs its first project can create or recover it from the sign-in flow. The
-workspace opens Process by default or returns to a valid project link.
+Choose a named server and sign in with that server's credentials. The picker
+shows the API address and availability of every entry. The plus button adds a
+personal server. After sign-in, select a project or create one if you are a
+server administrator. The workspace opens Process by default or returns to a
+valid link in the selected project. [Sign-in and project guide](ui/first-session.md)
 
 The header switches between Import, Process, Review, and Export and between
 projects available to your account. Choose System, Light, or Dark and toggle
@@ -182,7 +178,7 @@ run provenance. A selected ZIP records the exact observation UUIDs. Export
 history lists existing project artifacts. Geometry supports up to 1,000
 immutable observations per download.
 
-Frame filmstrips, scientific plots, geometry editing, calibrated or persistent
+Frame filmstrips, additional scientific plots, geometry editing, calibrated or persistent
 measurements, configurable export transformations and formats, and durable v2
 export jobs remain later checkpoints. See the [Review audit](ui-audit.md) for the
 design baseline and remaining parity work.
