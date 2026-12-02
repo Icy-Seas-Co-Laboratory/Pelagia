@@ -8,6 +8,18 @@ reproducibility, explicit provenance, project isolation, and inspectable data
 formats. Treat claims about performance or production readiness as unverified
 unless tests, benchmarks, or current documentation support them.
 
+## Pelagia v2 specifications
+
+- Use [PELAGIA_V2_UI_STANDARD.md](PELAGIA_V2_UI_STANDARD.md) as the
+  authoritative visual design and interaction specification for `apps/web`.
+- Use [PELAGIA_V2_IMPLEMENTATION.md](PELAGIA_V2_IMPLEMENTATION.md) for
+  architecture, scientific integrity, authorization, and the data lifecycle.
+- Use Review as the reference workspace. Check the matching PelagiaView
+  behavior and shared v2 components before making changes. Verify significant
+  visual work in the running app with representative imagery in light and
+  dark themes, plus browser interaction and viewport checks. Record any
+  acceptance checks that remain unverified.
+
 ## Work efficiently
 
 - Start with `rg` or `rg --files` in the relevant subsystem; do not inventory or
