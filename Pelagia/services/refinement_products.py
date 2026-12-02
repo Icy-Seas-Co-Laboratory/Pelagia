@@ -17,27 +17,41 @@ from ..storage.refinement_generations import RefinementGenerationRepository
 
 
 _AREA_BREAKS = (10, 100, 1_000)
-_OBSERVATION_LIMIT = 1_000
+GEOMETRY_OBSERVATION_LIMIT = 1_000
 _EXPORT_SCHEMA_VERSION = "refinement-geometry.v1"
 
 
-def load_generation_geometry(repository, *, project_id: UUID, generation_id: UUID) -> tuple[dict, list[dict]]:
-    storage = RefinementGenerationRepository(repository)
+def _published_generation(storage: RefinementGenerationRepository, project_id: UUID, generation_id: UUID) -> dict:
     generation = storage.get(generation_id, project_id=project_id)
     if generation is None:
         raise KeyError(generation_id)
     if generation["completed_at"] is None:
         raise ValueError("The generation is still awaiting publication.")
-    rows = []
-    after_id = None
-    while True:
-        page = storage.list_outputs(generation_id, project_id=project_id, after_id=after_id, limit=250)
-        rows.extend(page)
-        if len(rows) > _OBSERVATION_LIMIT:
-            raise ValueError("Geometry products support at most 1,000 observations.")
-        if len(page) < 250:
-            break
-        after_id = page[-1]["id"]
+    return generation
+
+
+def generation_geometry_count(repository, *, project_id: UUID, generation_id: UUID) -> int:
+    storage = RefinementGenerationRepository(repository)
+    _published_generation(storage, project_id, generation_id)
+    return storage.count_outputs(generation_id, project_id=project_id)
+
+
+def load_generation_geometry(
+    repository, *, project_id: UUID, generation_id: UUID, observation_ids: list[UUID] | None = None,
+) -> tuple[dict, list[dict]]:
+    storage = RefinementGenerationRepository(repository)
+    generation = _published_generation(storage, project_id, generation_id)
+    if observation_ids is not None and (
+        not 1 <= len(observation_ids) <= GEOMETRY_OBSERVATION_LIMIT or len(set(observation_ids)) != len(observation_ids)
+    ):
+        raise ValueError("Select between 1 and 1,000 distinct observations.")
+    rows = storage.list_output_geometry(
+        generation_id, project_id=project_id, limit=GEOMETRY_OBSERVATION_LIMIT + 1, observation_ids=observation_ids,
+    )
+    if observation_ids is not None and len(rows) != len(observation_ids):
+        raise ValueError("The selection contains observations outside this generation.")
+    if len(rows) > GEOMETRY_OBSERVATION_LIMIT:
+        raise ValueError("Geometry products support at most 1,000 observations.")
     return generation, rows
 
 
@@ -74,13 +88,19 @@ def _csv_bytes(headers, rows) -> bytes:
     return file.getvalue().encode("utf-8")
 
 
-def generation_geometry_bundle(repository, *, project_id: UUID, generation_id: UUID) -> tuple[UUID, bytes]:
-    generation, rows = load_generation_geometry(repository, project_id=project_id, generation_id=generation_id)
+def generation_geometry_bundle(
+    repository, *, project_id: UUID, generation_id: UUID, observation_ids: list[UUID] | None = None,
+) -> tuple[UUID, bytes]:
+    generation, rows = load_generation_geometry(
+        repository, project_id=project_id, generation_id=generation_id, observation_ids=observation_ids,
+    )
     summary = summarize_geometry(generation_id, rows)
     run = ProcessingRunRepository(repository).get(generation["processing_run_id"], project_id=project_id)
     if run is None:
         raise RuntimeError("The producing run is unavailable.")
-    export_id = uuid5(generation_id, _EXPORT_SCHEMA_VERSION)
+    scope = None if observation_ids is None else [str(row["id"]) for row in rows]
+    export_key = _EXPORT_SCHEMA_VERSION if scope is None else f"{_EXPORT_SCHEMA_VERSION}:selection:{','.join(scope)}"
+    export_id = uuid5(generation_id, export_key)
     fields = ("id", "candidate_detection_id", "frame_id", "bbox_x", "bbox_y", "bbox_w", "bbox_h", "area")
     observations = _csv_bytes(
         ("observation_id", "candidate_id", "frame_id", "x_px", "y_px", "width_px", "height_px", "area_px2"),
@@ -103,6 +123,8 @@ def generation_geometry_bundle(repository, *, project_id: UUID, generation_id: U
         "summary": summary,
         "files": {name: hashlib.sha256(content).hexdigest() for name, content in files.items()},
     }
+    if scope is not None:
+        manifest["selected_observation_ids"] = scope
     files["manifest.json"] = (json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, mode="w") as archive:

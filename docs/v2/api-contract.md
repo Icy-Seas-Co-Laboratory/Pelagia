@@ -44,6 +44,15 @@ from the job's terminal acknowledgment. Pause, resume, cancel, and retry only
 affect jobs created by the requested run. Production promotion requires manager
 access and the expected per-asset revision. Other writes require editor access.
 
+For a published generation, `GET /v2/generations/{id}/geometry-count` returns
+the count for the entire generation. The existing GET requests to
+`geometry-summary` and `geometry-export` keep their whole-generation scope.
+POST to either product endpoint with `observation_ids` to preview or export an
+explicit set of 1 to 1,000 distinct observations from that same generation.
+A mismatched ID rejects the selection. The selected archive lists the exact
+UUIDs in its manifest and has a deterministic ID based on the generation and
+sorted selection. Legacy whole-generation archive IDs are preserved.
+
 The current contract supports explicit selections and identity refinement.
 Query-wide frozen selections, named presets and profiles, legacy UUID types, and
 change streams remain future work.

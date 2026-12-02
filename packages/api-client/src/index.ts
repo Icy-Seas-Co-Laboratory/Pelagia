@@ -110,4 +110,20 @@ export class PelagiaClient {
   async geometryExport(id: string, signal?: AbortSignal): Promise<Blob> {
     return (await this.response(`/v2/generations/${encodeURIComponent(id)}/geometry-export`, { signal })).blob();
   }
+
+  geometryCount(id: string, signal?: AbortSignal): Promise<Schema['GeometryCount']> {
+    return this.request(`/v2/generations/${encodeURIComponent(id)}/geometry-count`, { signal });
+  }
+
+  selectedGeometrySummary(id: string, selection: Schema['GeometrySelection'], signal?: AbortSignal): Promise<Schema['GeometrySummary']> {
+    return this.request(`/v2/generations/${encodeURIComponent(id)}/geometry-summary`, {
+      method: 'POST', body: JSON.stringify(selection), signal,
+    });
+  }
+
+  async selectedGeometryExport(id: string, selection: Schema['GeometrySelection'], signal?: AbortSignal): Promise<Blob> {
+    return (await this.response(`/v2/generations/${encodeURIComponent(id)}/geometry-export`, {
+      method: 'POST', body: JSON.stringify(selection), signal,
+    })).blob();
+  }
 }

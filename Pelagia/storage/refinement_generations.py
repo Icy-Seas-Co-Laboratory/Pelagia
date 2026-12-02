@@ -239,6 +239,32 @@ class RefinementGenerationRepository:
                 )
                 return cursor.fetchall()
 
+    def list_output_geometry(
+        self, generation_id: UUID, *, project_id: UUID, limit: int, observation_ids: Sequence[UUID] | None = None,
+    ) -> list[dict[str, Any]]:
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""SELECT id, input_candidate_id AS candidate_detection_id, frame_id,
+                               bbox_x, bbox_y, bbox_w, bbox_h, area
+                    FROM {self.repository.schema}.versioned_refined_rois
+                    WHERE generation_id = %s AND project_id = %s
+                      AND (%s::uuid[] IS NULL OR id = ANY(%s::uuid[]))
+                    ORDER BY id LIMIT %s""",
+                    (generation_id, project_id, observation_ids, observation_ids, limit),
+                )
+                return cursor.fetchall()
+
+    def count_outputs(self, generation_id: UUID, *, project_id: UUID) -> int:
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""SELECT count(*) AS total FROM {self.repository.schema}.versioned_refined_rois
+                    WHERE generation_id = %s AND project_id = %s""",
+                    (generation_id, project_id),
+                )
+                return cursor.fetchone()["total"]
+
     def _published_ids(
         self, cursor, generation: UUID, project: UUID, identities: Sequence[tuple[UUID, int]],
     ) -> list[UUID]:

@@ -89,7 +89,7 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await page.getByRole('link', { name: 'Export geometry' }).click();
 	await expect(page.getByRole('heading', { name: /export/i, level: 1 })).toBeVisible();
 	await page.getByRole('button', { name: 'Preview geometry' }).click();
-	await expect(page.getByText('1 observations. 0 missing area values.')).toBeVisible();
+	await expect(page.getByText('1 observation. 0 missing area values.')).toBeVisible();
 	const downloading = page.waitForEvent('download');
 	await page.getByRole('button', { name: 'Download geometry ZIP' }).click();
 	const archive = await downloading;

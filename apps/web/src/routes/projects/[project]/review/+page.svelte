@@ -1,14 +1,10 @@
-<script module lang="ts">
-	import type { PelagiaClient } from '@pelagia/api-client';
-	const selectionsBySession = new WeakMap<PelagiaClient, Map<string, ReadonlySet<string>>>();
-</script>
-
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import type { Schema } from '@pelagia/api-client';
+	import type { PelagiaClient, Schema } from '@pelagia/api-client';
 	import { getWorkspace } from '#lib/workspace.svelte';
+	import { reviewSelection, saveReviewSelection } from '#lib/review/observationSelection';
 	import ScientificImageViewer from '../../../../lib/imaging/ScientificImageViewer.svelte';
 	import ObservationGallery from '../../../../lib/review/ObservationGallery.svelte';
 	import PaneResizeHandle from '../../../../lib/review/PaneResizeHandle.svelte';
@@ -230,9 +226,7 @@
 	function saveSelection(next: ReadonlySet<string>): void {
 		const client = workspace.client;
 		if (!client || !generation) return;
-		let sessionSelections = selectionsBySession.get(client);
-		if (!sessionSelections) selectionsBySession.set(client, sessionSelections = new Map());
-		sessionSelections.set(generation.id, next);
+		saveReviewSelection(client, generation.id, next);
 		selectedIds = next;
 	}
 
@@ -371,7 +365,7 @@
 			if (signal.aborted) return;
 			preferredGenerationId = preference.generation_id;
 			generation = resolved;
-			selectedIds = selectionsBySession.get(client)?.get(resolved.id) ?? new Set();
+			selectedIds = reviewSelection(client, resolved.id) ?? new Set();
 			observations = observationPage.observations;
 			nextAfterId = observationPage.next_after_id;
 			selectedObservationId = observations[0]?.id ?? null;
@@ -488,7 +482,11 @@
 					{#if selectedIds.size}<button type="button" aria-label="Clear observation selection" onclick={() => { saveSelection(new Set()); selectionAnchor = null; }}>{selectedIds.size} selected{#if hiddenSelectedCount} · {hiddenSelectedCount} hidden{/if} ×</button>{/if}
 					{#if !filterOpen}<button type="button" onclick={() => toggleRail('filters')}>Open filters</button>{/if}
 					{#if !inspectorOpen}<button type="button" onclick={() => toggleRail('inspector')}>Open inspector</button>{/if}
-					{#if generation.completed_at}<a href={`/projects/${encodeURIComponent(page.params.project ?? '')}/export?generation=${encodeURIComponent(generation.id)}`}>Export geometry</a>{/if}
+					{#if generation.completed_at}
+						<a href={`/projects/${encodeURIComponent(page.params.project ?? '')}/export?generation=${encodeURIComponent(generation.id)}${selectedIds.size ? '&scope=selected' : ''}`}>
+							{selectedIds.size ? `Export ${selectedIds.size} selected` : 'Export geometry'}
+						</a>
+					{/if}
 					<button type="button" onclick={reload}>Refresh</button>
 				</div>
 				{#if filteredObservations.length === 0}

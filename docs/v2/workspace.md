@@ -57,51 +57,100 @@ the existing PelagiaView deployment.
 
 ## Available workflows
 
-The workspace uses a compact branded header, shared light and dark controls,
-global image inversion, and a project queue summary that refreshes while the
-tab is visible. Review uses collapsible filter and inspector panes. Drag either
-divider or use its arrow keys to resize it, with Home and End for the limits.
-Widths persist in the browser. On narrow screens the panes open as drawers.
+### Sign in and choose a workspace
+
+Choose a configured server or enter an API address. The sign-in page probes
+the active server's health and checks for the v2 refinement capability. Enter
+your credentials and, optionally, a project key. An administrator whose account
+needs its first project can create or recover it from the sign-in flow. The
+workspace opens Process by default or returns to a valid project link.
+
+The header switches between Import, Process, Review, and Export and between
+projects available to your account. Choose System, Light, or Dark and toggle
+image inversion for display. The footer shows the current project, API base,
+and active and queued job counts. It refreshes while the tab is visible.
+The session stays in the current tab and a full reload asks you to sign in again.
+
+### Import a source
+
+Open a configured server location, browse its folders and files, or enter a
+server path. Let Pelagia detect the source type or choose Video or Image
+sequence. **Preview source** reports the filename, type, size, item count, and
+checksum. **Confirm registration** rechecks the checksum and creates the
+acquisition and asset records. Frame extraction remains a separate operation.
+
+### Process assets and inspect runs
+
+The asset table lists name, type, size, and any preferred generation. Select
+up to 16 assets for the run basket. The basket stays available across mode
+changes in the same project. Remove individual entries or clear the basket.
+Choose **Complete missing work**, **Reuse completed generations**, **Reprocess
+selected assets**, or **Create an experiment**. Compatible generations can be
+reused under the first two policies. Reprocessing and experiments can create
+alternative generations for the same asset.
+
+**Build run** previews which assets will queue, reuse an existing result, or
+be blocked. Confirm the plan to submit it. If the inputs or eligibility change,
+refresh the preview before confirming again. The current pipeline starts with
+retained segmentation candidates and runs versioned identity refinement.
+
+Run status distinguishes published scientific outputs from the job's state.
+Authorized users can pause, resume, cancel, or retry eligible work. Managers
+can make a successful generation preferred in Production. Open a generation
+from its run to review the exact result. Earlier generations retain their IDs.
+
+### Review observations
+
+Open a Production source from the filter rail, or follow a link from Process
+to review a specific retained generation. The toolbar distinguishes preferred
+from retained results. Search by ID, ROI index, or method, filter by method,
+and sort by list order or area. These controls apply to the loaded observations.
+Load more results when available.
 
 Fit tiles show the full ROI within a uniform cell. Original pixels preserves each
 crop's source dimensions at the selected scale. Items without verified native
-images show a labelled proxy or fit fallback. The scale runs from 50% to 300%.
-Image requests from the gallery are limited to four at a time. Zooming the
-gallery changes layout without requesting a new rendition for each scale.
+images show a labelled proxy or fit fallback. Adjust the scale from 50% to 300%
+or reset it to 100%. Drag either divider or use its arrow keys to resize it, with
+Home and End for the limits. Widths persist in the browser. On narrow screens
+the filter rail and inspector open as drawers.
 
 Click a tile to focus it, use its checkbox, Space, or Ctrl/Command-click to
 toggle selection, or Shift-select to extend a range in the current order.
-Gallery and Table share focus and selection. Search, method and area sort apply to loaded
-observations. Review can browse Production sources or open a specific retained
-generation from Process.
+Gallery and Table share focus and selection. Focus drives the inspector. Its
+ROI and Mask tabs show the current crop, and provenance exposes the source
+record IDs and producing generation. Editors and managers can record a human
+label with notes and inspect its history. Managers can verify referenced
+payloads for a completed generation.
 
 Double-click a tile, press Enter on it, or use **Open image viewer** to inspect
 the original-size PNG. Use the wheel to zoom around the pointer and drag to pan.
 `0` fits the crop, `1` shows one source pixel per CSS pixel, and `M` toggles
-line measurement. Arrow keys step through loaded results. The viewer can show
+line measurement. Arrow keys step through loaded results. Fit or 1:1 stays
+active as you move between crops. Manual zoom and pan reset to the last chosen
+preset on the next crop. The viewer can show
 crop-local detection bounds, a mask overlay with adjustable opacity, and a
 scale bar. Readout and measurements use crop pixels. The original-size PNG,
-mask, masked ROI, and annotated ROI are available as downloads. The inspector
-shows record IDs, generation provenance, and human annotation history.
+mask, masked ROI, and annotated ROI are available as downloads.
 
-Import browses configured server locations and previews and registers one
-server-side video or image sequence. Manual paths are also supported.
-Registration checks the preview checksum and creates acquisition and asset
-identities. Frame extraction remains a separate operation.
+### Export geometry
 
-Process browses the current project, queues a versioned refinement run, and
-reports per-generation publication and job status. It has a separate run
-basket with remove and clear controls. Build Run previews which assets will
-queue refinement, reuse an existing generation, or are blocked. The API checks
-the preview again on submission and asks for a fresh preview if the plan changes.
-Managers can explicitly set a completed generation as preferred in Production.
-Run links open retained observations in
-Review. Authorized users can revise human labels on an immutable observation.
-Export previews and downloads
-geometry for one generation and reads the existing project artifact history.
-Geometry editing, persistent measurements, and durable v2 export jobs are later
-checkpoints. See the [Review audit](ui-audit.md) for the design baseline and
-remaining parity work.
+Open Export from Review to carry the generation and any checked ROIs, or enter
+a generation UUID in Export. Choose **Selected ROIs** or **Whole generation**.
+The selection is available in the signed-in tab. The generation total appears
+when the backend supplies the count. A selected-export link opened in a fresh
+session requires a new selection or an explicit switch to Whole generation.
+
+**Preview geometry** shows the observation total, missing area values, and
+area bins in square pixels. **Download geometry ZIP** exports that same scope
+as `observations.csv`, `area_bins.csv`, and a checksummed `manifest.json` with
+run provenance. A selected ZIP records the exact observation UUIDs. Export
+history lists existing project artifacts. Geometry supports up to 1,000
+immutable observations per download.
+
+Frame filmstrips, scientific plots, geometry editing, calibrated or persistent
+measurements, configurable export transformations and formats, and durable v2
+export jobs remain later checkpoints. See the [Review audit](ui-audit.md) for the
+design baseline and remaining parity work.
 
 ## Parity milestones
 

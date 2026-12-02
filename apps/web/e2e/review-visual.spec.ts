@@ -7,15 +7,15 @@ const generation = process.env.PELAGIA_REVIEW_GENERATION_ID;
 const captureDirectory = process.env.PELAGIA_REVIEW_SCREENSHOTS;
 const baseline = process.env.PELAGIA_REVIEW_BASELINE === '1';
 
-async function signIn(page: Page) {
-	await page.goto('/');
+async function signIn(page: Page, returnTo?: string) {
+	await page.goto(returnTo ?? '/');
 	await expect(page.getByRole('heading', { name: 'Sign in to Pelagia' })).toBeVisible();
 	await expect(page.getByText('Server availability: available', { exact: true })).toBeVisible();
 	await page.getByLabel('Username').fill('review-visual-admin');
 	await page.getByLabel('Password').fill('fixture-password');
 	await page.getByLabel('Project key').fill(project!);
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-	await expect(page).toHaveURL(`/projects/${project}/process`);
+	await expect(page).toHaveURL(returnTo ?? `/projects/${project}/process`);
 }
 
 async function setTheme(page: Page, theme: 'light' | 'dark') {
@@ -122,6 +122,17 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await expect(viewer).toBeVisible();
 	await expect(viewer.getByLabel('ROI mask')).toBeEnabled();
 	await capture(page, 'viewer-dark-1440x900-mask');
+	const initialRoi = await original.getAttribute('alt');
+	await viewer.getByRole('button', { name: '1:1' }).click();
+	await viewer.getByRole('button', { name: 'Next', exact: true }).click();
+	await expect(original).not.toHaveAttribute('alt', initialRoi!);
+	await expect.poll(() => original.evaluate((image: HTMLImageElement) => ({
+		loaded: image.naturalWidth > 0,
+		actualSize: image.getBoundingClientRect().width === image.naturalWidth,
+	}))).toEqual({ loaded: true, actualSize: true });
+	await viewer.getByRole('button', { name: 'Previous', exact: true }).click();
+	await expect(original).toHaveAttribute('alt', initialRoi!);
+	await expect(viewer.getByRole('button', { name: '1:1' })).toHaveAttribute('aria-pressed', 'true');
 	await viewer.getByRole('button', { name: 'Close viewer' }).click();
 	await expect(tiles.nth(1)).toBeFocused();
 
@@ -166,6 +177,26 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await page.getByRole('button', { name: 'Close inspector' }).click();
 	await page.getByLabel('Gallery scale').fill('1');
 	await capture(page, 'review-dark-390x820-gallery');
+
+	await page.getByRole('link', { name: 'Export 1 selected' }).click();
+	await expect(page.getByRole('radio', { name: 'Selected ROIs (1)' })).toBeChecked();
+	await expect(page.getByRole('radio', { name: 'Whole generation (36)' })).toBeVisible();
+	await page.getByRole('button', { name: 'Preview geometry' }).click();
+	await expect(page.getByText('1 observation. 0 missing area values.')).toBeVisible();
+	const zip = page.waitForEvent('download');
+	await page.getByRole('button', { name: 'Download geometry ZIP' }).click();
+	const selectedExport = await zip;
+	expect(selectedExport.suggestedFilename()).toMatch(/-selected\.zip$/);
+	expect(await selectedExport.failure()).toBeNull();
+	await page.getByRole('radio', { name: 'Whole generation (36)' }).check();
+	await expect(page.getByRole('button', { name: 'Download geometry ZIP' })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Preview geometry' }).click();
+	await expect(page.getByText('36 observations. 0 missing area values.')).toBeVisible();
+
+	// A fresh tab cannot recover the old session's selected observation IDs.
+	await signIn(page, page.url());
+	await expect(page.getByRole('radio', { name: 'Selected ROIs (0)' })).toBeChecked();
+	await expect(page.getByRole('button', { name: 'Preview geometry' })).toBeDisabled();
 });
 
 test('scientific Review workbench baseline visual capture', async ({ page }) => {

@@ -170,6 +170,11 @@ layout and the automated write and download flows.
 
 ### Workflow gaps to address first
 
+The first two findings below were addressed in the subsequent handoff fixes.
+Export shows both scopes with counts and uses the same exact selection for
+preview and download. The viewer preserves the last explicit Fit or 1:1 choice
+along its sequence. See [Available workflows](workspace.md#available-workflows).
+
 1. **Make Export scope visible before preview.** With one ROI checked, the
    Review action still previewed all 36 observations. The link passes the
    generation ID, so the result is valid for that generation. Make the full

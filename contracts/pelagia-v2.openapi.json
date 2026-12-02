@@ -288,6 +288,39 @@
         "title": "Generation",
         "type": "object"
       },
+      "GeometryCount": {
+        "properties": {
+          "observation_count": {
+            "title": "Observation Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "observation_count"
+        ],
+        "title": "GeometryCount",
+        "type": "object"
+      },
+      "GeometrySelection": {
+        "additionalProperties": false,
+        "properties": {
+          "observation_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Observation Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "observation_ids"
+        ],
+        "title": "GeometrySelection",
+        "type": "object"
+      },
       "GeometrySummary": {
         "properties": {
           "area_bins": {
@@ -1593,6 +1626,50 @@
         ]
       }
     },
+    "/v2/generations/{generation_id}/geometry-count": {
+      "get": {
+        "operationId": "geometry_count_v2_generations__generation_id__geometry_count_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeometryCount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Geometry Count",
+        "tags": [
+          "v2",
+          "v2-products"
+        ]
+      }
+    },
     "/v2/generations/{generation_id}/geometry-export": {
       "get": {
         "operationId": "geometry_export_v2_generations__generation_id__geometry_export_get",
@@ -1627,6 +1704,54 @@
           }
         },
         "summary": "Geometry Export",
+        "tags": [
+          "v2",
+          "v2-products"
+        ]
+      },
+      "post": {
+        "operationId": "selected_geometry_export_v2_generations__generation_id__geometry_export_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeometrySelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Selected Geometry Export",
         "tags": [
           "v2",
           "v2-products"
@@ -1671,6 +1796,58 @@
           }
         },
         "summary": "Geometry Summary",
+        "tags": [
+          "v2",
+          "v2-products"
+        ]
+      },
+      "post": {
+        "operationId": "selected_geometry_summary_v2_generations__generation_id__geometry_summary_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeometrySelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeometrySummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Selected Geometry Summary",
         "tags": [
           "v2",
           "v2-products"

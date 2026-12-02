@@ -3,6 +3,7 @@
 
 	type ImageKind = 'roi' | 'mask';
 	type Point = { x: number; y: number };
+	type ViewPreset = 'fit' | 'actual';
 
 	let {
 		observationId,
@@ -41,6 +42,11 @@
 	let viewportHeight = $state(0);
 	let scale = $state(1);
 	let offset = $state<Point>({ x: 0, y: 0 });
+	// Keep the chosen preset separate from a temporary pan or zoom. Moving to an
+	// adjacent ROI restores the last deliberate Fit/1:1 choice instead of
+	// carrying a transform that only made sense for the previous crop.
+	let selectedPreset = $state<ViewPreset>('fit');
+	let transformMode = $state<ViewPreset | 'manual'>('fit');
 	let pointer = $state<Point | null>(null);
 	let drag = $state<{ pointerId: number; point: Point; offset: Point } | null>(null);
 	let measureMode = $state(false);
@@ -67,7 +73,7 @@
 			if (!stage) return;
 			viewportWidth = stage.clientWidth;
 			viewportHeight = stage.clientHeight;
-			if (sourceWidth && sourceHeight) fit();
+			if (sourceWidth && sourceHeight && transformMode !== 'manual') applyTransform(transformMode);
 		});
 		if (stage) observer.observe(stage);
 		return () => observer.disconnect();
@@ -83,6 +89,9 @@
 		void requestVersion;
 		const controller = new AbortController();
 		untrack(() => {
+			// Adjacent navigation starts at the last explicit preset. Manual
+			// transforms are intentionally local to the image being inspected.
+			transformMode = selectedPreset;
 			loading = true;
 			failure = null;
 			downloadError = null;
@@ -144,19 +153,24 @@
 		sourceHeight = image.naturalHeight;
 		viewportWidth = stage?.clientWidth ?? 0;
 		viewportHeight = stage?.clientHeight ?? 0;
-		fit();
+		if (transformMode !== 'manual') applyTransform(transformMode);
 	}
 
-	function fit() {
+	function applyTransform(mode: ViewPreset) {
 		if (!sourceWidth || !sourceHeight || !viewportWidth || !viewportHeight) return;
+		if (mode === 'actual') {
+			scale = 1;
+			offset = { x: (viewportWidth - sourceWidth) / 2, y: (viewportHeight - sourceHeight) / 2 };
+			return;
+		}
 		scale = Math.min(viewportWidth / sourceWidth, viewportHeight / sourceHeight) * 0.94;
 		offset = { x: (viewportWidth - sourceWidth * scale) / 2, y: (viewportHeight - sourceHeight * scale) / 2 };
 	}
 
-	function actualPixels() {
-		if (!sourceWidth || !sourceHeight || !viewportWidth || !viewportHeight) return;
-		scale = 1;
-		offset = { x: (viewportWidth - sourceWidth) / 2, y: (viewportHeight - sourceHeight) / 2 };
+	function selectPreset(preset: ViewPreset) {
+		selectedPreset = preset;
+		transformMode = preset;
+		applyTransform(preset);
 	}
 
 	function zoomAt(multiplier: number, screenPoint = { x: viewportWidth / 2, y: viewportHeight / 2 }) {
@@ -165,6 +179,7 @@
 		const sourcePoint = { x: (screenPoint.x - offset.x) / scale, y: (screenPoint.y - offset.y) / scale };
 		scale = nextScale;
 		offset = { x: screenPoint.x - sourcePoint.x * scale, y: screenPoint.y - sourcePoint.y * scale };
+		transformMode = 'manual';
 	}
 
 	function sourcePoint(event: PointerEvent | WheelEvent): Point | null {
@@ -194,7 +209,10 @@
 			const point = sourcePoint(event);
 			if (point) measurement = { start: drawingStart, end: point };
 		}
-		if (drag?.pointerId === event.pointerId) offset = { x: drag.offset.x + event.clientX - drag.point.x, y: drag.offset.y + event.clientY - drag.point.y };
+		if (drag?.pointerId === event.pointerId) {
+			offset = { x: drag.offset.x + event.clientX - drag.point.x, y: drag.offset.y + event.clientY - drag.point.y };
+			transformMode = 'manual';
+		}
 	}
 
 	function endPointer(event: PointerEvent) {
@@ -216,8 +234,8 @@
 		if (event.key === 'Escape') { close(); return; }
 		if (event.key === '+' || event.key === '=') { event.preventDefault(); zoomAt(1.2); }
 		else if (event.key === '-') { event.preventDefault(); zoomAt(1 / 1.2); }
-		else if (event.key === '0') { event.preventDefault(); fit(); }
-		else if (event.key === '1') { event.preventDefault(); actualPixels(); }
+		else if (event.key === '0') { event.preventDefault(); selectPreset('fit'); }
+		else if (event.key === '1') { event.preventDefault(); selectPreset('actual'); }
 		else if (event.key.toLowerCase() === 'm') { event.preventDefault(); measureMode = !measureMode; }
 		else if (event.key === 'ArrowLeft' && previous) { event.preventDefault(); previous(); }
 		else if (event.key === 'ArrowRight' && next) { event.preventDefault(); next(); }
@@ -342,8 +360,8 @@
 		<div class="identity"><strong>ROI {roiIndex ?? observationId.slice(-8)}</strong><span>{sourceWidth && sourceHeight ? `${sourceWidth.toLocaleString()} × ${sourceHeight.toLocaleString()} px · ${Math.round(scale * 100)}%` : loading ? 'Loading original pixels' : 'Original unavailable'}</span></div>
 		<div class="toolbar" aria-label="Viewer controls">
 			<button class:active={measureMode} type="button" title="Measure line (M)" aria-pressed={measureMode} onclick={() => measureMode = !measureMode}>Measure</button>
-			<button type="button" title="Fit image (0)" onclick={fit}>Fit</button>
-			<button type="button" title="Actual pixels (1)" onclick={actualPixels}>1:1</button>
+			<button class:active={transformMode === 'fit'} type="button" title="Fit image (0)" aria-pressed={transformMode === 'fit'} onclick={() => selectPreset('fit')}>Fit</button>
+			<button class:active={transformMode === 'actual'} type="button" title="Actual pixels (1)" aria-pressed={transformMode === 'actual'} onclick={() => selectPreset('actual')}>1:1</button>
 			<button type="button" title="Zoom out (-)" aria-label="Zoom out" onclick={() => zoomAt(1 / 1.2)}>−</button>
 			<button type="button" title="Zoom in (+)" aria-label="Zoom in" onclick={() => zoomAt(1.2)}>+</button>
 			<button type="button" title="Previous image (←)" disabled={!previous} onclick={previous}>Previous</button>
