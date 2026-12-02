@@ -29,6 +29,17 @@ export class PelagiaClient {
     return response.json() as Promise<T>;
   }
 
+  async image(path: `/${string}`, signal?: AbortSignal): Promise<Blob> {
+    const headers = new Headers();
+    if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
+    const response = await this.transport(`${this.base}${path}`, { headers, signal, redirect: 'error' });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new PelagiaApiError(response.status, typeof body.detail === 'string' ? body.detail : `Request failed (${response.status}).`);
+    }
+    return response.blob();
+  }
+
   capabilities(signal?: AbortSignal): Promise<Schema['Capabilities']> {
     return this.request('/v2/capabilities', { signal });
   }
@@ -57,5 +68,9 @@ export class PelagiaClient {
   observations(id: string, afterId?: string, signal?: AbortSignal): Promise<Schema['ObservationPage']> {
     const suffix = afterId ? `?after_id=${encodeURIComponent(afterId)}` : '';
     return this.request(`/v2/generations/${encodeURIComponent(id)}/observations${suffix}`, { signal });
+  }
+
+  observationImage(id: string, kind: 'roi' | 'mask' = 'roi', signal?: AbortSignal): Promise<Blob> {
+    return this.image(`/v2/observations/${encodeURIComponent(id)}/image?kind=${kind}`, signal);
   }
 }

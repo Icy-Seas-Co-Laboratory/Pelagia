@@ -1,0 +1,50 @@
+const tabKey = 'pelagia.process.tab.v1';
+
+function tabId(): string {
+	const active = session();
+	const saved = active?.getItem(tabKey);
+	if (saved) return saved;
+	const identifier = crypto.randomUUID();
+	active?.setItem(tabKey, identifier);
+	return identifier;
+}
+
+const basketKey = (scope: string) => `pelagia.process.basket.v1.${tabId()}.${scope}`;
+const requestKey = (scope: string, policy: string, assetIds: string[]) =>
+	`pelagia.process.request.v1.${tabId()}.${scope}.${policy}.${[...assetIds].sort().join(',')}`;
+
+function session(): Storage | null {
+	return typeof window === 'undefined' ? null : window.sessionStorage;
+}
+
+export function loadBasket(scope: string): string[] {
+	try {
+		const saved = JSON.parse(session()?.getItem(basketKey(scope)) ?? '[]');
+		return Array.isArray(saved)
+			? [...new Set(saved.filter((value): value is string => typeof value === 'string'))].slice(0, 16)
+			: [];
+	} catch {
+		return [];
+	}
+}
+
+export function saveBasket(scope: string, assetIds: string[]): void {
+	session()?.setItem(basketKey(scope), JSON.stringify(assetIds.slice(0, 16)));
+}
+
+export function clearBasket(scope: string): void {
+	session()?.removeItem(basketKey(scope));
+}
+
+export function requestIdFor(scope: string, policy: string, assetIds: string[]): string {
+	const key = requestKey(scope, policy, assetIds);
+	const saved = session()?.getItem(key);
+	if (saved) return saved;
+	const identifier = crypto.randomUUID();
+	session()?.setItem(key, identifier);
+	return identifier;
+}
+
+export function clearRequestId(scope: string, policy: string, assetIds: string[]): void {
+	session()?.removeItem(requestKey(scope, policy, assetIds));
+}

@@ -1,0 +1,35 @@
+# Pelagia web workspace
+
+The SvelteKit workspace runs from `apps/web` independently of the Python
+backend. `packages/api-client` supplies the generated v2 types and the session
+transport. Session credentials stay in the mounted tab. The server directory
+always includes same-origin `/api`. Set `PUBLIC_PELAGIA_SERVERS` to a
+comma-separated list of additional browser-accessible Pelagia API base URLs.
+Availability checks go from the browser to the selected server with a short
+timeout. Remote APIs need to allow the workspace origin through their CORS
+configuration.
+
+## Local development
+
+```bash
+npm ci
+PELAGIA_DEV_API=http://127.0.0.1:8000 npm run dev -w @pelagia/web
+npm run check -w @pelagia/web
+npm run build -w @pelagia/web
+```
+
+Use a migrated backend, scoped login, and a CPU worker with the
+`versioned_roi_refinement` stage. The development server forwards `/api` to the
+API target. Production Node output is under `apps/web/build`. A same-origin
+deployment needs an external proxy serving the API at `/api`; the Node build
+can also connect to a configured remote API. This workspace is optional during
+the existing PelagiaView deployment.
+
+## Available workflows
+
+Process browses the current project, queues a versioned refinement run, and
+reports per-generation publication and job status. Its run links open retained
+observations in Review. The focused inspector fetches an authenticated image on
+demand and applies image inversion in the browser. Exports reads the existing
+project artifact history. Editing observations, sustained scale measurements,
+and new export creation are later checkpoints.

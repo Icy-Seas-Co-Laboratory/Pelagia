@@ -21,7 +21,7 @@ Two full-suite attempts were stopped after a SQLite thread-isolation test hung d
 | 0. Baseline and migration design | Repository baseline complete | Live dependency, legacy browser, and representative-scale checks remain open. |
 | 1. Versioned products and declarative runs | Identity refinement verified | Generalize to the remaining production stages and migrate legacy lineage. |
 | 2. API and frozen selections | Identity-refinement contract verified | Extend query selections, pipeline capabilities, and notification support. |
-| 3. Persistent workspace | Pending | Verify the first browser workflow against the real v2 API. |
+| 3. Persistent workspace | Process-to-Review browser flow verified | Expand shared data ownership, stage summaries, and mode parity. |
 | 4. Import and Process | Pending | Port source discovery, registration and processing controls against tested services. |
 | 5. Review and datasets | Pending | Unify curation and Registry while preserving reviewed identities and frozen revisions. |
 | 6. Analytical exports | Pending | Reuse query and transformation semantics and pin reproducible inputs. |
@@ -65,3 +65,14 @@ worker run, same-project reads, and cross-project and role denials.
 `npm run contracts:check` and the API client TypeScript check both passed.
 
 [API v2 contract](api-contract.md)
+
+## Phase 3 checkpoint
+
+The local SvelteKit workspace signs in, switches projects, browses assets,
+submits and controls a run, and opens retained observations. The browser check
+used Vivaldi, isolated PostgreSQL 18.4, and the real API and worker, with the
+test payload adapter. It verified an asset selection, completed identity
+refinement, and the selected ROI PNG in Review. Both `npm run check -w
+@pelagia/web` and `npm run build -w @pelagia/web` passed on Node 24.5.0.
+
+[Workspace setup](workspace.md)

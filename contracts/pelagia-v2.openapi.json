@@ -866,6 +866,58 @@
         ]
       }
     },
+    "/v2/observations/{observation_id}/image": {
+      "get": {
+        "description": "Return a maximum-512px PNG preview without exposing object-store references.",
+        "operationId": "observation_image_v2_observations__observation_id__image_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "observation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Observation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "default": "roi",
+              "enum": [
+                "roi",
+                "mask"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Observation Image",
+        "tags": [
+          "v2",
+          "v2"
+        ]
+      }
+    },
     "/v2/processing-runs": {
       "post": {
         "operationId": "submit_run_v2_processing_runs_post",

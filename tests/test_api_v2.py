@@ -69,6 +69,13 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     identity = client.get(f"/v2/resolve/{output['id']}", headers=viewer).json()
     assert identity["kind"] == "observation"
     assert client.get(identity["path"], headers=viewer).json() == output
+    image_path = f"{identity['path']}/image"
+    assert client.get(image_path, headers=other).status_code == 404
+    for kind in ("roi", "mask"):
+        image = client.get(image_path, headers=viewer, params={"kind": kind})
+        assert image.status_code == 200
+        assert image.content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert image.headers["cache-control"] == "no-store"
 
     preference = f"/v2/profiles/production/assets/{asset}"
     assert client.get(preference, headers=viewer).json()["revision"] == 0
