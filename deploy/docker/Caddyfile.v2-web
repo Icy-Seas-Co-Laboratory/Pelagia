@@ -1,0 +1,14 @@
+:{$PELAGIA_PROXY_LISTEN_PORT} {
+    encode zstd gzip
+
+    handle_path /api/* {
+        rewrite {$PELAGIA_API_UPSTREAM_PREFIX}{uri}
+        reverse_proxy {$PELAGIA_API_UPSTREAM} {
+            header_up Host {upstream_hostport}
+        }
+    }
+
+    handle {
+        reverse_proxy view:3000
+    }
+}

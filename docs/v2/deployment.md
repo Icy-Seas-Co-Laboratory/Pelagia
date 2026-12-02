@@ -3,7 +3,8 @@
 Python, the API, and workers retain their headless install and startup paths.
 The SvelteKit workspace has a separate Node image at `apps/web/Dockerfile`.
 The build context includes the workspace lockfile, API client, and web source.
-The runtime uses the built adapter output and production dependencies.
+The build and runtime image pin Node 24. The runtime uses the built adapter
+output and production dependencies.
 
 To opt in on a development installation, combine the existing Compose file
 with `deploy/docker/compose.v2.yaml`. Supply the standard stack environment
@@ -27,7 +28,72 @@ readiness before enabling this view. Keep a CPU worker registered for
 `versioned_roi_refinement`. Use the original Compose file to select the legacy
 view deployment. [Migration and rollback plan](migration-plan.md)
 
-Local validation covers a standalone Node runtime, the effective Compose
-configuration, and the separate headless Python wheel. The container build,
-combined live services, performance benchmarks, and deployment rollback
-drills remain acceptance gates.
+## Test-instance workspace
+
+Deploy the browser workspace independently when the API, workers, PostgreSQL,
+and storage already run on a test instance. The included proxy serves the UI
+and forwards same-origin `/api` requests to the supplied API origin. The
+browser sends credentials and bearer tokens to the UI origin.
+
+Copy `deploy/docker/.env.v2.web.example` to a private environment file outside
+version control, then set the API origin and image tag:
+
+```bash
+install -m 600 deploy/docker/.env.v2.web.example "$HOME/.pelagia-v2-web.env"
+"${EDITOR:-vi}" "$HOME/.pelagia-v2-web.env"
+```
+
+Its contents should include:
+
+```dotenv
+PELAGIA_API_UPSTREAM=https://pelagia-api.test.example.org
+# Use /api when this points to an existing Pelagia Caddy ingress.
+PELAGIA_API_UPSTREAM_PREFIX=
+PELAGIA_BIND_ADDRESS=127.0.0.1
+PELAGIA_HTTP_PORT=8081
+# Replace with the exact output of `git rev-parse --short HEAD`.
+PELAGIA_WEB_IMAGE=pelagia/web:beta-REPLACE_WITH_COMMIT_SHA
+```
+
+Build and start the UI with Docker Compose v2.17 or later:
+
+```bash
+docker compose --env-file "$HOME/.pelagia-v2-web.env" \
+  -f deploy/docker/compose.v2.web.yaml config --quiet
+docker compose --env-file "$HOME/.pelagia-v2-web.env" \
+  -f deploy/docker/compose.v2.web.yaml up -d --build
+./scripts/pelagia_v2_web_smoke.sh http://127.0.0.1:8081
+```
+
+Keep the bind address loopback when a TLS terminator routes the public test
+hostname to port 8081. The public hostname must forward both `/` and `/api/*`
+to this deployment. `PELAGIA_API_UPSTREAM` is an origin without `/api` because
+the proxy removes that prefix before forwarding. Leave
+`PELAGIA_API_UPSTREAM_PREFIX` empty for a direct API origin. Set it to `/api`
+when the upstream is an existing Pelagia Caddy ingress.
+
+Inspect the deployment before inviting testers:
+
+```bash
+docker compose --env-file "$HOME/.pelagia-v2-web.env" \
+  -f deploy/docker/compose.v2.web.yaml ps
+docker compose --env-file "$HOME/.pelagia-v2-web.env" \
+  -f deploy/docker/compose.v2.web.yaml logs --tail=100 view proxy
+```
+
+Tag each beta image with the source commit before promotion. Record the tag in
+the environment file, then run the same `up -d --no-build` command to promote
+the reviewed image. Re-run the smoke check after each promotion.
+
+To roll back the UI, stop this Compose project and direct the test hostname to
+the previous view deployment.
+
+```bash
+docker compose --env-file "$HOME/.pelagia-v2-web.env" \
+  -f deploy/docker/compose.v2.web.yaml down
+```
+
+The production Node build and Caddy 2.10.2 passed the smoke check with both
+direct and `/api`-prefixed upstreams. Compose configuration validation also
+passed. Building the images and running the full Compose project still need
+verification on a working Docker host.

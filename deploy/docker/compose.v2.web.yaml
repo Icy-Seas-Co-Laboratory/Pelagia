@@ -1,0 +1,38 @@
+# Browser workspace for an existing Pelagia API.
+#
+# Supply PELAGIA_API_UPSTREAM as a direct API origin without a path, for
+# example https://pelagia-api.test.example.org. The Caddy proxy keeps browser
+# requests same-origin by forwarding /api/* to that API.
+name: pelagia-v2-web
+
+services:
+  view:
+    image: ${PELAGIA_WEB_IMAGE:-pelagia/web:local}
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+    environment:
+      PELAGIA_SERVER_DIRECTORY: /api
+    expose: ["3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2.10-alpine
+    environment:
+      PELAGIA_API_UPSTREAM: ${PELAGIA_API_UPSTREAM:?Set PELAGIA_API_UPSTREAM to the existing API origin}
+      PELAGIA_API_UPSTREAM_PREFIX: ${PELAGIA_API_UPSTREAM_PREFIX:-}
+      PELAGIA_PROXY_LISTEN_PORT: "80"
+    ports:
+      - "${PELAGIA_BIND_ADDRESS:-127.0.0.1}:${PELAGIA_HTTP_PORT:-8081}:80"
+    volumes:
+      - ./Caddyfile.v2-web:/etc/caddy/Caddyfile:ro
+    depends_on:
+      view:
+        condition: service_healthy
+    restart: unless-stopped

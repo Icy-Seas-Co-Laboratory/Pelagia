@@ -145,3 +145,34 @@ The locked npm install, API contract diff, client and web typechecks, and
 production web build passed on Node 24.5.0.
 
 [Optional web deployment](deployment.md)
+
+## Test-instance UI beta
+
+The standalone web stack connects to an existing Pelagia v2 API through a
+same-origin proxy. Testers can sign in on a fresh instance and create the first
+project. Use existing segmented assets to exercise the versioned refinement
+workflow. The Import screen registers a checked server-side source, and source
+extraction and segmentation still use the existing tools.
+
+Run the browser smoke with the managed Python environment, PostgreSQL tools on
+`PATH`, and the locked npm dependencies installed. Install the Playwright
+browser once or set `PELAGIA_BETA_CHROMIUM` to a local Chromium executable.
+
+```bash
+npm ci
+npm exec -w @pelagia/web -- playwright install chromium
+PELAGIA_TEST_WEB_BETA=1 ./scripts/test_with_postgres.sh -q tests/test_web_beta.py
+```
+
+The tests use isolated PostgreSQL schemas, a test blob adapter, a real FastAPI
+server, and the real refinement worker. They cover first-project creation and
+recovery, source registration, running refinement on a seeded segmented
+asset, rendering its ROI, opening a retained link after re-authentication,
+downloading geometry, and switching projects.
+
+With the browser tests enabled, the full suite passed 1,037 tests and skipped
+the JPEG XS test because the installed codec lacks support. The client and web
+typechecks, generated API contract check, and production web build passed.
+The locked npm dependency audit reported zero advisories.
+
+[Test-instance deployment and smoke check](deployment.md#test-instance-workspace)
