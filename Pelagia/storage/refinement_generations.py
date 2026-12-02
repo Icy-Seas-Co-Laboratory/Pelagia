@@ -188,14 +188,24 @@ class RefinementGenerationRepository:
             connection.commit()
         return published
 
-    def get_output(self, output_id: UUID | str, *, project_id: UUID | str) -> dict[str, Any] | None:
+    def get_output(
+        self, output_id: UUID | str, *, project_id: UUID | str, include_context: bool = False,
+    ) -> dict[str, Any] | None:
         output = _uuid(output_id, name="output_id")
         project = _uuid(project_id, name="project_id")
+        schema = self.repository.schema
+        columns = "rois.*"
+        joins = ""
+        if include_context:
+            columns += f", asset.filename AS asset_filename, {self._current_annotation_projection()}"
+            joins = f"""JOIN {schema}.raw_assets AS asset
+                ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
+                {self._current_annotation_joins()}"""
         with self.repository.connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f"SELECT * FROM {self.repository.schema}.versioned_refined_rois "
-                    "WHERE id = %s AND project_id = %s",
+                    f"SELECT {columns} FROM {schema}.versioned_refined_rois AS rois {joins} "
+                    "WHERE rois.id = %s AND rois.project_id = %s",
                     (output, project),
                 )
                 row = cursor.fetchone()
@@ -248,6 +258,8 @@ class RefinementGenerationRepository:
         asset_id: UUID | str | None = None,
         search: str | None = None,
         method: str | None = None,
+        label_id: UUID | None = None,
+        annotation_state: str = "any",
         sort: str = "recorded",
         after_recorded: tuple[Any, UUID] | None = None,
         after_area: tuple[float | None, UUID] | None = None,
@@ -263,7 +275,10 @@ class RefinementGenerationRepository:
             raise ValueError("limit must be between 1 and 251.")
         if sort not in {"recorded", "area"}:
             raise ValueError("Unknown observation sort.")
-        source, conditions, params = self._observation_scope(project_id, generation_id, run_id, asset_id, search)
+        source, conditions, params = self._observation_scope(
+            project_id, generation_id, run_id, asset_id, search,
+            label_id=label_id, annotation_state=annotation_state,
+        )
         if method:
             conditions.append("rois.refinement_method = %s")
             params.append(method)
@@ -294,10 +309,12 @@ class RefinementGenerationRepository:
                            rois.input_candidate_id AS candidate_detection_id, rois.frame_id,
                            rois.roi_index, rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h,
                            rois.crop_bbox_x, rois.crop_bbox_y, rois.crop_bbox_w, rois.crop_bbox_h,
-                           rois.area, rois.roi_shape, rois.refinement_method, rois.created_at
+                           rois.area, rois.roi_shape, rois.refinement_method, rois.created_at,
+                           {self._current_annotation_projection()}
                     FROM {source}
                     JOIN {self.repository.schema}.raw_assets AS asset
                       ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
+                    {self._current_annotation_joins()}
                     WHERE {' AND '.join(conditions)}
                     ORDER BY {order} LIMIT %s""",
                 [*params, limit],
@@ -312,9 +329,14 @@ class RefinementGenerationRepository:
         run_id: UUID | str | None = None,
         asset_id: UUID | str | None = None,
         search: str | None = None,
+        label_id: UUID | None = None,
+        annotation_state: str = "any",
     ) -> list[str]:
         """Return full-scope method facets without depending on the page window."""
-        source, conditions, params = self._observation_scope(project_id, generation_id, run_id, asset_id, search)
+        source, conditions, params = self._observation_scope(
+            project_id, generation_id, run_id, asset_id, search,
+            label_id=label_id, annotation_state=annotation_state,
+        )
         with self.repository.connect() as connection, connection.cursor() as cursor:
             cursor.execute(
                 f"""SELECT DISTINCT rois.refinement_method
@@ -327,6 +349,72 @@ class RefinementGenerationRepository:
             )
             return [row["refinement_method"] for row in cursor.fetchall()]
 
+    def analysis_rows(
+        self,
+        *,
+        project_id: UUID | str,
+        generation_id: UUID | str | None = None,
+        run_id: UUID | str | None = None,
+        asset_id: UUID | str | None = None,
+        search: str | None = None,
+        method: str | None = None,
+        label_id: UUID | None = None,
+        annotation_state: str = "any",
+        sample_seed: int = 0,
+        limit: int = 2_000,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Return a stable bounded sample and its full matching scope count.
+
+        The server owns the sample ordering so a scatter plot never implies that
+        a browser-loaded gallery page is its complete scientific cohort.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10_000:
+            raise ValueError("analysis sample limit must be between 1 and 10,000.")
+        source, conditions, params = self._observation_scope(
+            project_id, generation_id, run_id, asset_id, search,
+            label_id=label_id, annotation_state=annotation_state,
+        )
+        if method:
+            conditions.append("rois.refinement_method = %s")
+            params.append(method)
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT rois.id, rois.asset_id, asset.filename AS asset_filename,
+                           rois.area, rois.perimeter, rois.major_axis_length,
+                           rois.minor_axis_length, rois.bbox_w, rois.bbox_h,
+                           rois.crop_bbox_w, rois.crop_bbox_h, rois.centroid_x,
+                           rois.centroid_y, rois.mean_gray_value,
+                           count(*) OVER () AS scope_total
+                    FROM {source}
+                    JOIN {self.repository.schema}.raw_assets AS asset
+                      ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
+                    WHERE {' AND '.join(conditions)}
+                    ORDER BY md5(rois.id::text || %s), rois.id
+                    LIMIT %s""",
+                [*params, str(sample_seed), limit],
+            )
+            rows = cursor.fetchall()
+        return (0 if not rows else int(rows[0]["scope_total"]), rows)
+
+    def _current_annotation_joins(self) -> str:
+        schema = self.repository.schema
+        return f"""LEFT JOIN {schema}.roi_label_annotations AS current_annotation
+                      ON current_annotation.project_id = rois.project_id
+                      AND current_annotation.versioned_observation_id = rois.id
+                      AND current_annotation.is_current
+                    LEFT JOIN {schema}.classification_labels AS current_label
+                      ON current_label.id = current_annotation.label_id
+                      AND current_label.project_id = current_annotation.project_id"""
+
+    @staticmethod
+    def _current_annotation_projection() -> str:
+        return """CASE WHEN current_label.id IS NOT NULL THEN jsonb_build_object(
+            'label_id', current_label.id,
+            'label_name', coalesce(current_label.display_name, current_label.name),
+            'status', current_annotation.status, 'actor_username', current_annotation.actor_username,
+            'created_at', current_annotation.created_at
+        ) END AS current_annotation"""
+
     def _observation_scope(
         self,
         project_id: UUID | str,
@@ -334,6 +422,9 @@ class RefinementGenerationRepository:
         run_id: UUID | str | None,
         asset_id: UUID | str | None,
         search: str | None,
+        *,
+        label_id: UUID | None = None,
+        annotation_state: str = "any",
     ) -> tuple[str, list[str], list[Any]]:
         project = _uuid(project_id, name="project_id")
         schema = self.repository.schema
@@ -361,6 +452,18 @@ class RefinementGenerationRepository:
             ) AS preferred ON preferred.asset_id = rois.asset_id
                 AND preferred.generation_id = rois.generation_id"""
             params.insert(0, project)
+
+        if label_id is not None or annotation_state != "any":
+            label_filter = "AND filter_annotation.label_id = %s" if label_id is not None else ""
+            exists = "NOT EXISTS" if annotation_state == "unannotated" else "EXISTS"
+            conditions.append(f"""{exists} (
+                SELECT 1 FROM {schema}.roi_label_annotations AS filter_annotation
+                WHERE filter_annotation.project_id = rois.project_id
+                  AND filter_annotation.versioned_observation_id = rois.id
+                  AND filter_annotation.is_current {label_filter}
+            )""")
+            if label_id is not None:
+                params.append(label_id)
 
         needle = search.strip() if search else ""
         if needle:

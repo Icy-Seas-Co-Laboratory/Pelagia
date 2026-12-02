@@ -53,11 +53,37 @@ exclusive.
 
 `search` matches source name or refinement method text, an exact observation
 or frame UUID, or an ROI index. `method` filters by exact refinement method.
+`annotation_state` filters observations by whether they have a current human
+annotation. `label_id` filters by its exact label. Each row exposes the current
+human annotation summary when present. `GET /v2/observations/{id}/context`
+returns this projection for an exact authorized observation, including one
+outside the current gallery page. The original observation endpoint retains its
+existing fields.
 `sort` supports `recorded` (publication timestamp, then UUID) and `area`
 (descending square pixels, missing values last, then UUID). The first page
 returns method facets for the scope and search. Use `next_cursor` with the same
 query for subsequent pages. Production is a live view and promotions may
 change later pages. Reproducible operations require exact selection membership.
+
+`GET /v2/analysis/scatter/axes` lists the supported scalar observation fields and
+their units. `POST /v2/analysis/scatter` takes `scope`, two axis keys, and optional
+`max_points`, `seed`, and `cluster_count`. The current client evaluates up to
+1,000 rows, and the endpoint accepts up to 2,000. The matching scope count is
+computed before sampling. Larger scopes use a deterministic UUID hash sample,
+then exclude sample rows missing either finite value. The response distinguishes
+matching, evaluated, missing, and displayed counts. A plot brush acts on
+displayed observation UUIDs. Optional seeded k-means standardizes the two axes
+and clusters the displayed points. The response includes requested and applied
+cluster counts and the number of iterations when clustering applies. Clusters
+are exploratory analysis and are separate from human annotation and model
+evidence. Bounded previews still scan the matching scope to compute counts and
+sampling order. Durable jobs, density aggregation and embedding-driven plots
+remain separate work.
+
+`POST /v2/labels` lets a project editor create a project-local human label. It
+returns `409` when an exact name already exists in the project. Annotation writes
+still take the expected current revision and append a new assertion. `GET
+/v2/labels?include_deprecated=true` includes labels referenced by prior revisions.
 
 For a published generation, `GET /v2/generations/{id}/geometry-count` returns
 the count for the entire generation. The existing GET requests to

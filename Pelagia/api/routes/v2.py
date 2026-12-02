@@ -26,8 +26,9 @@ else:
     from ...storage.refinement_generations import RefinementGenerationRepository
     from ...storage.refinement_profile import RefinementProfileRepository
     from ..auth import require_project_manager, require_project_read, require_project_write
-    from . import v2_annotations, v2_imports, v2_observation_images, v2_payload_verification, v2_refinement_products
+    from . import v2_annotations, v2_imports, v2_observation_images, v2_payload_verification, v2_refinement_products, v2_review_analysis
     from ._common import get_repository
+    from ._v2_observation_scope import ObservationScope, validate_observation_scope
 
     router = APIRouter(prefix="/v2", tags=["v2"])
     router.include_router(v2_observation_images.router)
@@ -35,6 +36,7 @@ else:
     router.include_router(v2_annotations.router)
     router.include_router(v2_refinement_products.router)
     router.include_router(v2_payload_verification.router)
+    router.include_router(v2_review_analysis.router)
 
     class Capabilities(BaseModel):
         version: Literal[2] = 2
@@ -143,23 +145,22 @@ else:
         observations: list[Observation]
         next_after_id: UUID | None
 
-    class ObservationQuery(BaseModel):
-        """Project-wide scientific browse controls for a live or historical scope."""
-
-        model_config = ConfigDict(extra="forbid")
-
-        generation_id: UUID | None = None
-        run_id: UUID | None = None
-        asset_id: UUID | None = None
-        search: str | None = Field(default=None, max_length=256)
-        method: str | None = Field(default=None, max_length=256)
+    class ObservationQuery(ObservationScope):
         sort: Literal["recorded", "area"] = "recorded"
         cursor: str | None = Field(default=None, max_length=2048)
         limit: int = Field(default=50, ge=1, le=250)
 
+    class CurrentAnnotationSummary(BaseModel):
+        label_id: UUID
+        label_name: str
+        status: str
+        actor_username: str
+        created_at: datetime
+
     class ObservationQueryItem(Observation):
         asset_id: UUID
         asset_filename: str
+        current_annotation: CurrentAnnotationSummary | None = None
 
     class ObservationQueryPage(BaseModel):
         observations: list[ObservationQueryItem]
@@ -205,15 +206,8 @@ else:
         return {**row, "image_width": width, "image_height": height, "bbox_in_crop": bounds}
 
     def _query_fingerprint(project: UUID, body: ObservationQuery) -> str:
-        scope = {
-            "project_id": str(project),
-            "asset_id": None if body.asset_id is None else str(body.asset_id),
-            "generation_id": None if body.generation_id is None else str(body.generation_id),
-            "run_id": None if body.run_id is None else str(body.run_id),
-            "method": body.method,
-            "search": body.search,
-            "sort": body.sort,
-        }
+        scope = body.model_dump(mode="json", exclude={"cursor", "limit"})
+        scope["project_id"] = str(project)
         return hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def _decode_query_cursor(cursor: str, *, fingerprint: str, sort: str) -> tuple[tuple[Any, UUID] | None, tuple[float | None, UUID] | None]:
@@ -360,26 +354,9 @@ else:
 
     @router.post("/query/observations", response_model=ObservationQueryPage)
     def query_observations(request: Request, body: ObservationQuery) -> dict[str, Any]:
-        """Browse Production, one exact generation, or the results mapped to a run.
-
-        Production is intentionally live: a later profile promotion can alter a
-        subsequent page. Export workflows must retain their own frozen IDs.
-        """
-        project = _project_id(request)
-        repository = get_repository(request)
+        """Browse live Production, one exact generation, or results mapped to a run."""
+        project, repository = validate_observation_scope(request, body)
         generations = RefinementGenerationRepository(repository)
-        if body.generation_id is not None and body.run_id is not None:
-            raise HTTPException(status_code=422, detail="Choose either an exact generation or a processing run.")
-        if body.generation_id is not None:
-            generation = generations.get(body.generation_id, project_id=project)
-            if generation is None:
-                raise _missing()
-            if body.asset_id is not None and generation["asset_id"] != body.asset_id:
-                raise _missing()
-        if body.asset_id is not None and repository.get_asset(str(body.asset_id), project_id=str(project)) is None:
-            raise _missing()
-        if body.run_id is not None and ProcessingRunRepository(repository).get(body.run_id, project_id=project) is None:
-            raise _missing()
         fingerprint = _query_fingerprint(project, body)
         after_recorded = after_area = None
         if body.cursor is not None:
@@ -390,6 +367,7 @@ else:
             project_id=project, generation_id=body.generation_id, asset_id=body.asset_id,
             run_id=body.run_id,
             search=body.search, method=body.method, sort=body.sort,
+            label_id=body.label_id, annotation_state=body.annotation_state,
             after_recorded=after_recorded, after_area=after_area, limit=body.limit + 1,
         )
         page = rows[:body.limit]
@@ -399,7 +377,8 @@ else:
             if len(rows) > body.limit else None,
             "methods": generations.list_output_methods(
                 project_id=project, generation_id=body.generation_id, run_id=body.run_id,
-                asset_id=body.asset_id, search=body.search,
+                asset_id=body.asset_id, search=body.search, label_id=body.label_id,
+                annotation_state=body.annotation_state,
             ) if body.cursor is None else [],
         }
 
@@ -408,6 +387,15 @@ else:
         observation = RefinementGenerationRepository(get_repository(request)).get_output(
             observation_id, project_id=_project_id(request),
         )
+        if observation is None:
+            raise _missing()
+        return _observation_view(observation)
+
+    @router.get("/observations/{observation_id}/context", response_model=ObservationQueryItem)
+    def get_observation_context(request: Request, observation_id: UUID) -> dict:
+        project = _project_id(request)
+        repository = get_repository(request)
+        observation = RefinementGenerationRepository(repository).get_output(observation_id, project_id=project, include_context=True)
         if observation is None:
             raise _missing()
         return _observation_view(observation)

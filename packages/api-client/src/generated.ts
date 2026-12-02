@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/v2/analysis/scatter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Observation Scatter */
+        post: operations["observation_scatter_v2_analysis_scatter_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/analysis/scatter/axes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Scatter Axes */
+        get: operations["scatter_axes_v2_analysis_scatter_axes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/assets": {
         parameters: {
             query?: never;
@@ -209,7 +243,8 @@ export interface paths {
         /** Labels */
         get: operations["labels_v2_labels_get"];
         put?: never;
-        post?: never;
+        /** Create Label */
+        post: operations["create_label_v2_labels_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -245,6 +280,23 @@ export interface paths {
         put?: never;
         /** Assign Annotation */
         post: operations["assign_annotation_v2_observations__observation_id__annotations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/observations/{observation_id}/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Observation Context */
+        get: operations["get_observation_context_v2_observations__observation_id__context_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -402,10 +454,7 @@ export interface paths {
         put?: never;
         /**
          * Query Observations
-         * @description Browse Production, one exact generation, or the results mapped to a run.
-         *
-         *     Production is intentionally live: a later profile promotion can alter a
-         *     subsequent page. Export workflows must retain their own frozen IDs.
+         * @description Browse live Production, one exact generation, or results mapped to a run.
          */
         post: operations["query_observations_v2_query_observations_post"];
         delete?: never;
@@ -488,6 +537,23 @@ export interface components {
             /** Notes */
             notes?: string | null;
         };
+        /** AxisCatalog */
+        AxisCatalog: {
+            /** Axes */
+            axes: components["schemas"]["AxisDescriptor"][];
+        };
+        /** AxisDescriptor */
+        AxisDescriptor: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value";
+            /** Label */
+            label: string;
+            /** Unit */
+            unit: string;
+        };
         /** Capabilities */
         Capabilities: {
             /** Pipelines */
@@ -499,6 +565,27 @@ export interface components {
              */
             version: 2;
         };
+        /** ClusterProvenance */
+        ClusterProvenance: {
+            /**
+             * Algorithm
+             * @constant
+             */
+            algorithm: "kmeans-zscore";
+            /** Clusters */
+            clusters: number;
+            /** Iterations */
+            iterations: number;
+            /** Requested Clusters */
+            requested_clusters: number;
+            /** Seed */
+            seed: number;
+        };
+        /** CreateProjectLabel */
+        CreateProjectLabel: {
+            /** Name */
+            name: string;
+        };
         /** CropRegion */
         CropRegion: {
             /** Height */
@@ -509,6 +596,25 @@ export interface components {
             x: number;
             /** Y */
             y: number;
+        };
+        /** CurrentAnnotationSummary */
+        CurrentAnnotationSummary: {
+            /** Actor Username */
+            actor_username: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Label Id
+             * Format: uuid
+             */
+            label_id: string;
+            /** Label Name */
+            label_name: string;
+            /** Status */
+            status: string;
         };
         /** Generation */
         Generation: {
@@ -680,17 +786,22 @@ export interface components {
             /** Observations */
             observations: components["schemas"]["Observation"][];
         };
-        /**
-         * ObservationQuery
-         * @description Project-wide scientific browse controls for a live or historical scope.
-         */
+        /** ObservationQuery */
         ObservationQuery: {
+            /**
+             * Annotation State
+             * @default any
+             * @enum {string}
+             */
+            annotation_state: "any" | "annotated" | "unannotated";
             /** Asset Id */
             asset_id?: string | null;
             /** Cursor */
             cursor?: string | null;
             /** Generation Id */
             generation_id?: string | null;
+            /** Label Id */
+            label_id?: string | null;
             /**
              * Limit
              * @default 50
@@ -734,6 +845,7 @@ export interface components {
              * Format: uuid
              */
             candidate_detection_id: string;
+            current_annotation?: components["schemas"]["CurrentAnnotationSummary"] | null;
             /**
              * Frame Id
              * Format: uuid
@@ -766,6 +878,30 @@ export interface components {
             next_cursor: string | null;
             /** Observations */
             observations: components["schemas"]["ObservationQueryItem"][];
+        };
+        /**
+         * ObservationScope
+         * @description Shared membership criteria for observation views and analysis.
+         */
+        ObservationScope: {
+            /**
+             * Annotation State
+             * @default any
+             * @enum {string}
+             */
+            annotation_state: "any" | "annotated" | "unannotated";
+            /** Asset Id */
+            asset_id?: string | null;
+            /** Generation Id */
+            generation_id?: string | null;
+            /** Label Id */
+            label_id?: string | null;
+            /** Method */
+            method?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Search */
+            search?: string | null;
         };
         /** PayloadVerificationReport */
         PayloadVerificationReport: {
@@ -918,6 +1054,86 @@ export interface components {
         RunTargets: {
             /** Targets */
             targets: components["schemas"]["Target"][];
+        };
+        /** ScatterAnalysis */
+        ScatterAnalysis: {
+            clustering?: components["schemas"]["ClusterProvenance"] | null;
+            /** Displayed Observations */
+            displayed_observations: number;
+            /** Evaluated Observations */
+            evaluated_observations: number;
+            /** Missing Observations */
+            missing_observations: number;
+            /** Points */
+            points: components["schemas"]["ScatterPoint"][];
+            /** Sample Limit */
+            sample_limit: number;
+            /**
+             * Sampling
+             * @enum {string}
+             */
+            sampling: "full_scope" | "stable_hash_sample";
+            /** Total Observations */
+            total_observations: number;
+            /** Valid Observations */
+            valid_observations: number;
+            x: components["schemas"]["AxisDescriptor"];
+            y: components["schemas"]["AxisDescriptor"];
+        };
+        /** ScatterPoint */
+        ScatterPoint: {
+            /** Asset Filename */
+            asset_filename: string;
+            /**
+             * Asset Id
+             * Format: uuid
+             */
+            asset_id: string;
+            /** Cluster */
+            cluster?: number | null;
+            /**
+             * Observation Id
+             * Format: uuid
+             */
+            observation_id: string;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
+        /**
+         * ScatterRequest
+         * @description A scoped, reproducible display sample for the interactive Review plot.
+         */
+        ScatterRequest: {
+            /**
+             * Cluster Count
+             * @default 0
+             */
+            cluster_count: number;
+            /**
+             * Max Points
+             * @default 1000
+             */
+            max_points: number;
+            scope?: components["schemas"]["ObservationScope"];
+            /**
+             * Seed
+             * @default 0
+             */
+            seed: number;
+            /**
+             * X
+             * @default area_px2
+             * @enum {string}
+             */
+            x: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value";
+            /**
+             * Y
+             * @default aspect_ratio
+             * @enum {string}
+             */
+            y: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value";
         };
         /** SourceBrowseEntry */
         SourceBrowseEntry: {
@@ -1095,6 +1311,59 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    observation_scatter_v2_analysis_scatter_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScatterRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScatterAnalysis"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scatter_axes_v2_analysis_scatter_axes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AxisCatalog"];
+                };
+            };
+        };
+    };
     list_assets_v2_assets_get: {
         parameters: {
             query?: {
@@ -1507,7 +1776,9 @@ export interface operations {
     };
     labels_v2_labels_get: {
         parameters: {
-            query?: never;
+            query?: {
+                include_deprecated?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1521,6 +1792,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LabelList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_label_v2_labels_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProjectLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Label"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1609,6 +1922,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObservationAnnotation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_observation_context_v2_observations__observation_id__context_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                observation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationQueryItem"];
                 };
             };
             /** @description Validation Error */

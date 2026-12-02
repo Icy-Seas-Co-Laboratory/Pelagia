@@ -109,6 +109,23 @@ ROI index, or method. Filter by method and sort by record order or area. The
 server applies these controls across the chosen scope and returns more results
 by cursor. The toolbar count reports the records loaded so far.
 
+**Plot** offers scatter plots of any pair of supported numeric ROI measurements.
+Choose the axes, color by source or run exploratory k-means on the standardized
+axes, and use the plot controls to zoom, pan, or brush. A point focuses its exact
+ROI in the inspector. With the plot focused, use Left and Right to step through
+its points, Space to toggle selection, and Enter to open the viewer. Brushing
+adds the displayed points in the rectangle to the shared Review selection.
+The plot distinguishes matching observations, missing values and a sampled
+display. Cluster assignments describe the plotted points and have no effect on
+their annotations.
+
+**Registry** shows the current human label, actor and date alongside the ROI
+and its source. The shared rail filters for annotated, unannotated or a specific
+human label across the selected scope. **Annotate** opens the focused ROI's label
+editor and revision history in the inspector. Project editors can add a project
+label there, then record it with notes. Gallery, Table, Plot and Registry keep
+the same observation selection.
+
 Fit tiles show the full ROI within a uniform cell. Original pixels preserves each
 crop's source dimensions at the selected scale. Items without verified native
 images show a labelled proxy or fit fallback. Adjust the scale from 50% to 300%

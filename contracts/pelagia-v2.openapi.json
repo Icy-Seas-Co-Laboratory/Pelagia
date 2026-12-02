@@ -167,6 +167,59 @@
         "title": "AssignObservationAnnotation",
         "type": "object"
       },
+      "AxisCatalog": {
+        "properties": {
+          "axes": {
+            "items": {
+              "$ref": "#/components/schemas/AxisDescriptor"
+            },
+            "title": "Axes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "axes"
+        ],
+        "title": "AxisCatalog",
+        "type": "object"
+      },
+      "AxisDescriptor": {
+        "properties": {
+          "key": {
+            "enum": [
+              "area_px2",
+              "perimeter_px",
+              "major_axis_px",
+              "minor_axis_px",
+              "bbox_width_px",
+              "bbox_height_px",
+              "crop_width_px",
+              "crop_height_px",
+              "aspect_ratio",
+              "centroid_x_px",
+              "centroid_y_px",
+              "mean_gray_value"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "unit"
+        ],
+        "title": "AxisDescriptor",
+        "type": "object"
+      },
       "Capabilities": {
         "properties": {
           "pipelines": {
@@ -187,6 +240,56 @@
           "pipelines"
         ],
         "title": "Capabilities",
+        "type": "object"
+      },
+      "ClusterProvenance": {
+        "properties": {
+          "algorithm": {
+            "const": "kmeans-zscore",
+            "title": "Algorithm",
+            "type": "string"
+          },
+          "clusters": {
+            "title": "Clusters",
+            "type": "integer"
+          },
+          "iterations": {
+            "title": "Iterations",
+            "type": "integer"
+          },
+          "requested_clusters": {
+            "title": "Requested Clusters",
+            "type": "integer"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "algorithm",
+          "requested_clusters",
+          "clusters",
+          "seed",
+          "iterations"
+        ],
+        "title": "ClusterProvenance",
+        "type": "object"
+      },
+      "CreateProjectLabel": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateProjectLabel",
         "type": "object"
       },
       "CropRegion": {
@@ -219,6 +322,41 @@
           "height"
         ],
         "title": "CropRegion",
+        "type": "object"
+      },
+      "CurrentAnnotationSummary": {
+        "properties": {
+          "actor_username": {
+            "title": "Actor Username",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "label_id": {
+            "format": "uuid",
+            "title": "Label Id",
+            "type": "string"
+          },
+          "label_name": {
+            "title": "Label Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label_id",
+          "label_name",
+          "status",
+          "actor_username",
+          "created_at"
+        ],
+        "title": "CurrentAnnotationSummary",
         "type": "object"
       },
       "Generation": {
@@ -682,8 +820,17 @@
       },
       "ObservationQuery": {
         "additionalProperties": false,
-        "description": "Project-wide scientific browse controls for a live or historical scope.",
         "properties": {
+          "annotation_state": {
+            "default": "any",
+            "enum": [
+              "any",
+              "annotated",
+              "unannotated"
+            ],
+            "title": "Annotation State",
+            "type": "string"
+          },
           "asset_id": {
             "anyOf": [
               {
@@ -719,6 +866,18 @@
               }
             ],
             "title": "Generation Id"
+          },
+          "label_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Id"
           },
           "limit": {
             "default": 50,
@@ -829,6 +988,16 @@
             "title": "Candidate Detection Id",
             "type": "string"
           },
+          "current_annotation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrentAnnotationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "frame_id": {
             "format": "uuid",
             "title": "Frame Id",
@@ -933,6 +1102,96 @@
           "methods"
         ],
         "title": "ObservationQueryPage",
+        "type": "object"
+      },
+      "ObservationScope": {
+        "additionalProperties": false,
+        "description": "Shared membership criteria for observation views and analysis.",
+        "properties": {
+          "annotation_state": {
+            "default": "any",
+            "enum": [
+              "any",
+              "annotated",
+              "unannotated"
+            ],
+            "title": "Annotation State",
+            "type": "string"
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "generation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Id"
+          },
+          "label_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Id"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          }
+        },
+        "title": "ObservationScope",
         "type": "object"
       },
       "PayloadVerificationReport": {
@@ -1307,6 +1566,195 @@
           "targets"
         ],
         "title": "RunTargets",
+        "type": "object"
+      },
+      "ScatterAnalysis": {
+        "properties": {
+          "clustering": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClusterProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "displayed_observations": {
+            "title": "Displayed Observations",
+            "type": "integer"
+          },
+          "evaluated_observations": {
+            "title": "Evaluated Observations",
+            "type": "integer"
+          },
+          "missing_observations": {
+            "title": "Missing Observations",
+            "type": "integer"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/ScatterPoint"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "sample_limit": {
+            "title": "Sample Limit",
+            "type": "integer"
+          },
+          "sampling": {
+            "enum": [
+              "full_scope",
+              "stable_hash_sample"
+            ],
+            "title": "Sampling",
+            "type": "string"
+          },
+          "total_observations": {
+            "title": "Total Observations",
+            "type": "integer"
+          },
+          "valid_observations": {
+            "title": "Valid Observations",
+            "type": "integer"
+          },
+          "x": {
+            "$ref": "#/components/schemas/AxisDescriptor"
+          },
+          "y": {
+            "$ref": "#/components/schemas/AxisDescriptor"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "total_observations",
+          "evaluated_observations",
+          "valid_observations",
+          "missing_observations",
+          "displayed_observations",
+          "sample_limit",
+          "sampling",
+          "points"
+        ],
+        "title": "ScatterAnalysis",
+        "type": "object"
+      },
+      "ScatterPoint": {
+        "properties": {
+          "asset_filename": {
+            "title": "Asset Filename",
+            "type": "string"
+          },
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "cluster": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cluster"
+          },
+          "observation_id": {
+            "format": "uuid",
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "x": {
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "observation_id",
+          "asset_id",
+          "asset_filename",
+          "x",
+          "y"
+        ],
+        "title": "ScatterPoint",
+        "type": "object"
+      },
+      "ScatterRequest": {
+        "additionalProperties": false,
+        "description": "A scoped, reproducible display sample for the interactive Review plot.",
+        "properties": {
+          "cluster_count": {
+            "default": 0,
+            "maximum": 12.0,
+            "minimum": 0.0,
+            "title": "Cluster Count",
+            "type": "integer"
+          },
+          "max_points": {
+            "default": 1000,
+            "maximum": 2000.0,
+            "minimum": 1.0,
+            "title": "Max Points",
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ObservationScope"
+          },
+          "seed": {
+            "default": 0,
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "x": {
+            "default": "area_px2",
+            "enum": [
+              "area_px2",
+              "perimeter_px",
+              "major_axis_px",
+              "minor_axis_px",
+              "bbox_width_px",
+              "bbox_height_px",
+              "crop_width_px",
+              "crop_height_px",
+              "aspect_ratio",
+              "centroid_x_px",
+              "centroid_y_px",
+              "mean_gray_value"
+            ],
+            "title": "X",
+            "type": "string"
+          },
+          "y": {
+            "default": "aspect_ratio",
+            "enum": [
+              "area_px2",
+              "perimeter_px",
+              "major_axis_px",
+              "minor_axis_px",
+              "bbox_width_px",
+              "bbox_height_px",
+              "crop_width_px",
+              "crop_height_px",
+              "aspect_ratio",
+              "centroid_x_px",
+              "centroid_y_px",
+              "mean_gray_value"
+            ],
+            "title": "Y",
+            "type": "string"
+          }
+        },
+        "title": "ScatterRequest",
         "type": "object"
       },
       "SourceBrowseEntry": {
@@ -1745,6 +2193,70 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v2/analysis/scatter": {
+      "post": {
+        "operationId": "observation_scatter_v2_analysis_scatter_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScatterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScatterAnalysis"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Observation Scatter",
+        "tags": [
+          "v2",
+          "v2-analysis"
+        ]
+      }
+    },
+    "/v2/analysis/scatter/axes": {
+      "get": {
+        "operationId": "scatter_axes_v2_analysis_scatter_axes_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AxisCatalog"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Scatter Axes",
+        "tags": [
+          "v2",
+          "v2-analysis"
+        ]
+      }
+    },
     "/v2/assets": {
       "get": {
         "operationId": "list_assets_v2_assets_get",
@@ -2378,6 +2890,18 @@
     "/v2/labels": {
       "get": {
         "operationId": "labels_v2_labels_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_deprecated",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Deprecated",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2388,9 +2912,59 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Labels",
+        "tags": [
+          "v2",
+          "v2"
+        ]
+      },
+      "post": {
+        "operationId": "create_label_v2_labels_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProjectLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Label"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Label",
         "tags": [
           "v2",
           "v2"
@@ -2532,6 +3106,49 @@
         "summary": "Assign Annotation",
         "tags": [
           "v2",
+          "v2"
+        ]
+      }
+    },
+    "/v2/observations/{observation_id}/context": {
+      "get": {
+        "operationId": "get_observation_context_v2_observations__observation_id__context_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "observation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Observation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationQueryItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Observation Context",
+        "tags": [
           "v2"
         ]
       }
@@ -2961,7 +3578,7 @@
     },
     "/v2/query/observations": {
       "post": {
-        "description": "Browse Production, one exact generation, or the results mapped to a run.\n\nProduction is intentionally live: a later profile promotion can alter a\nsubsequent page. Export workflows must retain their own frozen IDs.",
+        "description": "Browse live Production, one exact generation, or results mapped to a run.",
         "operationId": "query_observations_v2_query_observations_post",
         "requestBody": {
           "content": {

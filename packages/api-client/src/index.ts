@@ -77,6 +77,18 @@ export class PelagiaClient {
     return this.request('/v2/query/observations', { method: 'POST', body: JSON.stringify(query), signal });
   }
 
+  observationContext(id: string, signal?: AbortSignal): Promise<Schema['ObservationQueryItem']> {
+    return this.request(`/v2/observations/${encodeURIComponent(id)}/context`, { signal });
+  }
+
+  async scatterAxes(signal?: AbortSignal): Promise<Schema['AxisDescriptor'][]> {
+    return (await this.request<Schema['AxisCatalog']>('/v2/analysis/scatter/axes', { signal })).axes;
+  }
+
+  scatter(query: Schema['ScatterRequest'], signal?: AbortSignal): Promise<Schema['ScatterAnalysis']> {
+    return this.request('/v2/analysis/scatter', { method: 'POST', body: JSON.stringify(query), signal });
+  }
+
   async observationImage(id: string, kind: 'roi' | 'mask' = 'roi', signal?: AbortSignal): Promise<Blob> {
     return (await this.response(`/v2/observations/${encodeURIComponent(id)}/image?kind=${kind}`, { signal })).blob();
   }

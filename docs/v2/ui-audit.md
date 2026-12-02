@@ -72,12 +72,13 @@ is exercised; it does not imply completion of the broader scientific contract.
 | Project-wide Review scope | Defaults to project-wide preferred Production observations | ROI browser begins from project-scoped records and supports method/telemetry filters | Project and asset scope verified in the browser. API tests cover exact generations and reused run mappings. Collection and alternate-profile scopes and scale tests remain. |
 | Server query | Source, exact generation and mapped run-result scopes. Server search, method facet and filter, recorded/area order, and cursor for immutable versioned ROIs. | Client-backed filters and paged ROI/frame browsing | Frozen all-matching selections, richer scientific filters and facets across additional record types remain. |
 | Gallery and selection | Review gallery/table with exact selected geometry export preserved | Fit/original-pixel ROI gallery, scalable density, selection and downloads | Review slice present; arbitrary multi-select/frozen membership and large-catalog virtualization remain |
-| Scientific image inspection | Prior ROI viewer behavior retained, including adjacent navigation, Fit/1:1 continuity, mask and measurement interactions | Konva viewer, overlays, scale/readout, downloads, provenance inspector | Material parity for ROI viewer; frame sources, comparison layers, calibrated units and plot-linked navigation remain |
+| Scientific image inspection | ROI viewer includes adjacent navigation, Fit/1:1 continuity, mask and measurement interactions. Plot points can open their exact ROI, including beyond the current gallery page. | Konva viewer, overlays, scale/readout, downloads, provenance inspector | Frame sources, comparison layers and calibrated units remain open. |
 | Shared lower pane / filmstrip | Process lower basket is shared-workspace aware | Frame browser filmstrip and related context | Basket parity only; real frame filmstrip and telemetry/trace plots remain |
 | Processing | Run preview/submit/polling and reusable refinement generations | Processing controls with source/frame/ROI context | Upstream extraction, preprocessing, segmentation, optional inference and preset revisions remain |
-| Review evidence and datasets | Annotation history and label assignment | Registry, taxonomy, model evidence, review history and dataset tools | Human label history present; unified evidence, bulk operations, feature space and datasets remain |
+| Review Registry | Project-scoped current human labels, source and crop metadata, annotation filtering, label creation and revision history in the shared ROI inspector | Registry taxonomy trees and assignment, model evidence, descriptors, geometry filters, similarity and dataset transfer | Taxonomy, model evidence, bulk review, Registry SQLite and datasets remain open. |
 | Export | Exact selected geometry export and generation preview | Scientific products with configurable fields and formats | Selection/transformation/format wizard, multi-generation products and durable scalable exports remain |
-| Explorer and analytical views | No complete Explorer or frame/plot workspace | Explorer live preview, overlays, comparisons, plots | Missing; implement after shared query/selection contract |
+| Scatter and clustering | Shared Plot view with numeric ROI axes, units, sample/missing counts, source or seeded k-means colors, point inspection and brush transfer | `ClustersPage.svelte` supports feature-space sources, PCA scatter, embedding and similarity workflows | Scalar scatter present. Embedding/PCA/UMAP, durable analysis and density views remain open. |
+| Explorer and other analytical views | ROI scatter and geometry export summary | Explorer live preview, overlays, comparisons and frame/telemetry plots | Explorer, generation comparisons and frame/telemetry analytical views remain open. |
 
 ## Review reference implementation
 
@@ -126,6 +127,16 @@ visibility, downloads, both dividers, focus return and desktop scroll ownership.
 The project check exercises an off-page UUID search, source filtering, two pages
 of results and area ordering. Captures also cover the Process run basket, Import
 source verification and the selected-ROI geometry preview in Export.
+
+Plot and Registry were checked with the same two-source fixture in both themes
+and at 1440×900, 1280×800 and 390×820. The browser opens a point outside the
+loaded gallery page, changes axes and cluster colors, brushes 240 displayed
+points, and retains their selection when switching to Gallery. Returning to the
+same plot with unchanged settings reuses the prior response. Registry acceptance
+creates a label, records a revision, filters to annotated observations, and
+checks that Plot receives the same filtered scope. The capture file names start
+with `review-plot-` and `review-registry-`.
+
 In the 240-ROI loopback run at 1440×900, Chrome decoded the first project crop
 127 ms after opening Review and rendered an off-page UUID search in 313 ms,
 including the search debounce. These measurements characterize this fixture
@@ -156,8 +167,10 @@ once. These timings cover one local run against the fixture.
 
 - Frozen all-matching selections and queries and facets across additional
   scientific record types.
-- Frame, telemetry and Registry browsing, filmstrip and plot renderers, and
-  cross-generation comparison with explicit correspondence.
+- Frame and telemetry browsing, filmstrip, embedding/PCA/UMAP, other plot
+  renderers and cross-generation comparison with explicit correspondence.
+- Legacy Registry evidence, taxonomy and descriptors, migrations, dataset
+  revisions and bulk review.
 - Calibrated units, source-variant switching, independent mask outline/exclusion
   layers, persistent measurement and revision-backed geometry or evidence edits.
 - Shared mode state and inspector tools, Explorer, actionable system status, and

@@ -7,7 +7,7 @@ from uuid import UUID
 
 try:
     from fastapi import APIRouter, HTTPException, Request
-    from pydantic import BaseModel, ConfigDict, Field
+    from pydantic import BaseModel, ConfigDict, Field, field_validator
 except ImportError:  # pragma: no cover
     router = None
 else:
@@ -29,6 +29,16 @@ else:
 
     class LabelList(BaseModel):
         labels: list[Label]
+
+    class CreateProjectLabel(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        name: str = Field(min_length=1, max_length=120)
+
+        @field_validator("name", mode="before")
+        @classmethod
+        def trim_name(cls, value):
+            return value.strip() if isinstance(value, str) else value
 
     class ObservationAnnotation(BaseModel):
         id: UUID
@@ -68,9 +78,21 @@ else:
             return None
 
     @router.get("/labels", response_model=LabelList)
-    def labels(request: Request) -> dict:
+    def labels(request: Request, include_deprecated: bool = False) -> dict:
         auth = require_project_read(request)
-        return {"labels": get_repository(request).list_curation_labels(project_id=auth.project_id)}
+        return {"labels": get_repository(request).list_curation_labels(
+            project_id=auth.project_id, include_deprecated=include_deprecated,
+        )}
+
+    @router.post("/labels", response_model=Label, status_code=201)
+    def create_label(request: Request, body: CreateProjectLabel) -> dict:
+        auth = require_project_write(request)
+        try:
+            return get_repository(request).create_curation_label(project_id=auth.project_id, name=body.name)
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(status_code=409, detail="A project label with that name already exists.") from exc
+            raise
 
     @router.get("/observations/{observation_id}/annotations", response_model=ObservationAnnotationList)
     def list_annotations(request: Request, observation_id: UUID) -> dict:

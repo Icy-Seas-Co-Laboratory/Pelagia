@@ -238,7 +238,7 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     production_page = production_query.json()
     assert production_page["next_cursor"] is None
     assert production_page["methods"] == [output["refinement_method"]]
-    assert production_page["observations"] == [{**output, "asset_id": str(asset), "asset_filename": "incremental.avi"}]
+    assert production_page["observations"] == [{**output, "asset_id": str(asset), "asset_filename": "incremental.avi", "current_annotation": None}]
     historical_query = client.post("/v2/query/observations", headers=viewer, json={
         "generation_id": completed["id"], "asset_id": str(asset), "sort": "area",
     })
@@ -265,7 +265,13 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
         "cursor": "not-a-query-cursor",
     }).status_code == 422
 
-    label = postgres_repo.create_curation_label(project_id=str(project), name="versioned-api-label")
+    assert client.post("/v2/labels", headers=viewer, json={"name": "versioned-api-label"}).status_code == 403
+    assert client.post("/v2/labels", headers=manager, json={"name": " "}).status_code == 422
+    created_label = client.post("/v2/labels", headers=manager, json={"name": " versioned-api-label "})
+    assert created_label.status_code == 201, created_label.text
+    label = created_label.json()
+    assert label["name"] == "versioned-api-label"
+    assert client.post("/v2/labels", headers=manager, json={"name": label["name"]}).status_code == 409
     annotations_path = f"{identity['path']}/annotations"
     proposal = {"label_id": str(label["id"]), "expected_current_id": None}
     assert client.get(annotations_path, headers=other).status_code == 404
@@ -276,6 +282,25 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     assert written.json()["observation_id"] == output["id"]
     assert client.post(annotations_path, headers=manager, json=proposal).status_code == 409
     assert client.get(annotations_path, headers=viewer).json()["annotations"] == [written.json()]
+
+    context_path = f"{identity['path']}/context"
+    assert client.get(context_path, headers=other).status_code == 404
+    context = client.get(context_path, headers=viewer).json()
+    assert context["asset_filename"] == "incremental.avi"
+    assert context["current_annotation"]["label_name"] == "versioned-api-label"
+    assert context["current_annotation"]["actor_username"] == written.json()["actor_username"]
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "annotation_state": "annotated", "label_id": str(label["id"]),
+    }).json()["observations"] == [context]
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "annotation_state": "unannotated",
+    }).json()["observations"] == []
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "annotation_state": "unannotated", "label_id": str(label["id"]),
+    }).status_code == 422
+    assert client.post("/v2/query/observations", headers=other, json={
+        "annotation_state": "annotated", "label_id": str(label["id"]),
+    }).json()["observations"] == []
 
     verify_path = f"/v2/generations/{completed['id']}/verify-payloads"
     assert client.post(verify_path, headers=viewer).status_code == 403

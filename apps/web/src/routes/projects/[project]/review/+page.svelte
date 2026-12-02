@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import type { PelagiaClient, Schema } from '@pelagia/api-client';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import { reviewSelection, saveReviewSelection } from '#lib/review/observationSelection';
 	import ScientificImageViewer from '../../../../lib/imaging/ScientificImageViewer.svelte';
 	import ObservationGallery from '../../../../lib/review/ObservationGallery.svelte';
+	import ReviewRegistry from '../../../../lib/review/ReviewRegistry.svelte';
+	import ReviewScatterPlot from '../../../../lib/review/ReviewScatterPlot.svelte';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
 
 	type Asset = Schema['AssetSummary'];
@@ -14,6 +16,7 @@
 	type Observation = Schema['ObservationQueryItem'];
 	type Label = Schema['Label'];
 	type Annotation = Schema['ObservationAnnotation'];
+	type View = 'gallery' | 'table' | 'plot' | 'registry';
 
 	const workspace = getWorkspace();
 	let generation = $state<Generation | null>(null);
@@ -26,6 +29,8 @@
 	let nextCursor = $state<string | null>(null);
 	let methods = $state<string[]>([]);
 	let selectedObservationId = $state<string | null>(null);
+	let offPageObservation = $state<Observation | null>(null);
+	let focusError = $state('');
 	let loading = $state(false);
 	let loadingMore = $state(false);
 	let pageError = $state<string | null>(null);
@@ -35,20 +40,31 @@
 	let imageLoading = $state(false);
 	let imageError = $state<string | null>(null);
 	let labels = $state<Label[]>([]);
+	const activeLabels = $derived(labels.filter((label) => !label.deprecated_at));
 	let annotations = $state<Annotation[]>([]);
 	let annotationsLoading = $state(false);
 	let annotationError = $state<string | null>(null);
 	let chosenLabelId = $state('');
 	let annotationNotes = $state('');
 	let annotationSaving = $state(false);
+	let annotationSaveError = $state('');
+	let newLabelName = $state('');
+	let labelEditorOpen = $state(false);
+	let creatingLabel = $state(false);
+	let labelError = $state('');
 	let verification = $state<Schema['PayloadVerificationReport'] | null>(null);
 	let verificationError = $state('');
 	let verifying = $state(false);
-	let viewMode = $state<'gallery' | 'table'>('gallery');
+	const views = [['gallery', 'Gallery'], ['table', 'Table'], ['plot', 'Plot'], ['registry', 'Registry']] as const;
+	let viewMode = $state<View>('gallery');
+	let plotVisited = $state(false);
+	let plotRevision = $state(0);
 	let methodFilter = $state('');
 	let search = $state('');
 	let searchTerm = $state('');
 	let sortOrder = $state<'recorded' | 'area'>('recorded');
+	let annotationState = $state<NonNullable<Schema['ObservationScope']['annotation_state']>>('any');
+	let labelFilter = $state('');
 	let filterOpen = $state(true);
 	let inspectorOpen = $state(true);
 	let imageKind = $state<'roi' | 'mask'>('roi');
@@ -64,14 +80,14 @@
 	const runId = $derived(generationId ? null : page.url.searchParams.get('run'));
 	const assetId = $derived(generationId || runId ? null : page.url.searchParams.get('asset'));
 	const selectionKey = $derived(generationId ?? (runId ? `run:${runId}` : 'production'));
-	const query = $derived<Schema['ObservationQuery']>({
+	const scope = $derived<Schema['ObservationScope']>({
 		generation_id: generationId, run_id: runId, asset_id: assetId, search: searchTerm || null,
-		method: methodFilter || null, sort: sortOrder, limit: 50,
+		method: methodFilter || null, annotation_state: annotationState, label_id: labelFilter || null,
 	});
+	const query = $derived<Schema['ObservationQuery']>({ ...scope, sort: sortOrder, limit: 50 });
 
-	const selectedObservation = $derived(
-		observations.find((observation) => observation.id === selectedObservationId) ?? null
-	);
+	const loadedObservation = $derived(observations.find((observation) => observation.id === selectedObservationId));
+	const selectedObservation = $derived(loadedObservation ?? (offPageObservation?.id === selectedObservationId ? offPageObservation : null));
 	const sourceName = $derived(assets.find((asset) => asset.id === (generation?.asset_id ?? assetId))?.filename
 		?? ((generationId || assetId) ? observations[0]?.asset_filename : undefined));
 	const generationKind = $derived(
@@ -89,7 +105,7 @@
 		const first = loadedSelection[0]?.generation_id;
 		return hiddenSelectedCount === 0 && loadedSelection.every((item) => item.generation_id === first) ? first : null;
 	});
-	const viewerObservation = $derived(observations.find((observation) => observation.id === viewerId));
+	const viewerObservation = $derived(observations.find((observation) => observation.id === viewerId) ?? (offPageObservation?.id === viewerId ? offPageObservation : null));
 	const viewerIndex = $derived(observations.findIndex((observation) => observation.id === viewerId));
 
 	async function verifyPayloads() {
@@ -149,12 +165,14 @@
 	onMount(() => {
 		try {
 			const view = localStorage.getItem(viewPreferencesKey);
-			if (view === 'table' || view === 'gallery') viewMode = view;
+			const saved = views.find(([mode]) => mode === view);
+			if (saved) { viewMode = saved[0]; plotVisited = viewMode === 'plot'; }
 		} catch { /* The workspace remains usable if preferences cannot be read. */ }
 	});
 
-	function setViewMode(mode: 'gallery' | 'table'): void {
+	function setViewMode(mode: View): void {
 		viewMode = mode;
+		if (mode === 'plot') plotVisited = true;
 		try { localStorage.setItem(viewPreferencesKey, mode); } catch { /* Keep the in-session preference. */ }
 	}
 
@@ -173,6 +191,32 @@
 		selectedObservationId = id;
 		copied = false;
 		copyError = false;
+	}
+
+	$effect(() => {
+		const id = selectedObservationId;
+		const client = workspace.client;
+		const known = loadedObservation;
+		focusError = '';
+		if (!client || !id || known || untrack(() => offPageObservation?.id) === id) return;
+		const request = new AbortController();
+		const signal = AbortSignal.any([workspace.signal, request.signal]);
+		void client.observationContext(id, signal).then((item) => {
+			if (!signal.aborted) offPageObservation = item;
+		}).catch((caught: unknown) => {
+			if (!signal.aborted) focusError = message(caught);
+		});
+		return () => request.abort();
+	});
+
+	async function openAnnotation(id: string): Promise<void> {
+		focusObservation(id);
+		inspectorOpen = true;
+		if (window.matchMedia('(max-width: 900px)').matches) filterOpen = false;
+		await tick();
+		const heading = document.getElementById('annotation-heading');
+		heading?.scrollIntoView({ block: 'start' });
+		heading?.focus({ preventScroll: true });
 	}
 
 	function openImageViewer(id: string): void {
@@ -210,6 +254,11 @@
 		saveSelection(next);
 	}
 
+	function addPlottedSelection(ids: string[]): void {
+		saveSelection(new Set([...selectedIds, ...ids]));
+		selectionAnchor = null;
+	}
+
 	async function copyObservationId(id: string): Promise<void> {
 		copyError = false;
 		try { await navigator.clipboard.writeText(id); if (selectedObservationId === id) copied = true; }
@@ -218,12 +267,21 @@
 
 	function getLabelPalette(client: PelagiaClient, signal: AbortSignal) {
 		if (labelPalette?.client !== client) {
-			const pending = client.request<{ labels: Label[] }>('/v2/labels', { signal });
+			const pending = client.request<{ labels: Label[] }>('/v2/labels?include_deprecated=true', { signal });
 			labelPalette = { client, pending };
 			void pending.catch(() => { if (labelPalette?.pending === pending) labelPalette = null; });
 		}
 		return labelPalette.pending;
 	}
+
+	$effect(() => {
+		const client = workspace.client;
+		const signal = workspace.signal;
+		labels = [];
+		if (client) void getLabelPalette(client, signal).then((result) => {
+			if (!signal.aborted) labels = result.labels;
+		}).catch(() => { /* The annotation editor reports a failed palette alongside history. */ });
+	});
 
 	$effect(() => {
 		const observation = inspectorOpen ? selectedObservation : null;
@@ -233,6 +291,7 @@
 		let stale = false;
 		annotations = [];
 		annotationError = null;
+		annotationSaveError = '';
 		annotationsLoading = Boolean(observation && client);
 		if (!observation || !client) return;
 		void Promise.all([
@@ -240,9 +299,12 @@
 			client.request<{ annotations: Annotation[] }>(`/v2/observations/${encodeURIComponent(observation.id)}/annotations`, { signal: AbortSignal.any([scope, request.signal]) })
 		]).then(([labelResult, annotationResult]) => {
 			if (stale || scope.aborted) return;
-			labels = labelResult.labels.filter((label) => !label.deprecated_at);
+			labels = labelResult.labels;
 			annotations = annotationResult.annotations;
-			chosenLabelId = annotationResult.annotations.find((annotation) => annotation.is_current)?.label_id ?? labelResult.labels.find((label) => !label.deprecated_at)?.id ?? '';
+			const current = annotationResult.annotations.find((annotation) => annotation.is_current);
+			const active = labelResult.labels.filter((label) => !label.deprecated_at);
+			chosenLabelId = active.find((label) => label.id === current?.label_id)?.id ?? active[0]?.id ?? '';
+			if (!active.length) labelEditorOpen = true;
 			annotationNotes = '';
 		}).catch((caught: unknown) => {
 			if (!stale && !scope.aborted && (caught as { name?: string }).name !== 'AbortError') annotationError = message(caught);
@@ -258,20 +320,51 @@
 		const scope = workspace.signal;
 		if (!observation || !client || !chosenLabelId || annotationSaving) return;
 		annotationSaving = true;
-		annotationError = null;
+		annotationSaveError = '';
 		try {
 			const created = await client.request<Annotation>(`/v2/observations/${encodeURIComponent(observation.id)}/annotations`, {
 				method: 'POST', signal: scope,
 				body: JSON.stringify({ label_id: chosenLabelId, expected_current_id: currentAnnotation?.id ?? null, notes: annotationNotes || null })
 			});
-			if (scope.aborted || selectedObservation?.id !== observation.id) return;
-			annotations = [...annotations.map((annotation) => ({ ...annotation, is_current: false })), created];
-			annotationNotes = '';
+			if (scope.aborted) return;
+			if (selectedObservation?.id === observation.id) {
+				annotations = [...annotations.map((annotation) => ({ ...annotation, is_current: false })), created];
+				annotationNotes = '';
+			}
+			const label = labels.find((item) => item.id === created.label_id);
+			const summary = { label_id: created.label_id, label_name: label?.display_name ?? label?.name ?? created.label_id,
+				status: created.status, actor_username: created.actor_username, created_at: created.created_at };
+			// Keep the ordered results and exact focused record consistent with the saved revision.
+			const loaded = observations.find((item) => item.id === observation.id);
+			if (loaded) loaded.current_annotation = summary;
+			else if (offPageObservation?.id === observation.id) offPageObservation.current_annotation = summary;
+			plotRevision++;
+			if (labelFilter || annotationState !== 'any') void reload();
 		} catch (caught) {
-			if (!scope.aborted && selectedObservation?.id === observation.id) annotationError = message(caught);
+			if (!scope.aborted && selectedObservation?.id === observation.id) annotationSaveError = message(caught);
 		} finally {
 			annotationSaving = false;
 		}
+	}
+
+	async function createLabel(): Promise<void> {
+		const client = workspace.client;
+		const signal = workspace.signal;
+		const name = newLabelName.trim();
+		if (!client || !name || creatingLabel) return;
+		creatingLabel = true;
+		labelError = '';
+		try {
+			const label = await client.request<Label>('/v2/labels', { method: 'POST', body: JSON.stringify({ name }), signal });
+			if (signal.aborted) return;
+			labels = [...labels, label].sort((left, right) => (left.display_name ?? left.name).localeCompare(right.display_name ?? right.name));
+			labelPalette = { client, pending: Promise.resolve({ labels }) };
+			chosenLabelId = label.id;
+			newLabelName = '';
+			labelEditorOpen = false;
+		} catch (caught) {
+			if (!signal.aborted) labelError = message(caught);
+		} finally { creatingLabel = false; }
 	}
 
 	function reviewHref(parameter?: 'asset' | 'generation' | 'run', id?: string) {
@@ -315,6 +408,8 @@
 		const signal = AbortSignal.any([workspace.signal, observationRequest.signal]);
 		const currentRequest = ++requestNumber;
 		const previousFocus = selectedObservationId;
+		selectedObservationId = null;
+		offPageObservation = null;
 		loading = true;
 		error = null;
 		viewerId = null;
@@ -431,7 +526,17 @@
 			</select>
 		</label>
 		<label>Sort <select aria-label="Sort observations" bind:value={sortOrder}><option value="recorded">Record order</option><option value="area">Largest area</option></select></label>
-		{#if search || methodFilter}<button type="button" onclick={() => { search = ''; searchTerm = ''; methodFilter = ''; }}>Clear filters</button>{/if}
+		<details class="provenance" open={viewMode === 'registry' || annotationState !== 'any' || Boolean(labelFilter)}>
+			<summary>Annotation filters</summary>
+			<label>Human annotation <select aria-label="Human annotation state" value={annotationState} onchange={(event) => {
+				annotationState = event.currentTarget.value as typeof annotationState;
+				if (annotationState === 'unannotated') labelFilter = '';
+			}}><option value="any">Any</option><option value="annotated">Annotated</option><option value="unannotated">Unannotated</option></select></label>
+			<label>Human label <select aria-label="Filter by human label" bind:value={labelFilter} disabled={annotationState === 'unannotated'}><option value="">Any label</option>{#each labels as label (label.id)}<option value={label.id}>{label.display_name ?? label.name}{label.deprecated_at ? ' (deprecated)' : ''}</option>{/each}</select></label>
+		</details>
+		{#if search || methodFilter || labelFilter || annotationState !== 'any'}
+			<button type="button" onclick={() => { search = ''; searchTerm = ''; methodFilter = ''; labelFilter = ''; annotationState = 'any'; }}>Clear filters</button>
+		{/if}
 		{#if generation}
 		<details class="provenance">
 			<summary>Generation provenance</summary>
@@ -462,9 +567,9 @@
 
 			<div class="gallery-region" aria-label="Observation results">
 				<div class="gallery-toolbar">
-					<div><h2>{sourceName ?? (generationId ? 'Generation observations' : runId ? 'Run observations' : 'Project observations')}</h2><span class:preferred={generationKind === 'Preferred generation'} class="status">{generationKind}</span> <span>· {observations.length} loaded</span></div>
-					<div class="view-toggle" aria-label="Review layout"><button type="button" aria-pressed={viewMode === 'gallery'} onclick={() => setViewMode('gallery')}>Gallery</button><button type="button" aria-pressed={viewMode === 'table'} onclick={() => setViewMode('table')}>Table</button></div>
-					{#if selectedIds.size}<button type="button" aria-label="Clear observation selection" onclick={() => { saveSelection(new Set()); selectionAnchor = null; }}>{selectedIds.size} selected{#if hiddenSelectedCount} · {hiddenSelectedCount} hidden{/if} ×</button>{/if}
+					<div><h2>{sourceName ?? (generationId ? 'Generation observations' : runId ? 'Run observations' : 'Project observations')}</h2><span class:preferred={generationKind === 'Preferred generation'} class="status">{generationKind}</span> {#if viewMode !== 'plot'}<span>· {observations.length} loaded</span>{/if}</div>
+					<div class="view-toggle" aria-label="Review layout">{#each views as [mode, label] (mode)}<button type="button" aria-pressed={viewMode === mode} onclick={() => setViewMode(mode)}>{label}</button>{/each}</div>
+					{#if selectedIds.size}<button type="button" aria-label="Clear observation selection" onclick={() => { saveSelection(new Set()); selectionAnchor = null; }}>{selectedIds.size} selected{hiddenSelectedCount ? ` · ${hiddenSelectedCount} hidden` : ''} ×</button>{/if}
 					{#if !filterOpen}<button type="button" onclick={() => toggleRail('filters')}>Open filters</button>{/if}
 					{#if !inspectorOpen}<button type="button" onclick={() => toggleRail('inspector')}>Open inspector</button>{/if}
 					{#if exportGenerationId && !loading && !error}
@@ -475,19 +580,33 @@
 					{:else if selectedIds.size && !loading && !error}
 						<span class="scope-label">Geometry export requires a selection from one loaded generation.</span>
 					{/if}
-					<button type="button" onclick={() => void reload()} disabled={loading}>Refresh</button>
+					<button type="button" onclick={() => { plotRevision++; void reload(); }} disabled={loading}>Refresh</button>
 				</div>
+				{#if plotVisited}
+					<div class="renderer" hidden={viewMode !== 'plot'}>
+						<ReviewScatterPlot client={workspace.client} signal={workspace.signal} {scope} active={viewMode === 'plot'} refresh={plotRevision}
+							{selectedIds} focusedId={selectedObservationId} onfocus={focusObservation} oninspect={openImageViewer}
+							onselect={(id) => changeSelection(id, 'toggle')} onbrush={addPlottedSelection} />
+					</div>
+				{/if}
+				{#if viewMode !== 'plot'}
 				{#if error}
 					<p class="notice error" role="alert">{error}</p>
 				{:else if loading}
 					<p class="notice" role="status">Loading observations…</p>
 				{:else if observations.length === 0}
-					<p class="empty">{searchTerm || methodFilter ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : 'No preferred observations in this scope. Open an exact generation from Process to inspect historical results.'}</p>
+					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : 'No preferred observations in this scope. Open an exact generation from Process to inspect historical results.'}</p>
 				{:else if viewMode === 'gallery'}
 					<div class="renderer">
 						<ObservationGallery observations={observations} client={workspace.client} signal={workspace.signal} showSources={!generationId && !assetId}
 							focusedId={selectedObservationId} {selectedIds} inverted={workspace.invertImages}
 							onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
+					</div>
+				{:else if viewMode === 'registry'}
+					<div class="renderer">
+						<ReviewRegistry {observations} {selectedIds} focusedId={selectedObservationId} {mayAnnotate}
+							onfocus={focusObservation} ontoggle={(id, event) => changeSelection(id, event.shiftKey ? 'range' : 'toggle')}
+							onopen={openImageViewer} onannotate={openAnnotation} />
 					</div>
 				{:else}
 					<div class="table-wrap"><table aria-label="Observation table"><thead><tr><th scope="col">Select</th><th scope="col">ROI</th><th scope="col">Source</th><th scope="col">Method</th><th scope="col">Area (px²)</th></tr></thead><tbody>
@@ -505,6 +624,7 @@
 						{#if pageError}<p class="error" role="alert">{pageError}</p>{/if}
 						<button type="button" onclick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more observations'}</button>
 					</div>
+				{/if}
 				{/if}
 			</div>
 
@@ -546,7 +666,7 @@
 				</dl>
 			</details>
 			<section class="annotation-panel" aria-labelledby="annotation-heading">
-				<h3 id="annotation-heading">Human annotation</h3>
+				<h3 id="annotation-heading" tabindex="-1">Human annotation</h3>
 				{#if annotationsLoading}<p class="empty">Loading label history…</p>
 				{:else if annotationError}<p class="notice error" role="alert">{annotationError}</p>
 				{:else}
@@ -564,13 +684,26 @@
 					{:else}<p class="empty">No human annotation has been recorded.</p>{/if}
 					{#if mayAnnotate}
 						<form class="annotation-form" onsubmit={(event) => { event.preventDefault(); void assignAnnotation(); }}>
-							<label>Label <select bind:value={chosenLabelId} required>{#each labels as label}<option value={label.id}>{label.display_name ?? label.name}</option>{/each}</select></label>
+							<label>Label <select aria-label="Label" bind:value={chosenLabelId} required>{#each activeLabels as label}<option value={label.id}>{label.display_name ?? label.name}</option>{/each}</select></label>
 							<label>Notes <textarea bind:value={annotationNotes} maxlength="4000"></textarea></label>
 							<button disabled={annotationSaving || !chosenLabelId}>{annotationSaving ? 'Saving…' : 'Record label'}</button>
+							{#if annotationSaveError}<p class="error" role="alert">{annotationSaveError}</p>{/if}
 						</form>
+						<details class="provenance" bind:open={labelEditorOpen}>
+							<summary>Add project label</summary>
+							<form class="annotation-form" onsubmit={(event) => { event.preventDefault(); void createLabel(); }}>
+								<label>New label name <input bind:value={newLabelName} maxlength="120" required /></label>
+								<button disabled={creatingLabel || !newLabelName.trim()}>{creatingLabel ? 'Creating…' : 'Create label'}</button>
+								{#if labelError}<p class="error" role="alert">{labelError}</p>{/if}
+							</form>
+						</details>
 					{/if}
 				{/if}
 			</section>
+		{:else if focusError}
+			<p class="notice error" role="alert">{focusError}</p>
+		{:else if selectedObservationId}
+			<p class="empty" role="status">Loading focused observation…</p>
 		{:else}
 			<p class="empty">Select an observation to inspect its exact identifiers and geometry.</p>
 		{/if}
@@ -623,6 +756,7 @@
 	.gallery-toolbar > div:first-child { margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
 	.view-toggle { display: flex; gap: .2rem; }
 	.renderer { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+	.renderer[hidden] { display: none; }
 	.gallery-region > .empty { margin: .65rem; }
 	.paging { display: grid; justify-items: center; gap: .35rem; padding: .45rem; border-top: 1px solid var(--wb-divider); }
 	.table-wrap { flex: 1; min-height: 0; overflow: auto; }
