@@ -810,6 +810,126 @@
         "title": "RunActionResult",
         "type": "object"
       },
+      "RunPreview": {
+        "properties": {
+          "plan_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Digest"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/RunPreviewTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "targets",
+          "plan_digest"
+        ],
+        "title": "RunPreview",
+        "type": "object"
+      },
+      "RunPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Asset Ids",
+            "type": "array"
+          },
+          "policy": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "refresh",
+              "reprocess",
+              "experiment"
+            ],
+            "title": "Policy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_ids"
+        ],
+        "title": "RunPreviewRequest",
+        "type": "object"
+      },
+      "RunPreviewTarget": {
+        "properties": {
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "candidate_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Count"
+          },
+          "decision": {
+            "enum": [
+              "queue",
+              "reuse",
+              "blocked"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "generation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "asset_id",
+          "decision",
+          "candidate_count",
+          "generation_id",
+          "reason"
+        ],
+        "title": "RunPreviewTarget",
+        "type": "object"
+      },
       "RunTargets": {
         "properties": {
           "targets": {
@@ -1092,6 +1212,18 @@
             "minItems": 1,
             "title": "Asset Ids",
             "type": "array"
+          },
+          "expected_plan_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Plan Digest"
           },
           "policy": {
             "default": "complete",
@@ -1997,6 +2129,47 @@
           }
         },
         "summary": "Submit Run",
+        "tags": [
+          "v2"
+        ]
+      }
+    },
+    "/v2/processing-runs/preview": {
+      "post": {
+        "operationId": "preview_run_v2_processing_runs_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Run",
         "tags": [
           "v2"
         ]

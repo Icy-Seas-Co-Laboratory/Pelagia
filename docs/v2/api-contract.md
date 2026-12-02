@@ -7,6 +7,21 @@ login, project switch, and logout endpoints issue, replace, or revoke sessions.
 
 Browse assets with `GET /v2/assets`. Use `next_after_id` to fetch the next page.
 Each row includes the acquisition run and current Production generation pointer.
+Review can filter the paginated asset list to Production sources with
+`preferred_only=true`. The authenticated observation image endpoint accepts
+`max_edge` from 1 to 512. The gallery requests 160-pixel thumbnails and the
+inspector uses the default preview size.
+
+`GET /v2/imports/browse` lists configured import roots for a project editor.
+Passing a directory lists its immediate visible entries, subject to the browse
+limits. The registration preview still verifies the chosen source and checksum.
+
+`POST /v2/processing-runs/preview` takes `asset_ids` and `policy`. It reports
+whether each asset would queue refinement, reuse a compatible completed
+generation, or be blocked, together with candidate counts when available. A
+ready plan has a digest. The browser includes it as `expected_plan_digest` on
+submission. A changed or newly blocked plan returns `409` before committing
+the run. Identical retries of an accepted submission return the original run.
 Submit explicit asset IDs, a policy, and an idempotency UUID to
 `POST /v2/processing-runs`. A 202 response identifies the accepted run. Repeating
 the request returns the same ID. A changed request with that UUID returns 409.

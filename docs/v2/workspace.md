@@ -43,6 +43,11 @@ npm run check -w @pelagia/web
 npm run build -w @pelagia/web
 ```
 
+To keep a live-reload session separate from other Vite sessions, set
+`PELAGIA_WEB_STATE_DIR` to a dedicated directory such as
+`$PWD/.pelagia/web-preview`. Point `PELAGIA_DEV_API` at the running API base.
+Include `/api` in that base when using an existing Pelagia ingress.
+
 Use a migrated backend, scoped login, and a CPU worker with the
 `versioned_roi_refinement` stage. The development server forwards `/api` to the
 API target. Production Node output is under `apps/web/build`. A same-origin
@@ -55,7 +60,8 @@ the existing PelagiaView deployment.
 The workspace uses a compact branded header, shared light and dark controls,
 global image inversion, and a project queue summary that refreshes while the
 tab is visible. Review opens a gallery with a filter rail and a collapsible,
-keyboard-resizable inspector. Gallery and table preserve the focused observation.
+keyboard-resizable inspector. On narrower screens the inspector opens from the
+bottom. Gallery and table preserve the focused observation.
 The method filter and area sort apply to loaded observations. Thumbnail
 requests are limited to four at a time and released as tiles move off-screen.
 Review can browse Production sources by page or open a specific retained
@@ -68,8 +74,11 @@ identities. Frame extraction remains a separate operation.
 
 Process browses the current project, queues a versioned refinement run, and
 reports per-generation publication and job status. It has a separate run
-basket with remove and clear controls. Managers can explicitly set a completed
-generation as preferred in Production. Run links open retained observations in
+basket with remove and clear controls. Build Run previews which assets will
+queue refinement, reuse an existing generation, or are blocked. The API checks
+the preview again on submission and asks for a fresh preview if the plan changes.
+Managers can explicitly set a completed generation as preferred in Production.
+Run links open retained observations in
 Review. Authorized users can revise human labels on an immutable observation.
 Export previews and downloads
 geometry for one generation and reads the existing project artifact history.

@@ -8,9 +8,10 @@
 
 	type Asset = Schema['AssetSummary'];
 	type Run = Schema['ProcessingRun'];
-	type Policy = Schema['SubmitRun']['policy'];
+	type Policy = NonNullable<Schema['SubmitRun']['policy']>;
 	type Generation = Schema['Generation'];
 	type Promotion = { generation: Generation; preference: Schema['ProfilePreference'] };
+	type PreviewDraft = { input: { asset_ids: string[]; policy: Policy }; plan: Schema['RunPreview'] };
 
 	const workspace = getWorkspace();
 	const lifetime = new AbortController();
@@ -23,6 +24,9 @@
 	let assetError = $state<string | null>(null);
 	let policy = $state<Policy>('complete');
 	let confirming = $state(false);
+	let previewing = $state(false);
+	let previewDraft = $state<PreviewDraft | null>(null);
+	let previewRequest: AbortController | null = null;
 	let submitting = $state(false);
 	let submitError = $state<string | null>(null);
 	let activeRun = $state<Run | null>(null);
@@ -56,6 +60,11 @@
 		['failed', 'cancelled', 'canceled', 'dead_lettered'].includes(generation.job_status ?? '')
 	));
 	const scope = $derived(project ? `${workspace.server}:${project.id}` : null);
+	const previewCounts = $derived(previewDraft?.plan.targets.reduce((counts, target) => {
+		counts[target.decision]++;
+		return counts;
+	}, { queue: 0, reuse: 0, blocked: 0 }));
+	const decisionLabel = { queue: 'Queue refinement', reuse: 'Reuse generation', blocked: 'Blocked' };
 
 	function errorMessage(error: unknown): string {
 		return error instanceof Error ? error.message : 'The request could not be completed.';
@@ -113,25 +122,53 @@
 		return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 	}
 
+	async function loadPreview(): Promise<void> {
+		const client = workspace.client;
+		if (!client || !mayWrite || basket.length === 0) return;
+		previewRequest?.abort();
+		previewRequest = new AbortController();
+		const signal = AbortSignal.any([workspace.signal, lifetime.signal, previewRequest.signal]);
+		const input = { asset_ids: [...basket], policy };
+		previewDraft = null;
+		previewing = true;
+		submitError = null;
+		try {
+			const plan = await client.previewRun(input, signal);
+			if (!signal.aborted) previewDraft = { input, plan };
+		} catch (error) {
+			if (signal.aborted) return;
+			submitError = error instanceof PelagiaApiError && error.status === 404
+				? 'Update this Pelagia backend to enable run previews.' : errorMessage(error);
+		} finally {
+			if (!signal.aborted) previewing = false;
+		}
+	}
+
 	async function submitRun(): Promise<void> {
 		const client = workspace.client;
 		const submittedScope = scope;
 		const signal = AbortSignal.any([workspace.signal, lifetime.signal]);
-		if (!client || !submittedScope || !mayWrite || basket.length === 0) return;
-		const submittedAssets = [...basket];
-		const submittedPolicy = policy;
+		const draft = previewDraft;
+		const digest = draft?.plan.plan_digest;
+		if (!client || !submittedScope || !mayWrite || !draft || !digest || submitting) return;
+		const { asset_ids: submittedAssets, policy: submittedPolicy } = draft.input;
 		submitting = true;
 		submitError = null;
 		try {
 			const accepted = await client.submit({
-				request_id: requestIdFor(submittedScope, submittedPolicy, submittedAssets), asset_ids: submittedAssets, policy: submittedPolicy
+				...draft.input,
+				request_id: requestIdFor(submittedScope, submittedPolicy, submittedAssets, digest),
+				expected_plan_digest: digest,
 			}, signal);
-			clearRequestId(submittedScope, submittedPolicy, submittedAssets);
+			clearRequestId(submittedScope, submittedPolicy, submittedAssets, digest);
 			if (signal.aborted) return;
 			confirming = false;
 			await goto(`?run=${encodeURIComponent(accepted.id)}`);
 		} catch (error) {
-			if (!signal.aborted) submitError = errorMessage(error);
+			if (!signal.aborted) {
+				submitError = errorMessage(error);
+				if (error instanceof PelagiaApiError && error.status === 409) previewDraft = null;
+			}
 		} finally {
 			if (!signal.aborted) submitting = false;
 		}
@@ -234,11 +271,14 @@
 	function openConfirm(): void {
 		confirming = true;
 		queueMicrotask(() => confirmDialog?.showModal());
+		void loadPreview();
 	}
 
 	function closeConfirm(): void {
-		confirmDialog?.close();
 		confirming = false;
+		previewRequest?.abort();
+		previewDraft = null;
+		previewing = false;
 	}
 
 	$effect(() => {
@@ -255,6 +295,9 @@
 		nextAfterId = null;
 		assetError = null;
 		confirming = false;
+		previewRequest?.abort();
+		previewing = false;
+		previewDraft = null;
 		submitting = false;
 		if (!newScope && activeScope) clearBasket(activeScope);
 		activeScope = newScope;
@@ -344,7 +387,29 @@
 	{/if}
 
 	{#if confirming}
-		<dialog bind:this={confirmDialog} onclose={() => confirming = false} oncancel={(event) => { if (submitting) event.preventDefault(); }} aria-labelledby="confirm-title"><h2 id="confirm-title">Build this run?</h2><p>{basket.length} selected asset{basket.length === 1 ? '' : 's'} will be submitted with the <strong>{policy}</strong> policy.</p>{#if submitError}<p class="error-text">{submitError} Your request identifier was retained, so retrying is safe.</p>{/if}<div class="actions"><button class="secondary" disabled={submitting} onclick={closeConfirm}>Cancel</button><button class="primary" disabled={submitting} onclick={() => void submitRun()}>{submitting ? 'Submitting…' : 'Confirm build'}</button></div></dialog>
+		<dialog bind:this={confirmDialog} onclose={closeConfirm} oncancel={(event) => { if (submitting) event.preventDefault(); }} aria-labelledby="confirm-title">
+			<h2 id="confirm-title">Preview refinement run</h2>
+			{#if previewing}<p role="status">Checking refinement inputs…</p>{/if}
+			{#if submitError}<p class="error-text" role="alert">{submitError}</p>{/if}
+			{#if previewDraft && previewCounts}
+				<p class="state">New jobs {previewCounts.queue} · Reused {previewCounts.reuse} · Blocked {previewCounts.blocked}</p>
+				<ul class="preview-targets">
+					{#each previewDraft.plan.targets as target (target.asset_id)}
+						<li>
+							<strong>{basketAssets.find((asset) => asset.id === target.asset_id)?.name ?? target.asset_id}</strong>
+							<span class:error-text={target.decision === 'blocked'}>{decisionLabel[target.decision]}{#if target.candidate_count !== null} · {target.candidate_count} candidate input{target.candidate_count === 1 ? '' : 's'}{/if}</span>
+							{#if target.reason}<span class="state">{target.reason}</span>{/if}
+						</li>
+					{/each}
+				</ul>
+				{#if previewCounts.blocked}<p class="state">Remove blocked assets or choose another policy before submitting.</p>{/if}
+			{/if}
+			<div class="actions">
+				<button class="secondary" disabled={submitting} onclick={() => confirmDialog?.close()}>Cancel</button>
+				<button class="secondary" disabled={previewing || submitting} onclick={() => void loadPreview()}>Refresh preview</button>
+				<button class="primary" disabled={!previewDraft?.plan.plan_digest || previewing || submitting} onclick={() => void submitRun()}>{submitting ? 'Submitting…' : 'Confirm build'}</button>
+			</div>
+		</dialog>
 	{/if}
 
 	{#if runId}
@@ -426,6 +491,8 @@
 	button.secondary { background: var(--wb-surface-raised, #fff); color: var(--wb-text, #1d2b30); border-color: var(--wb-divider-strong, #bdcdd1); }
 	dialog { max-width: min(32rem, calc(100vw - 2rem)); padding: 1.25rem; border: 1px solid var(--wb-divider, #d9e3e6); border-radius: .5rem; background: var(--wb-surface, #fff); color: inherit; }
 	dialog::backdrop { background: rgb(15 30 34 / .5); }
+	.preview-targets { list-style: none; padding: 0; margin: .55rem 0; max-height: 14rem; overflow: auto; }
+	.preview-targets li { display: grid; gap: .2rem; padding: .5rem 0; border-top: 1px solid var(--wb-divider); overflow-wrap: anywhere; }
 	article { padding: .65rem; border: 1px solid var(--wb-divider, #d9e3e6); }
 	article > div { min-width: 0; }
 	article p { margin-bottom: 0; color: var(--wb-text-secondary, #52666d); font-size: .8rem; overflow-wrap: anywhere; }
@@ -436,7 +503,7 @@
 	dd { margin: .2rem 0 0; font-weight: 600; font-size: .82rem; }
 	.success { color: var(--wb-good, #267a5c); }
 	.warning { color: var(--wb-warn, #9a681c); }
-	.error, .error-text { color: var(--wb-bad, #a4433b); }
+	.error, .error-text { color: var(--wb-bad, #a4433b); overflow-wrap: anywhere; }
 	@media (max-width: 700px) {
 		header, article { align-items: start; flex-direction: column; }
 		.project { margin: 0; }

@@ -4,13 +4,13 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vite';
 
-const testState = process.env.PELAGIA_BETA_WEB_STATE;
+const stateDir = process.env.PELAGIA_WEB_STATE_DIR;
 
 export default defineConfig({
-  cacheDir: testState ? join(testState, 'vite') : undefined,
+  cacheDir: stateDir ? join(stateDir, 'vite') : undefined,
   plugins: [sveltekit({
     adapter: adapter(), preprocess: vitePreprocess(),
-    outDir: testState ? join(testState, 'svelte-kit') : undefined,
+    outDir: stateDir ? join(stateDir, 'svelte-kit') : undefined,
   })],
   server: {
     proxy: {

@@ -37,7 +37,7 @@ def test_web_beta(postgres_repo, tmp_path, scenario, seed_refinement):
 
     env = dict(os.environ)
     env["PELAGIA_BETA_RESULTS"] = str(tmp_path / "playwright")
-    env["PELAGIA_BETA_WEB_STATE"] = str(tmp_path / "web-state")
+    env["PELAGIA_WEB_STATE_DIR"] = str(tmp_path / "web-state")
     worker = None
     if seed_refinement:
         from test_v2_source_registration import _source

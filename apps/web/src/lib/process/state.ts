@@ -10,8 +10,8 @@ function tabId(): string {
 }
 
 const basketKey = (scope: string) => `pelagia.process.basket.v1.${tabId()}.${scope}`;
-const requestKey = (scope: string, policy: string, assetIds: string[]) =>
-	`pelagia.process.request.v1.${tabId()}.${scope}.${policy}.${[...assetIds].sort().join(',')}`;
+const requestKey = (scope: string, policy: string, assetIds: string[], planDigest: string) =>
+	`pelagia.process.request.v2.${tabId()}.${scope}.${policy}.${[...assetIds].sort().join(',')}.${planDigest}`;
 
 function session(): Storage | null {
 	return typeof window === 'undefined' ? null : window.sessionStorage;
@@ -36,8 +36,8 @@ export function clearBasket(scope: string): void {
 	session()?.removeItem(basketKey(scope));
 }
 
-export function requestIdFor(scope: string, policy: string, assetIds: string[]): string {
-	const key = requestKey(scope, policy, assetIds);
+export function requestIdFor(scope: string, policy: string, assetIds: string[], planDigest: string): string {
+	const key = requestKey(scope, policy, assetIds, planDigest);
 	const saved = session()?.getItem(key);
 	if (saved) return saved;
 	const identifier = crypto.randomUUID();
@@ -45,6 +45,6 @@ export function requestIdFor(scope: string, policy: string, assetIds: string[]):
 	return identifier;
 }
 
-export function clearRequestId(scope: string, policy: string, assetIds: string[]): void {
-	session()?.removeItem(requestKey(scope, policy, assetIds));
+export function clearRequestId(scope: string, policy: string, assetIds: string[], planDigest: string): void {
+	session()?.removeItem(requestKey(scope, policy, assetIds, planDigest));
 }

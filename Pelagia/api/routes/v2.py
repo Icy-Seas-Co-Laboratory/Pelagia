@@ -13,7 +13,10 @@ except ImportError:  # pragma: no cover
     router = None
 else:
     from ...services.refinement_runs import (
-        MAX_VERSIONED_REFINEMENT_ASSETS, VERSIONED_REFINEMENT_PIPELINE_VERSION, RefinementRunService,
+        MAX_VERSIONED_REFINEMENT_ASSETS,
+        VERSIONED_REFINEMENT_PIPELINE_VERSION,
+        RefinementPlanChanged,
+        RefinementRunService,
     )
     from ...storage.processing_runs import ProcessingRunConflict, ProcessingRunRepository
     from ...storage.refinement_generations import RefinementGenerationRepository
@@ -59,6 +62,24 @@ else:
         request_id: UUID
         asset_ids: list[UUID] = Field(min_length=1, max_length=MAX_VERSIONED_REFINEMENT_ASSETS)
         policy: Literal["complete", "refresh", "reprocess", "experiment"] = "complete"
+        expected_plan_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    class RunPreviewRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        asset_ids: list[UUID] = Field(min_length=1, max_length=MAX_VERSIONED_REFINEMENT_ASSETS)
+        policy: Literal["complete", "refresh", "reprocess", "experiment"] = "complete"
+
+    class RunPreviewTarget(BaseModel):
+        asset_id: UUID
+        decision: Literal["queue", "reuse", "blocked"]
+        candidate_count: int | None
+        generation_id: UUID | None
+        reason: str | None
+
+    class RunPreview(BaseModel):
+        targets: list[RunPreviewTarget]
+        plan_digest: str | None
 
     class RunAccepted(BaseModel):
         id: UUID
@@ -154,14 +175,27 @@ else:
         )
         return {"assets": rows[:limit], "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None}
 
+    @router.post("/processing-runs/preview", response_model=RunPreview)
+    def preview_run(request: Request, body: RunPreviewRequest) -> dict[str, Any]:
+        auth = require_project_write(request)
+        try:
+            return RefinementRunService(get_repository(request)).preview(
+                project_id=auth.project_id, asset_ids=body.asset_ids, policy=body.policy,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @router.post("/processing-runs", response_model=RunAccepted, status_code=202)
     def submit_run(request: Request, body: SubmitRun) -> RunAccepted:
         auth = require_project_write(request)
         try:
             run_id = RefinementRunService(get_repository(request)).submit(
                 project_id=auth.project_id, request_id=body.request_id, asset_ids=body.asset_ids,
-                policy=body.policy, submitted_by_user_id=auth.user_id, submitted_by_username=auth.username,
+                policy=body.policy, expected_plan_digest=body.expected_plan_digest,
+                submitted_by_user_id=auth.user_id, submitted_by_username=auth.username,
             )
+        except RefinementPlanChanged as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ProcessingRunConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:

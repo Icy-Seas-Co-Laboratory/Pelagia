@@ -20,6 +20,132 @@ def _authorization(repository, project_id, role):
     return {"Authorization": f"Bearer {session['token']}"}
 
 
+def _planning_row_counts(repository, project_id):
+    with repository.connect() as connection:
+        return tuple(
+            connection.execute(
+                f"SELECT COUNT(*) AS count FROM {repository.schema}.{table} WHERE project_id = %s",
+                (project_id,),
+            ).fetchone()["count"]
+            for table in (
+                "processing_runs",
+                "processing_jobs",
+                "refinement_generations",
+                "refinement_run_results",
+            )
+        )
+
+
+def test_run_preview_is_read_only_scoped_and_guards_submission_plan(postgres_repo):
+    project, asset, _, _ = _candidate(postgres_repo)
+    other_project, other_asset, other_candidate, _ = _candidate(postgres_repo)
+    manager = _authorization(postgres_repo, project, "manager")
+    viewer = _authorization(postgres_repo, project, "viewer")
+    other_manager = _authorization(postgres_repo, other_project, "manager")
+    app = FastAPI()
+    app.include_router(router)
+    app.state.context = AppContext(config=postgres_repo.config, repository=postgres_repo)
+    client = TestClient(app)
+    preview_path = "/v2/processing-runs/preview"
+
+    body = {"asset_ids": [str(asset)], "policy": "experiment"}
+    before_preview = _planning_row_counts(postgres_repo, project)
+    assert client.post(preview_path, headers=viewer, json=body).status_code == 403
+    unavailable = client.post(preview_path, headers=manager, json={**body, "asset_ids": [str(uuid4())]})
+    cross_project = client.post(preview_path, headers=other_manager, json=body)
+    assert unavailable.status_code == cross_project.status_code == 422
+    assert unavailable.json()["detail"] == cross_project.json()["detail"]
+
+    preview = client.post(preview_path, headers=manager, json=body)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["targets"] == [{
+        "asset_id": str(asset),
+        "decision": "queue",
+        "candidate_count": 1,
+        "generation_id": None,
+        "reason": None,
+    }]
+    assert len(preview.json()["plan_digest"]) == 64
+    assert _planning_row_counts(postgres_repo, project) == before_preview
+
+    request_id = uuid4()
+    accepted_body = {
+        "request_id": str(request_id),
+        **body,
+        "expected_plan_digest": preview.json()["plan_digest"],
+    }
+    accepted = client.post("/v2/processing-runs", headers=manager, json=accepted_body)
+    assert accepted.status_code == 202, accepted.text
+    run_id = accepted.json()["id"]
+
+    complete_body = {"asset_ids": [str(asset)], "policy": "complete"}
+    stale_preview = client.post(preview_path, headers=manager, json=complete_body).json()
+    assert stale_preview["targets"][0]["decision"] == "queue"
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+
+    # An accepted request ID remains an exact replay even if the live plan later changes.
+    assert client.post("/v2/processing-runs", headers=manager, json=accepted_body).json() == {"id": run_id}
+    assert client.post("/v2/processing-runs", headers=manager, json={
+        **accepted_body, "expected_plan_digest": "0" * 64,
+    }).status_code == 409
+    reusable = client.post(preview_path, headers=manager, json=complete_body).json()
+    assert reusable["targets"][0]["decision"] == "reuse"
+    assert reusable["targets"][0]["generation_id"] is not None
+    assert reusable["plan_digest"] != stale_preview["plan_digest"]
+
+    before_rejected_submit = _planning_row_counts(postgres_repo, project)
+    stale_submit = client.post("/v2/processing-runs", headers=manager, json={
+        "request_id": str(uuid4()),
+        **complete_body,
+        "expected_plan_digest": stale_preview["plan_digest"],
+    })
+    assert stale_submit.status_code == 409
+    assert "request a new preview" in stale_submit.json()["detail"]
+    assert _planning_row_counts(postgres_repo, project) == before_rejected_submit
+
+    reuse_submit = client.post("/v2/processing-runs", headers=manager, json={
+        "request_id": str(uuid4()),
+        **complete_body,
+        "expected_plan_digest": reusable["plan_digest"],
+    })
+    assert reuse_submit.status_code == 202, reuse_submit.text
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 0
+
+    blocked = client.post(
+        preview_path,
+        headers=other_manager,
+        json={"asset_ids": [str(other_asset)], "policy": "refresh"},
+    )
+    assert blocked.status_code == 200
+    assert blocked.json()["targets"][0]["decision"] == "blocked"
+    assert blocked.json()["targets"][0]["candidate_count"] == 1
+    assert blocked.json()["targets"][0]["reason"]
+    assert blocked.json()["plan_digest"] is None
+
+    eligible = client.post(
+        preview_path,
+        headers=other_manager,
+        json={"asset_ids": [str(other_asset)], "policy": "experiment"},
+    ).json()
+    assert eligible["targets"][0]["decision"] == "queue"
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.detection_candidate SET roi_payload_ref = %s WHERE id = %s",
+            ("not-content-addressed", other_candidate),
+        )
+        connection.commit()
+    before_blocked_submit = _planning_row_counts(postgres_repo, other_project)
+    became_blocked = client.post("/v2/processing-runs", headers=other_manager, json={
+        "request_id": str(uuid4()),
+        "asset_ids": [str(other_asset)],
+        "policy": "experiment",
+        "expected_plan_digest": eligible["plan_digest"],
+    })
+    assert became_blocked.status_code == 409
+    assert "now blocked" in became_blocked.json()["detail"]
+    assert _planning_row_counts(postgres_repo, other_project) == before_blocked_submit
+
+
 def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     project, asset, _, _ = _candidate(postgres_repo)
     other_project = postgres_repo.create_project("v2-other-project")["id"]

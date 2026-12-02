@@ -269,6 +269,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/processing-runs/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Run */
+        post: operations["preview_run_v2_processing_runs_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/processing-runs/{run_id}": {
         parameters: {
             query?: never;
@@ -703,6 +720,43 @@ export interface components {
             /** Affected Jobs */
             affected_jobs: number;
         };
+        /** RunPreview */
+        RunPreview: {
+            /** Plan Digest */
+            plan_digest: string | null;
+            /** Targets */
+            targets: components["schemas"]["RunPreviewTarget"][];
+        };
+        /** RunPreviewRequest */
+        RunPreviewRequest: {
+            /** Asset Ids */
+            asset_ids: string[];
+            /**
+             * Policy
+             * @default complete
+             * @enum {string}
+             */
+            policy: "complete" | "refresh" | "reprocess" | "experiment";
+        };
+        /** RunPreviewTarget */
+        RunPreviewTarget: {
+            /**
+             * Asset Id
+             * Format: uuid
+             */
+            asset_id: string;
+            /** Candidate Count */
+            candidate_count: number | null;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "queue" | "reuse" | "blocked";
+            /** Generation Id */
+            generation_id: string | null;
+            /** Reason */
+            reason: string | null;
+        };
         /** RunTargets */
         RunTargets: {
             /** Targets */
@@ -815,6 +869,8 @@ export interface components {
         SubmitRun: {
             /** Asset Ids */
             asset_ids: string[];
+            /** Expected Plan Digest */
+            expected_plan_digest?: string | null;
             /**
              * Policy
              * @default complete
@@ -1360,6 +1416,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_run_v2_processing_runs_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunPreview"];
                 };
             };
             /** @description Validation Error */

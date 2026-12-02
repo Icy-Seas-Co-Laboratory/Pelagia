@@ -128,7 +128,17 @@
 	onMount(() => {
 		const saved = Number(localStorage.getItem(inspectorWidthKey));
 		if (Number.isFinite(saved) && saved >= 280 && saved <= 540) inspectorWidth = saved;
+		const narrow = window.matchMedia('(max-width: 900px)');
+		const collapseOnNarrow = () => { if (narrow.matches) inspectorOpen = false; };
+		collapseOnNarrow();
+		narrow.addEventListener('change', collapseOnNarrow);
+		return () => narrow.removeEventListener('change', collapseOnNarrow);
 	});
+
+	function focusObservation(id: string): void {
+		selectedObservationId = id;
+		if (window.matchMedia('(max-width: 900px)').matches) inspectorOpen = true;
+	}
 
 	$effect(() => {
 		const observation = inspectorOpen ? selectedObservation : null;
@@ -349,11 +359,11 @@
 				{:else if viewMode === 'gallery'}
 					<div class="thumbnail-grid">
 						{#each filteredObservations as observation (observation.id)}
-							<ObservationThumbnail observationId={observation.id} area={observation.area} client={workspace.client} signal={workspace.signal} selected={observation.id === selectedObservationId} inverted={workspace.invertImages} onselect={() => selectedObservationId = observation.id} />
+						<ObservationThumbnail observationId={observation.id} area={observation.area} client={workspace.client} signal={workspace.signal} selected={observation.id === selectedObservationId} inverted={workspace.invertImages} onselect={() => focusObservation(observation.id)} />
 						{/each}
 					</div>
 				{:else}
-					<div class="table-wrap"><table aria-label="Observation table"><thead><tr><th scope="col">ROI</th><th scope="col">Method</th><th scope="col">Area (px²)</th></tr></thead><tbody>{#each filteredObservations as observation (observation.id)}<tr class:selected-row={observation.id === selectedObservationId}><td><button type="button" aria-pressed={observation.id === selectedObservationId} onclick={() => selectedObservationId = observation.id}>{observation.id}</button></td><td>{observation.refinement_method}</td><td>{observation.area ?? '—'}</td></tr>{/each}</tbody></table></div>
+					<div class="table-wrap"><table aria-label="Observation table"><thead><tr><th scope="col">ROI</th><th scope="col">Method</th><th scope="col">Area (px²)</th></tr></thead><tbody>{#each filteredObservations as observation (observation.id)}<tr class:selected-row={observation.id === selectedObservationId}><td><button type="button" aria-pressed={observation.id === selectedObservationId} onclick={() => focusObservation(observation.id)}>{observation.id}</button></td><td>{observation.refinement_method}</td><td>{observation.area ?? '—'}</td></tr>{/each}</tbody></table></div>
 				{/if}
 				{#if nextAfterId}<button type="button" class="more" onclick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more observations'}</button>{/if}
 			</div>
@@ -468,7 +478,17 @@
 	@media (max-width: 900px) {
 		section[aria-labelledby='review-heading'] { height: auto; min-height: 100%; }
 		.review-workspace { grid-template-columns: 1fr !important; overflow: visible; }
-		.filter-rail, .inspector { border: 0; border-bottom: 1px solid var(--wb-divider); }
+		.filter-rail { border: 0; border-bottom: 1px solid var(--wb-divider); }
+		.inspector {
+			position: fixed;
+			inset: auto 0 0;
+			z-index: 3;
+			max-height: 65dvh;
+			padding-bottom: max(.65rem, env(safe-area-inset-bottom));
+			border: 0;
+			border-top: 1px solid var(--wb-divider-strong);
+			box-shadow: 0 -.5rem 1.5rem rgb(0 0 0 / 12%);
+		}
 		.width-control { display: none; }
 		.thumbnail-grid { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); }
 	}

@@ -10,7 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 from uuid import UUID
@@ -39,6 +40,42 @@ VERSIONED_REFINEMENT_FROZEN_SETTINGS = MappingProxyType({
     }),
     "output": MappingProxyType({"roi_encoding": "raw", "mask_encoding": "raw"}),
 })
+
+
+class RefinementPlanChanged(ValueError):
+    """The submitted preview no longer describes the locked refinement plan."""
+
+
+@dataclass(frozen=True)
+class RefinementTargetPlan:
+    asset_id: UUID
+    decision: str
+    candidate_count: int | None
+    generation_id: UUID | None
+    reason: str | None
+    fingerprint: str | None
+    inputs: Sequence[dict[str, Any]]
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "asset_id": self.asset_id,
+            "decision": self.decision,
+            "candidate_count": self.candidate_count,
+            "generation_id": self.generation_id,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class RefinementRunPreview:
+    targets: Sequence[RefinementTargetPlan]
+    plan_digest: str | None
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "targets": [target.public() for target in self.targets],
+            "plan_digest": self.plan_digest,
+        }
 
 
 def _canonical_json(value: Any) -> bytes:
@@ -96,18 +133,16 @@ class RefinementRunService:
         request_id: UUID | str,
         asset_ids: Sequence[UUID | str],
         policy: str = "complete",
+        expected_plan_digest: str | None = None,
         submitted_by_user_id: str | None = None,
         submitted_by_username: str | None = None,
     ) -> UUID:
-        project = _uuid(project_id, name="project_id")
+        project, assets = self._normalize_request(
+            project_id=project_id, asset_ids=asset_ids, policy=policy,
+        )
         request = _uuid(request_id, name="request_id")
-        if not isinstance(policy, str) or policy not in _POLICIES:
-            raise ValueError("policy must be complete, experiment, reprocess, or refresh.")
-        assets = sorted({_uuid(asset_id, name="asset_ids item") for asset_id in asset_ids})
-        if not assets:
-            raise ValueError("asset_ids must contain at least one asset.")
-        if len(assets) > MAX_VERSIONED_REFINEMENT_ASSETS:
-            raise ValueError(f"asset_ids may contain at most {MAX_VERSIONED_REFINEMENT_ASSETS} assets.")
+        if expected_plan_digest is not None and _CONTENT_HASH.fullmatch(expected_plan_digest) is None:
+            raise ValueError("expected_plan_digest must be a lowercase SHA-256 digest.")
 
         config = {
             "pipeline": VERSIONED_REFINEMENT_PIPELINE_VERSION,
@@ -120,6 +155,11 @@ class RefinementRunService:
                 "output": dict(VERSIONED_REFINEMENT_FROZEN_SETTINGS["output"]),
             },
         }
+        if expected_plan_digest is not None:
+            # A confirmed preview is part of the caller's frozen intent. Keep
+            # this absent for legacy callers so their idempotency hash remains
+            # byte-for-byte compatible with pre-preview submissions.
+            config["expected_plan_digest"] = expected_plan_digest
         with self.repository.connect() as connection:
             try:
                 run_id, created = self.processing_runs.freeze(
@@ -138,30 +178,42 @@ class RefinementRunService:
                     return run_id
 
                 with connection.cursor() as cursor:
+                    planned_targets: list[tuple[RefinementTargetPlan, dict[str, Any]]] = []
                     for asset in assets:
                         target = self._locked_target(cursor, project, run_id, asset)
-                        inputs = self._snapshot_inputs(cursor, project, asset)
-                        if not inputs:
-                            self._validate_empty_generation(cursor, project, asset)
-                        fingerprint = _fingerprint(project_id=project, asset_id=asset, inputs=inputs)
+                        plan = self._plan_target(cursor, project, asset, policy=policy, lock=True)
+                        if plan.decision == "blocked":
+                            if expected_plan_digest is not None:
+                                raise RefinementPlanChanged(
+                                    "Refinement plan changed since preview and is now blocked: "
+                                    f"{plan.reason or f'Asset {asset} cannot be processed.'} "
+                                    "Request a new preview before submitting."
+                                )
+                            raise ValueError(plan.reason or f"Asset {asset} cannot be processed.")
+                        planned_targets.append((plan, target))
 
-                        source_generation = None
-                        if policy in {"complete", "refresh"}:
-                            source_generation = self._find_completed_generation(
-                                cursor, project, asset, fingerprint
-                            )
-                        if source_generation is not None:
-                            self._map_result(cursor, project, run_id, asset, source_generation)
-                            continue
-                        if policy == "refresh":
-                            raise ValueError(
-                                f"Asset {asset} has no completed generation with the requested frozen inputs."
-                            )
-
-                        generation_id = self._create_generation(
-                            cursor, project, asset, run_id, fingerprint
+                    plans = [plan for plan, _target in planned_targets]
+                    target_metadata = {plan.asset_id: target for plan, target in planned_targets}
+                    digest = self._plan_digest(
+                        project=project, policy=policy, targets=plans, target_metadata=target_metadata,
+                    )
+                    if expected_plan_digest is not None and digest != expected_plan_digest:
+                        raise RefinementPlanChanged(
+                            "Refinement plan changed since preview; request a new preview before submitting "
+                            f"(expected {expected_plan_digest}, current {digest})."
                         )
-                        self._store_inputs(cursor, project, generation_id, inputs)
+
+                    for plan, target in planned_targets:
+                        asset = plan.asset_id
+                        if plan.decision == "reuse":
+                            assert plan.generation_id is not None
+                            self._map_result(cursor, project, run_id, asset, plan.generation_id)
+                            continue
+                        assert plan.fingerprint is not None
+                        generation_id = self._create_generation(
+                            cursor, project, asset, run_id, plan.fingerprint
+                        )
+                        self._store_inputs(cursor, project, generation_id, plan.inputs)
                         job = self.repository.create_job(
                             "versioned_roi_refinement",
                             _connection=connection,
@@ -186,9 +238,131 @@ class RefinementRunService:
                 connection.rollback()
                 raise
 
+    def preview(
+        self,
+        *,
+        project_id: UUID | str,
+        asset_ids: Sequence[UUID | str],
+        policy: str = "complete",
+    ) -> dict[str, Any]:
+        """Compute the submission plan from one coherent, read-only snapshot."""
+        project, assets = self._normalize_request(
+            project_id=project_id, asset_ids=asset_ids, policy=policy,
+        )
+        with self.repository.connect() as connection:
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    target_metadata = self._available_asset_metadata(cursor, project, assets)
+                    targets = [
+                        self._plan_target(cursor, project, asset, policy=policy, lock=False)
+                        for asset in assets
+                    ]
+                digest = None
+                if all(target.decision != "blocked" for target in targets):
+                    digest = self._plan_digest(
+                        project=project, policy=policy, targets=targets, target_metadata=target_metadata,
+                    )
+                connection.commit()
+                return RefinementRunPreview(targets=targets, plan_digest=digest).public()
+            except Exception:
+                connection.rollback()
+                raise
+
+    @staticmethod
+    def _normalize_request(
+        *, project_id: UUID | str, asset_ids: Sequence[UUID | str], policy: str,
+    ) -> tuple[UUID, list[UUID]]:
+        project = _uuid(project_id, name="project_id")
+        if not isinstance(policy, str) or policy not in _POLICIES:
+            raise ValueError("policy must be complete, experiment, reprocess, or refresh.")
+        assets = sorted({_uuid(asset_id, name="asset_ids item") for asset_id in asset_ids})
+        if not assets:
+            raise ValueError("asset_ids must contain at least one asset.")
+        if len(assets) > MAX_VERSIONED_REFINEMENT_ASSETS:
+            raise ValueError(f"asset_ids may contain at most {MAX_VERSIONED_REFINEMENT_ASSETS} assets.")
+        return project, assets
+
+    def _available_asset_metadata(
+        self, cursor, project: UUID, assets: Sequence[UUID],
+    ) -> dict[UUID, dict[str, Any]]:
+        cursor.execute(
+            f"""SELECT assets.id, assets.run_id AS acquisition_run_id,
+                       assets.checksum AS source_checksum, assets.size_bytes AS source_size_bytes
+            FROM {self.repository.schema}.raw_assets assets
+            JOIN {self.repository.schema}.runs acquisition_runs
+              ON acquisition_runs.id = assets.run_id
+             AND acquisition_runs.project_id = assets.project_id
+            WHERE assets.project_id = %s AND assets.id = ANY(%s::uuid[])""",
+            (project, list(assets)),
+        )
+        rows = {row["id"]: row for row in cursor.fetchall()}
+        if set(rows) != set(assets):
+            raise ValueError("One or more selected assets are unavailable in this project.")
+        return rows
+
+    def _plan_target(
+        self, cursor, project: UUID, asset: UUID, *, policy: str, lock: bool,
+    ) -> RefinementTargetPlan:
+        try:
+            inputs = self._snapshot_inputs(cursor, project, asset, lock=lock)
+            if not inputs:
+                self._validate_empty_generation(cursor, project, asset, lock=lock)
+            fingerprint = _fingerprint(project_id=project, asset_id=asset, inputs=inputs)
+            source_generation = None
+            if policy in {"complete", "refresh"}:
+                source_generation = self._find_completed_generation(
+                    cursor, project, asset, fingerprint, lock=lock,
+                )
+            if source_generation is not None:
+                return RefinementTargetPlan(
+                    asset, "reuse", len(inputs), source_generation, None, fingerprint, inputs,
+                )
+            if policy == "refresh":
+                return RefinementTargetPlan(
+                    asset,
+                    "blocked",
+                    len(inputs),
+                    None,
+                    f"Asset {asset} has no completed generation with the requested frozen inputs.",
+                    fingerprint,
+                    inputs,
+                )
+            return RefinementTargetPlan(asset, "queue", len(inputs), None, None, fingerprint, inputs)
+        except ValueError as exc:
+            return RefinementTargetPlan(asset, "blocked", None, None, str(exc), None, ())
+
+    @staticmethod
+    def _plan_digest(
+        *,
+        project: UUID,
+        policy: str,
+        targets: Sequence[RefinementTargetPlan],
+        target_metadata: Mapping[UUID, Mapping[str, Any]],
+    ) -> str:
+        plan = {
+            "pipeline_version": VERSIONED_REFINEMENT_PIPELINE_VERSION,
+            "project_id": str(project),
+            "policy": policy,
+            "targets": [
+                {
+                    "asset_id": str(target.asset_id),
+                    "acquisition_run_id": str(target_metadata[target.asset_id]["acquisition_run_id"]),
+                    "source_checksum": target_metadata[target.asset_id]["source_checksum"],
+                    "source_size_bytes": target_metadata[target.asset_id]["source_size_bytes"],
+                    "candidate_fingerprint": target.fingerprint,
+                    "decision": target.decision,
+                    "generation_id": None if target.generation_id is None else str(target.generation_id),
+                }
+                for target in targets
+            ],
+        }
+        return hashlib.sha256(b"pelagia-refinement-plan:v1\0" + _canonical_json(plan)).hexdigest()
+
     def _locked_target(self, cursor, project: UUID, run_id: UUID, asset: UUID) -> dict[str, Any]:
         cursor.execute(
-            f"""SELECT processing_run_id, asset_id, acquisition_run_id
+            f"""SELECT processing_run_id, asset_id, acquisition_run_id,
+                       source_checksum, source_size_bytes
             FROM {self.repository.schema}.processing_run_targets
             WHERE processing_run_id = %s AND project_id = %s AND asset_id = %s
             FOR UPDATE""",
@@ -199,7 +373,10 @@ class RefinementRunService:
             raise RuntimeError("Frozen processing-run target is missing.")
         return target
 
-    def _snapshot_inputs(self, cursor, project: UUID, asset: UUID) -> list[dict[str, Any]]:
+    def _snapshot_inputs(
+        self, cursor, project: UUID, asset: UUID, *, lock: bool = True,
+    ) -> list[dict[str, Any]]:
+        lock_clause = "FOR SHARE OF candidates, frames, assets" if lock else ""
         cursor.execute(
             f"""SELECT candidates.id AS candidate_id, candidates.frame_id,
                        to_jsonb(candidates) AS record,
@@ -214,7 +391,7 @@ class RefinementRunService:
             WHERE assets.project_id = %s AND assets.id = %s
             ORDER BY frames.frame_index, candidates.roi_index, candidates.id
             LIMIT %s
-            FOR SHARE OF candidates, frames, assets""",
+            {lock_clause}""",
             (project, asset, MAX_VERSIONED_REFINEMENT_CANDIDATES_PER_ASSET + 1),
         )
         rows = cursor.fetchall()
@@ -275,8 +452,11 @@ class RefinementRunService:
                 )
         return rows
 
-    def _validate_empty_generation(self, cursor, project: UUID, asset: UUID) -> None:
+    def _validate_empty_generation(
+        self, cursor, project: UUID, asset: UUID, *, lock: bool = True,
+    ) -> None:
         """Allow zero candidates only after the legacy segmentation result is final."""
+        lock_clause = "FOR SHARE OF frames, status" if lock else ""
         cursor.execute(
             f"""SELECT status.candidate_detection_status
             FROM {self.repository.schema}.frames frames
@@ -290,7 +470,7 @@ class RefinementRunService:
                     ON candidate_frames.id = candidates.frame_id
                   WHERE candidate_frames.asset_id = frames.asset_id
               )
-            FOR SHARE OF frames, status""",
+            {lock_clause}""",
             (project, asset),
         )
         statuses = cursor.fetchall()
@@ -299,14 +479,17 @@ class RefinementRunService:
                 f"Asset {asset} has no candidate inputs and no completed legacy segmentation record."
             )
 
-    def _find_completed_generation(self, cursor, project: UUID, asset: UUID, fingerprint: str):
+    def _find_completed_generation(
+        self, cursor, project: UUID, asset: UUID, fingerprint: str, *, lock: bool = True,
+    ):
+        lock_clause = "FOR KEY SHARE" if lock else ""
         cursor.execute(
             f"""SELECT id FROM {self.repository.schema}.refinement_generations
             WHERE project_id = %s AND asset_id = %s AND fingerprint = %s
               AND completed_at IS NOT NULL
             ORDER BY completed_at DESC, id DESC
             LIMIT 1
-            FOR KEY SHARE""",
+            {lock_clause}""",
             (project, asset, fingerprint),
         )
         row = cursor.fetchone()

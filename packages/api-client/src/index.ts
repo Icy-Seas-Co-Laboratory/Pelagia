@@ -56,6 +56,10 @@ export class PelagiaClient {
     return this.request('/v2/processing-runs', { method: 'POST', body: JSON.stringify(input), signal });
   }
 
+  previewRun(input: Schema['RunPreviewRequest'], signal?: AbortSignal): Promise<Schema['RunPreview']> {
+    return this.request('/v2/processing-runs/preview', { method: 'POST', body: JSON.stringify(input), signal });
+  }
+
   run(id: string, signal?: AbortSignal): Promise<Schema['ProcessingRun']> {
     return this.request(`/v2/processing-runs/${encodeURIComponent(id)}`, { signal });
   }

@@ -40,8 +40,16 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await expect(page.getByRole('heading', { name: 'Source registered' })).toBeVisible();
 
 	await nav.getByRole('link', { name: 'Process' }).click();
+	const unstaged = page.getByRole('checkbox', { name: 'Select sequence' });
+	await unstaged.check();
+	await page.getByRole('button', { name: 'Build run', exact: true }).click();
+	await expect(page.getByText('New jobs 0 · Reused 0 · Blocked 1')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Confirm build' })).toBeDisabled();
+	await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await unstaged.uncheck();
 	await page.getByRole('checkbox', { name: 'Select incremental.avi' }).check();
 	await page.getByRole('button', { name: 'Build run', exact: true }).click();
+	await expect(page.getByText('New jobs 1 · Reused 0 · Blocked 0')).toBeVisible();
 	await page.getByRole('button', { name: 'Confirm build' }).click();
 	await expect(page.getByText('All generation metadata is complete and every job succeeded.')).toBeVisible();
 	await page.getByRole('button', { name: 'Make preferred' }).click();
@@ -63,6 +71,10 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await page.getByRole('button', { name: 'ROI', exact: true }).click();
 	await expect(preview).toHaveJSProperty('naturalWidth', 2);
 	await page.setViewportSize({ width: 390, height: 820 });
+	await expect(preview).toHaveCount(0);
+	await page.getByRole('button', { name: 'Open inspector' }).click();
+	await expect(preview).toHaveJSProperty('naturalWidth', 2);
+	await page.getByRole('button', { name: 'Close inspector' }).click();
 	await page.getByRole('button', { name: 'Menu', exact: true }).click();
 	await page.getByLabel('Color theme').selectOption('dark');
 	await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
