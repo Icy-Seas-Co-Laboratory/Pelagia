@@ -2,7 +2,7 @@ import { PelagiaApiError, PelagiaClient, type Schema } from '@pelagia/api-client
 import { getContext, setContext } from 'svelte';
 import { DEFAULT_API_SERVER, normalizeServerBase } from './connection-directory';
 
-export type ConnectionState = 'unknown' | 'available' | 'unavailable';
+export type ConnectionState = 'unknown' | 'available' | 'incompatible' | 'unavailable';
 export type Theme = 'system' | 'light' | 'dark';
 
 export type Workspace = ReturnType<typeof createWorkspace>;
@@ -36,6 +36,7 @@ function createWorkspace(configuredServers: string[]) {
 	let token = $state<string | null>(null);
 	let project = $state<Schema['Project'] | null>(null);
 	let projects = $state<Schema['Project'][]>([]);
+	let projectCreationRequired = $state(false);
 	let theme = $state<Theme>('system');
 	let invertImages = $state(false);
 	let aborter = new AbortController();
@@ -53,10 +54,67 @@ function createWorkspace(configuredServers: string[]) {
 		localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(servers.filter((item) => !directory.has(item))));
 	};
 
+	const loadIdentity = async (scope: AbortController, expectedServer: string, sessionToken: string, projectCreationRequired: boolean) => {
+		const active = new PelagiaClient(expectedServer, sessionToken);
+		const identity = await active.request<{ projects: Schema['Project'][] }>('/auth/me', { signal: scope.signal });
+		const currentProject = projectCreationRequired ? null : await active.project(scope.signal);
+		return { currentProject, projects: identity.projects, projectCreationRequired };
+	};
+
+	const commitIdentity = (sessionToken: string, identity: Awaited<ReturnType<typeof loadIdentity>>) => {
+		token = sessionToken;
+		project = identity.currentProject;
+		projects = identity.projects;
+		projectCreationRequired = identity.projectCreationRequired;
+		connection = 'available';
+	};
+
+	const switchProject = async (projectKey: string) => {
+		const active = client;
+		if (!active) throw new Error('Sign in before switching projects.');
+		const previousToken = token;
+		resetScope();
+		const scope = aborter;
+		const expectedServer = server;
+		const response = await active.request<{ token: string }>('/auth/switch-project', {
+			method: 'POST', signal: scope.signal, redirect: 'error', body: JSON.stringify({ project_key: projectKey })
+		});
+		if (!isCurrent(scope, expectedServer, previousToken)) return;
+		const identity = await loadIdentity(scope, expectedServer, response.token, false);
+		if (!isCurrent(scope, expectedServer, previousToken)) return;
+		commitIdentity(response.token, identity);
+	};
+
+	const createProject = async (projectKey: string, projectName?: string) => {
+		const active = client;
+		if (!active) throw new Error('Sign in before creating a project.');
+		const normalizedKey = projectKey.trim();
+		if (!normalizedKey) throw new Error('Project key is required.');
+		resetScope();
+		const scope = aborter;
+		const expectedServer = server;
+		const expectedToken = token;
+		const created = await active.request<{ project: Schema['Project'] }>('/projects', {
+			method: 'POST', signal: scope.signal,
+			body: JSON.stringify({ project_key: normalizedKey, ...(projectName?.trim() ? { project_name: projectName.trim() } : {}) })
+		});
+		if (!isCurrent(scope, expectedServer, expectedToken)) return;
+		try {
+			await switchProject(created.project.project_key);
+		} catch (reason) {
+			if (server === expectedServer && token === expectedToken) {
+				projects = [...projects.filter((item) => item.project_key !== created.project.project_key), created.project];
+				projectCreationRequired = true;
+			}
+			throw new Error(`Project ${created.project.project_key} was created, but it could not be opened. Retry Open ${created.project.project_name}.`, { cause: reason });
+		}
+	};
+
 	return {
 		get client(): PelagiaClient | null { return client; },
 		get project(): Schema['Project'] | null { return project; },
 		get projects(): Schema['Project'][] { return projects; },
+		get projectCreationRequired(): boolean { return projectCreationRequired; },
 		get server(): string { return server; },
 		get servers(): string[] { return servers; },
 		get connection(): ConnectionState { return connection; },
@@ -86,6 +144,7 @@ function createWorkspace(configuredServers: string[]) {
 			token = null;
 			project = null;
 			projects = [];
+			projectCreationRequired = false;
 			servers = [...new Set([DEFAULT_API_SERVER, normalized, ...servers])];
 			persist();
 		},
@@ -97,10 +156,18 @@ function createWorkspace(configuredServers: string[]) {
 			const timeout = new AbortController();
 			const timer = window.setTimeout(() => timeout.abort(), 3_000);
 			try {
-				const response = await fetch(`${expectedServer}/health`, {
-					signal: AbortSignal.any([scope.signal, timeout.signal]), redirect: 'error'
-				});
-				if (isCurrent(scope, expectedServer)) connection = response.ok ? 'available' : 'unavailable';
+				const [health, capabilities] = await Promise.all([
+					fetch(`${expectedServer}/health`, { signal: AbortSignal.any([scope.signal, timeout.signal]), redirect: 'error' }),
+					fetch(`${expectedServer}/v2/capabilities`, { signal: AbortSignal.any([scope.signal, timeout.signal]), redirect: 'error' })
+				]);
+				const capabilityBody: unknown = capabilities.ok ? await capabilities.json().catch(() => null) : null;
+				const supportsRefinement = typeof capabilityBody === 'object' && capabilityBody !== null &&
+					'version' in capabilityBody && capabilityBody.version === 2 &&
+					'pipelines' in capabilityBody && Array.isArray(capabilityBody.pipelines) &&
+					capabilityBody.pipelines.includes('versioned_roi_refinement.v1');
+				if (isCurrent(scope, expectedServer)) {
+					connection = !health.ok ? 'unavailable' : supportsRefinement ? 'available' : 'incompatible';
+				}
 			} catch {
 				if (isCurrent(scope, expectedServer) && !scope.signal.aborted) connection = 'unavailable';
 			} finally {
@@ -108,6 +175,7 @@ function createWorkspace(configuredServers: string[]) {
 			}
 		},
 		async login(username: string, password: string, projectKey?: string) {
+			const previousToken = token;
 			resetScope();
 			const scope = aborter;
 			const expectedServer = server;
@@ -118,41 +186,20 @@ function createWorkspace(configuredServers: string[]) {
 			});
 			const body = await response.json().catch(() => ({}));
 			if (!response.ok || typeof body.token !== 'string') throw new PelagiaApiError(response.status, body.detail ?? 'Login failed.');
-			if (!isCurrent(scope, expectedServer)) return;
-			token = body.token;
-			await this.refreshIdentity(scope, expectedServer, body.token);
+			if (!isCurrent(scope, expectedServer, previousToken)) return;
+			const identity = await loadIdentity(scope, expectedServer, body.token, body.project_creation_required === true);
+			if (!isCurrent(scope, expectedServer, previousToken)) return;
+			commitIdentity(body.token, identity);
 		},
-		async refreshIdentity(scope = aborter, expectedServer = server, expectedToken = token) {
-			const active = client;
-			if (!active) return;
-			const [identity, currentProject] = await Promise.all([
-				active.request<{ projects: Schema['Project'][] }>('/auth/me', { signal: scope.signal }),
-				active.project(scope.signal)
-			]);
-			if (!isCurrent(scope, expectedServer, expectedToken)) return;
-			project = currentProject;
-			projects = identity.projects;
-			connection = 'available';
-		},
-		async switchProject(projectKey: string) {
-			const active = client;
-			if (!active) throw new Error('Sign in before switching projects.');
-			resetScope();
-			const scope = aborter;
-			const expectedServer = server;
-			const response = await active.request<{ token: string }>('/auth/switch-project', {
-				method: 'POST', signal: scope.signal, redirect: 'error', body: JSON.stringify({ project_key: projectKey })
-			});
-			if (!isCurrent(scope, expectedServer)) return;
-			token = response.token;
-			await this.refreshIdentity(scope, expectedServer, response.token);
-		},
+		switchProject,
+		createProject,
 		async logout() {
 			const active = client;
 			resetScope();
 			token = null;
 			project = null;
 			projects = [];
+			projectCreationRequired = false;
 			if (active) await active.request('/auth/logout', { method: 'POST', signal: AbortSignal.timeout(3_000) }).catch(() => undefined);
 		}
 	};

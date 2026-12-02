@@ -1,7 +1,7 @@
 <script lang="ts">
 	import '../app.css';
 	import { onMount, untrack } from 'svelte';
-	import { setWorkspace } from '$lib/workspace.svelte';
+	import { setWorkspace } from '#lib/workspace.svelte';
 
 	let { children, data } = $props();
 	const workspace = setWorkspace(untrack(() => data.servers));

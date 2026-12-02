@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import type { Schema } from '@pelagia/api-client';
-	import { getWorkspace } from '$lib/workspace.svelte';
+	import { getWorkspace } from '#lib/workspace.svelte';
 
 	type Export = { id: string; status: string; created_at: string; artifact_size_bytes?: number | null };
 	const workspace = getWorkspace();

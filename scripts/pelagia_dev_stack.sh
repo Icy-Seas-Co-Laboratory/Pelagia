@@ -261,18 +261,31 @@ prepare_web() {
             return 2
         fi
     done
-    if [[ ! -x node_modules/.bin/vite || ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+    if ! web_vite_executable >/dev/null || [[ ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
         npm ci --include=dev
     fi
+}
+
+web_vite_executable() {
+    local executable
+    for executable in "$ROOT_DIR/apps/web/node_modules/.bin/vite" "$ROOT_DIR/node_modules/.bin/vite"; do
+        if [[ -x "$executable" ]]; then
+            printf '%s\n' "$executable"
+            return
+        fi
+    done
+    return 1
 }
 
 start_web() {
     local web_url="http://127.0.0.1:$PELAGIA_WEB_PORT"
     local api_url="${PELAGIA_DEV_API:-http://127.0.0.1:$PELAGIA_API_PORT}"
+    local vite
     # Launch Vite directly so the PID file tracks the server rather than npm.
     (
         cd "$ROOT_DIR/apps/web"
-        start_process web env "PELAGIA_DEV_API=$api_url" "$ROOT_DIR/node_modules/.bin/vite" \
+        vite="$(web_vite_executable)"
+        start_process web env "PELAGIA_DEV_API=$api_url" "$vite" \
             dev --host 127.0.0.1 --port "$PELAGIA_WEB_PORT" --strictPort
     )
     for _ in {1..60}; do

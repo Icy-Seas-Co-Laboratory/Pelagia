@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Schema } from '@pelagia/api-client';
-	import { getWorkspace } from '$lib/workspace.svelte';
+	import { getWorkspace } from '#lib/workspace.svelte';
 
 	type SourceKind = NonNullable<Schema['SourcePreviewRequest']['kind']>;
 	type PreviewInput = { sourcePath: string; kind: SourceKind };

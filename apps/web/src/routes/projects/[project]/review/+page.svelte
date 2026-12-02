@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { onDestroy, untrack } from 'svelte';
 	import type { Schema } from '@pelagia/api-client';
-	import { getWorkspace } from '$lib/workspace.svelte';
+	import { getWorkspace } from '#lib/workspace.svelte';
 
 	type Asset = Schema['AssetSummary'];
 	type Generation = Schema['Generation'];
@@ -202,9 +202,8 @@
 			return;
 		}
 		await goto(`?generation=${encodeURIComponent(preferred.preferred_generation_id)}`, {
-			replaceState: true,
-			keepFocus: true,
-			noScroll: true
+			replace: true,
+			reset: false
 		});
 	}
 

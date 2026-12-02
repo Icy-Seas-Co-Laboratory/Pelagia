@@ -3,21 +3,28 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*.ts"
+  },
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
+    "test:beta": "playwright test --config playwright.config.ts",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
     "@pelagia/api-client": "0.1.0"
   },
   "devDependencies": {
-    "@sveltejs/adapter-node": "5.5.8",
-    "@sveltejs/kit": "2.70.4",
-    "@sveltejs/vite-plugin-svelte": "6.2.4",
+    "@opentelemetry/api": "1.10.0",
+    "@playwright/test": "1.65.2",
+    "@sveltejs/adapter-node": "6.0.6",
+    "@sveltejs/kit": "3.4.1",
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
     "@types/node": "24.19.4",
     "svelte": "5.59.2",
     "svelte-check": "4.7.9",
-    "vite": "7.3.8"
+    "typescript": "6.0.3",
+    "vite": "8.4.0"
   }
 }

@@ -17,6 +17,9 @@ form { display: grid; gap: .9rem; margin-top: 1.45rem; }
 label { display: grid; gap: .35rem; font-size: .9rem; font-weight: 650; }
 .optional { color: #55716f; font-weight: 400; }
 .form-error { margin: 0; color: #a52c30; }
+.project-recovery { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #bfd4cf; }
+.project-choice { display: block; width: 100%; margin-top: .5rem; border-color: #8aa5a2; text-align: left; }
+.return-to-login { margin-top: 1.2rem; padding-left: 0; }
 .workspace-shell { min-height: 100dvh; display: grid; grid-template-columns: 13rem minmax(0, 1fr); grid-template-rows: auto 1fr; }
 .workspace-header { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .7rem 1rem; border-bottom: 1px solid #bfd4cf; background: #f9fcfa; }
 .wordmark { font-weight: 800; letter-spacing: .05em; text-decoration: none; color: #08716e; }

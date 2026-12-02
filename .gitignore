@@ -76,6 +76,7 @@ build/
 dist/
 node_modules/
 .svelte-kit/
+/apps/web/test-results/
 *.egg-info/
 *.egg
 

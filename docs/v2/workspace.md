@@ -30,6 +30,9 @@ Stop another Pelagia stack before reusing its API or storage ports.
 The launcher initializes storage using the existing development stack's
 PostgreSQL and Skerry configuration. The [getting-started guide](../getting-started.md)
 covers configuring those services and creating your first login and project.
+On a fresh test instance, sign in with its administrator account and create the
+first project from the workspace. Sessions stay only in the current browser tab,
+so reloads and deep links return to sign-in before opening the requested project.
 
 When an API is already running, start only the web workspace with:
 

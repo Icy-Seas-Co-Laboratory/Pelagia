@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { getWorkspace } from '$lib/workspace.svelte';
+	import { getWorkspace } from '#lib/workspace.svelte';
 
 	let { children } = $props();
 	const workspace = getWorkspace();

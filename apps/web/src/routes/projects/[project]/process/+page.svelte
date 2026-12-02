@@ -3,8 +3,8 @@
 	import { page } from '$app/state';
 	import { onDestroy, untrack } from 'svelte';
 	import { type PelagiaClient, type Schema } from '@pelagia/api-client';
-	import { getWorkspace } from '$lib/workspace.svelte';
-	import { clearBasket, clearRequestId, loadBasket, requestIdFor, saveBasket } from '$lib/process/state';
+	import { getWorkspace } from '#lib/workspace.svelte';
+	import { clearBasket, clearRequestId, loadBasket, requestIdFor, saveBasket } from '#lib/process/state';
 
 	type Asset = Schema['AssetSummary'];
 	type Run = Schema['ProcessingRun'];
@@ -236,7 +236,7 @@
 
 			<aside>
 				<h2>Build run</h2>
-				<p>{basket.length ? `${basket.length} asset${basket.length === 1 ? '' : 's'} ready for a reproducible, versioned refinement.` : 'Choose source assets to begin.'}</p>
+				<p>Choose assets with completed segmentation to build a versioned refinement run.</p>
 				<label>Run policy <select bind:value={policy}><option value="complete">Complete missing work</option><option value="refresh">Reuse completed generations</option><option value="reprocess">Reprocess selected assets</option><option value="experiment">Create an experiment</option></select></label>
 				<button class="primary" disabled={basket.length === 0} onclick={() => { submitError = null; openConfirm(); }}>Build run</button>
 				{#if basketAssets.length}<ul>{#each basketAssets as asset (asset.id)}<li>{asset.filename}</li>{/each}</ul>{/if}
