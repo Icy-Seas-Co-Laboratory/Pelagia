@@ -71,7 +71,9 @@ class ProcessingRunRepository:
         pipeline_version: str,
         resolved_config: Mapping[str, Any],
         asset_ids: Sequence[UUID | str],
-    ) -> UUID:
+        _connection=None,
+        _return_created: bool = False,
+    ) -> UUID | tuple[UUID, bool]:
         """Persist resolved intent and registered asset metadata in one transaction."""
         project = _uuid(project_id, name="project_id")
         request = _uuid(request_id, name="request_id")
@@ -85,7 +87,7 @@ class ProcessingRunRepository:
         if not assets:
             raise ValueError("asset_ids must contain at least one asset.")
 
-        with self.repository.connect() as connection:
+        with self.repository._operation_connection(_connection) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     f"""INSERT INTO {self.repository.schema}.processing_runs
@@ -101,7 +103,7 @@ class ProcessingRunRepository:
                         f"""SELECT id, pipeline_version, config_hash
                         FROM {self.repository.schema}.processing_runs
                         WHERE project_id = %s AND request_id = %s
-                        FOR KEY SHARE""",
+                        FOR UPDATE""",
                         (project, request),
                     )
                     existing = cursor.fetchone()
@@ -121,7 +123,8 @@ class ProcessingRunRepository:
                         raise ProcessingRunConflict(
                             "request_id was already used with different processing-run intent."
                         )
-                    connection.commit()
+                    if _return_created:
+                        return existing["id"], False
                     return existing["id"]
 
                 run_id = inserted["id"]
@@ -140,7 +143,8 @@ class ProcessingRunRepository:
                 )
                 if cursor.rowcount != len(assets):
                     raise ValueError("One or more selected assets are unavailable in this project.")
-            connection.commit()
+        if _return_created:
+            return run_id, True
         return run_id
 
     def get(self, run_id: UUID | str, *, project_id: UUID | str) -> dict[str, Any] | None:

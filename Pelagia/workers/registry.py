@@ -29,7 +29,7 @@ class HandlerRegistry:
 
 def default_stage_handlers() -> tuple[tuple[PipelineStage, JobHandler], ...]:
     """Return the built-in stages in one inspectable registration table."""
-    from .stages import analysis, background, classification, continuity, export, extract, interchange, preprocess, refinement, registry_transfer, segmentation, storage_reencode, telemetry
+    from .stages import analysis, background, classification, continuity, export, extract, interchange, preprocess, refinement, registry_transfer, segmentation, storage_reencode, telemetry, versioned_refinement
 
     return (
         (PipelineStage.INTERCHANGE_CREATE, interchange.handle),
@@ -38,6 +38,7 @@ def default_stage_handlers() -> tuple[tuple[PipelineStage, JobHandler], ...]:
         (PipelineStage.BACKGROUND_FRAMES, background.handle),
         (PipelineStage.SEGMENT, segmentation.handle),
         (PipelineStage.ROI_REFINEMENT, refinement.handle),
+        (PipelineStage.VERSIONED_ROI_REFINEMENT, versioned_refinement.handle),
         (PipelineStage.ROI_CONTINUITY, continuity.handle),
         (PipelineStage.CLASSIFY, classification.handle),
         (PipelineStage.FEATURE_SPACE_ANALYSIS, analysis.handle),

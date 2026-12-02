@@ -230,6 +230,8 @@ if APIRouter is not None:
     @router.post("", response_model=JobDetailResponse, response_model_exclude_none=True)
     def create_job(request: Request, body: CreateJobRequest) -> dict:
         auth = require_project_write(request)
+        if body.stage == PipelineStage.VERSIONED_ROI_REFINEMENT:
+            raise HTTPException(status_code=403, detail="Use a versioned processing run to submit this stage.")
         if body.stage == PipelineStage.STORAGE_REENCODE:
             raise HTTPException(
                 status_code=403,
@@ -348,17 +350,20 @@ if APIRouter is not None:
                 raise HTTPException(status_code=422, detail="Delete mode requires explicit terminal status filters.")
             if active_statuses.intersection(statuses):
                 raise HTTPException(status_code=422, detail="Delete mode can only clear terminal job statuses.")
-            result = repository.delete_jobs(
-                project_id=auth.project_id,
-                run_id=body.run_id,
-                asset_id=body.asset_id,
-                statuses=statuses,
-                stages=stages,
-                job_ids=job_ids,
-                worker_id=body.worker_id,
-                reason=body.reason,
-                dry_run=body.dry_run,
-            )
+            try:
+                result = repository.delete_jobs(
+                    project_id=auth.project_id,
+                    run_id=body.run_id,
+                    asset_id=body.asset_id,
+                    statuses=statuses,
+                    stages=stages,
+                    job_ids=job_ids,
+                    worker_id=body.worker_id,
+                    reason=body.reason,
+                    dry_run=body.dry_run,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             return as_response(result)
         result = repository.cancel_jobs(
             project_id=auth.project_id,

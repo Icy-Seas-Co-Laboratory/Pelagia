@@ -75,7 +75,7 @@ services:
 
   worker:
     <<: *backend
-    command: ["pelagia", "worker_run", "--stages", "extract_frames,preprocess_frames,background_frames,segment,roi_refinement,roi_continuity,classify,feature_space_analysis,telemetry_import,registry_load,registry_export,registry_generate,export_bundle"]
+    command: ["pelagia", "worker_run", "--stages", "extract_frames,preprocess_frames,background_frames,segment,roi_refinement,versioned_roi_refinement,roi_continuity,classify,feature_space_analysis,telemetry_import,registry_load,registry_export,registry_generate,export_bundle"]
     depends_on:
       postgres:
         condition: service_healthy

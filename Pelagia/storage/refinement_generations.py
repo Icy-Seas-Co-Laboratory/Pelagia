@@ -1,0 +1,336 @@
+"""Immutable persistence for versioned ROI-refinement outputs.
+
+The processing-run submission service owns creation of a generation and its
+frozen input rows. This repository reads those inputs and lets a worker publish
+the resulting scientific products under its durable job lease.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from typing import Any, Sequence
+from uuid import UUID
+
+from ..domain import DetectionRecord
+from ..utils.serialization import json_ready
+from .postgres import PostgresRepository
+
+
+VERSIONED_REFINEMENT_STAGE = "versioned_roi_refinement"
+
+
+def _uuid(value: UUID | str, *, name: str) -> UUID:
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a UUID.") from exc
+
+
+class RefinementGenerationRepository:
+    """Read frozen inputs and atomically publish immutable refinement outputs."""
+
+    def __init__(self, repository: PostgresRepository) -> None:
+        self.repository = repository
+
+    def get(self, generation_id: UUID | str, *, project_id: UUID | str) -> dict[str, Any] | None:
+        generation = _uuid(generation_id, name="generation_id")
+        project = _uuid(project_id, name="project_id")
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""SELECT generations.*, jobs.status AS job_status
+                    FROM {self.repository.schema}.refinement_generations generations
+                    LEFT JOIN {self.repository.schema}.processing_jobs jobs
+                      ON jobs.id = generations.job_id AND jobs.project_id = generations.project_id
+                    WHERE generations.id = %s AND generations.project_id = %s""",
+                    (generation, project),
+                )
+                return cursor.fetchone()
+
+    def list_for_run(self, run_id: UUID | str, *, project_id: UUID | str) -> list[dict[str, Any]]:
+        run = _uuid(run_id, name="processing_run_id")
+        project = _uuid(project_id, name="project_id")
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""SELECT generations.*, jobs.status AS job_status
+                    FROM {self.repository.schema}.refinement_generations generations
+                    JOIN {self.repository.schema}.refinement_run_results results
+                      ON results.generation_id = generations.id
+                     AND results.project_id = generations.project_id
+                    LEFT JOIN {self.repository.schema}.processing_jobs jobs
+                      ON jobs.id = generations.job_id AND jobs.project_id = generations.project_id
+                    WHERE results.processing_run_id = %s AND results.project_id = %s
+                    ORDER BY generations.created_at, generations.id""",
+                    (run, project),
+                )
+                return cursor.fetchall()
+
+    def get_input_rows(
+        self,
+        generation_id: UUID | str,
+        *,
+        project_id: UUID | str,
+        job_id: UUID | str | None = None,
+    ) -> list[dict[str, Any]]:
+        generation = _uuid(generation_id, name="generation_id")
+        project = _uuid(project_id, name="project_id")
+        job = None if job_id is None else _uuid(job_id, name="job_id")
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""SELECT inputs.*
+                    FROM {self.repository.schema}.refinement_generation_inputs inputs
+                    JOIN {self.repository.schema}.refinement_generations generations
+                      ON generations.id = inputs.generation_id
+                     AND generations.project_id = inputs.project_id
+                    WHERE inputs.generation_id = %s AND inputs.project_id = %s
+                      AND (%s::uuid IS NULL OR generations.job_id = %s::uuid)
+                    ORDER BY inputs.frame_id, inputs.candidate_id""",
+                    (generation, project, job, job),
+                )
+                rows = cursor.fetchall()
+        expanded = []
+        for row in rows:
+            record = dict(row["record"])
+            record.update(
+                id=str(row["candidate_id"]),
+                frame_id=str(row["frame_id"]),
+                roi_payload=None,
+                mask_payload=None,
+                roi_payload_ref=row["roi_payload_ref"],
+                mask_payload_ref=row.get("mask_payload_ref"),
+            )
+            expanded.append({**row, "record": record})
+        return expanded
+
+    def publish(
+        self,
+        *,
+        generation_id: UUID | str,
+        project_id: UUID | str,
+        job_id: UUID | str,
+        worker_id: str,
+        lease_token: UUID | str,
+        outputs: Sequence[tuple[UUID | str, DetectionRecord]],
+    ) -> list[UUID]:
+        """Publish payload-backed products only while the job lease is current."""
+        generation = _uuid(generation_id, name="generation_id")
+        project = _uuid(project_id, name="project_id")
+        job = _uuid(job_id, name="job_id")
+        lease = _uuid(lease_token, name="lease_token")
+        normalized = [(_uuid(candidate_id, name="candidate_id"), output) for candidate_id, output in outputs]
+        identities = [(candidate_id, int(output.roi_index)) for candidate_id, output in normalized]
+        if len(set(identities)) != len(identities):
+            raise ValueError("Each output candidate and ROI index must be unique.")
+
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT completed_at FROM {self.repository.schema}.refinement_generations
+                WHERE id = %s AND project_id = %s AND job_id = %s""",
+                (generation, project, job),
+            )
+            expected = cursor.fetchone()
+            if expected is None:
+                raise ValueError("Generation is unavailable for this refinement job.")
+            if expected["completed_at"] is not None:
+                return self._published_ids(cursor, generation, project, identities)
+
+        stored_outputs = self._store_payloads(normalized)
+
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                self.repository._assert_refinement_publication_claim(
+                    cursor,
+                    job_id=str(job),
+                    project_id=str(project),
+                    worker_id=worker_id,
+                    lease_token=str(lease),
+                    stage=VERSIONED_REFINEMENT_STAGE,
+                )
+                cursor.execute(
+                    f"""SELECT asset_id, job_id, completed_at
+                    FROM {self.repository.schema}.refinement_generations
+                    WHERE id = %s AND project_id = %s FOR NO KEY UPDATE""",
+                    (generation, project),
+                )
+                generation_row = cursor.fetchone()
+                if generation_row is None or generation_row["job_id"] != job:
+                    raise ValueError("Generation is unavailable for this refinement job.")
+                if generation_row["completed_at"] is not None:
+                    return self._published_ids(cursor, generation, project, identities)
+                cursor.execute(
+                    f"""SELECT candidate_id, record
+                    FROM {self.repository.schema}.refinement_generation_inputs
+                    WHERE generation_id = %s AND project_id = %s FOR KEY SHARE""",
+                    (generation, project),
+                )
+                inputs = {row["candidate_id"]: row for row in cursor.fetchall()}
+                unknown = set(candidate_id for candidate_id, _ in normalized) - set(inputs)
+                if unknown:
+                    raise ValueError("Output references a candidate outside the frozen generation inputs.")
+                for candidate_id, output in stored_outputs:
+                    input_record = dict(inputs[candidate_id]["record"])
+                    if str(input_record["frame_id"]) != str(output.frame_id) or str(input_record["run_id"]) != str(output.run_id):
+                        raise ValueError("Output frame or acquisition run differs from the frozen input.")
+                    cursor.execute(
+                        self._insert_sql(),
+                        self._output_parameters(generation, project, generation_row["asset_id"], candidate_id, output),
+                    )
+                published = self._published_ids(cursor, generation, project, identities)
+                cursor.execute(
+                    f"""UPDATE {self.repository.schema}.refinement_generations
+                    SET completed_at = COALESCE(completed_at, NOW())
+                    WHERE id = %s AND project_id = %s""",
+                    (generation, project),
+                )
+            connection.commit()
+        return published
+
+    def get_output(self, output_id: UUID | str, *, project_id: UUID | str) -> dict[str, Any] | None:
+        output = _uuid(output_id, name="output_id")
+        project = _uuid(project_id, name="project_id")
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"SELECT * FROM {self.repository.schema}.versioned_refined_rois "
+                    "WHERE id = %s AND project_id = %s",
+                    (output, project),
+                )
+                row = cursor.fetchone()
+        if row is not None:
+            row["candidate_detection_id"] = row["input_candidate_id"]
+        return row
+
+    def list_outputs(
+        self,
+        generation_id: UUID | str,
+        *,
+        project_id: UUID | str,
+        after_id: UUID | str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        generation = _uuid(generation_id, name="generation_id")
+        project = _uuid(project_id, name="project_id")
+        after = None if after_id is None else _uuid(after_id, name="after_id")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 250:
+            raise ValueError("limit must be between 1 and 250.")
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""SELECT id, project_id, generation_id, asset_id, input_candidate_id,
+                               input_candidate_id AS candidate_detection_id,
+                               acquisition_run_id, frame_id, roi_index,
+                               bbox_x, bbox_y, bbox_w, bbox_h,
+                               crop_bbox_x, crop_bbox_y, crop_bbox_w, crop_bbox_h,
+                               area, perimeter, major_axis_length, minor_axis_length,
+                               centroid_x, centroid_y, major_axis_center_x, major_axis_center_y,
+                               major_axis_orientation_degrees, major_axis_direction_degrees,
+                               min_gray_value, mean_gray_value, roi_payload_ref, mask_payload_ref,
+                               roi_payload_bytes, mask_payload_bytes, roi_encoding, roi_format,
+                               roi_dtype, roi_shape, mask_encoding, mask_format, mask_dtype,
+                               mask_shape, refinement_method, metadata, created_at
+                    FROM {self.repository.schema}.versioned_refined_rois
+                    WHERE generation_id = %s AND project_id = %s
+                      AND (%s::uuid IS NULL OR id > %s::uuid)
+                    ORDER BY id LIMIT %s""",
+                    (generation, project, after, after, limit),
+                )
+                return cursor.fetchall()
+
+    def _published_ids(
+        self, cursor, generation: UUID, project: UUID, identities: Sequence[tuple[UUID, int]],
+    ) -> list[UUID]:
+        cursor.execute(
+            f"""SELECT input_candidate_id, roi_index, id
+            FROM {self.repository.schema}.versioned_refined_rois
+            WHERE generation_id = %s AND project_id = %s""",
+            (generation, project),
+        )
+        published = {(row["input_candidate_id"], row["roi_index"]): row["id"] for row in cursor.fetchall()}
+        if published.keys() != set(identities):
+            raise ValueError("Refinement output identities differ from the generation publication.")
+        return [published[identity] for identity in identities]
+
+    def _store_payloads(
+        self, outputs: Sequence[tuple[UUID, DetectionRecord]],
+    ) -> list[tuple[UUID, DetectionRecord]]:
+        payloads: list[bytes] = []
+        for _, output in outputs:
+            if output.roi_payload is not None:
+                payloads.append(bytes(output.roi_payload))
+            if output.mask_payload is not None:
+                payloads.append(bytes(output.mask_payload))
+        if payloads and self.repository.hot_store is None:
+            raise RuntimeError("Hot object storage is not configured for ROI payloads.")
+        put_many = getattr(self.repository.hot_store, "put_many", None)
+        refs = list(put_many(payloads)) if payloads and callable(put_many) else [
+            self.repository.hot_store.put_store(payload) for payload in payloads
+        ]
+        if len(refs) != len(payloads):
+            raise RuntimeError("Hot object storage returned an incorrect number of references.")
+        for reference, payload in zip(refs, payloads):
+            if bytes(self.repository.hot_store.get_store(str(reference))) != payload:
+                raise RuntimeError("Hot object storage payload verification failed.")
+        iterator = iter(refs)
+        stored = []
+        for candidate_id, output in outputs:
+            roi_ref = next(iterator) if output.roi_payload is not None else output.roi_payload_ref
+            mask_ref = next(iterator) if output.mask_payload is not None else output.mask_payload_ref
+            if roi_ref is None:
+                raise ValueError("Versioned refined output requires an ROI payload reference.")
+            stored.append((candidate_id, replace(
+                output,
+                roi_payload_ref=str(roi_ref),
+                mask_payload_ref=None if mask_ref is None else str(mask_ref),
+            )))
+        return stored
+
+    def _insert_sql(self) -> str:
+        return f"""INSERT INTO {self.repository.schema}.versioned_refined_rois
+        (project_id, generation_id, asset_id, input_candidate_id, acquisition_run_id, frame_id,
+         roi_index, bbox_x, bbox_y, bbox_w, bbox_h,
+         crop_bbox_x, crop_bbox_y, crop_bbox_w, crop_bbox_h,
+         area, perimeter, major_axis_length, minor_axis_length,
+         centroid_x, centroid_y, major_axis_center_x, major_axis_center_y,
+         major_axis_orientation_degrees, major_axis_direction_degrees,
+         min_gray_value, mean_gray_value, roi_payload_ref, mask_payload_ref,
+         roi_payload_bytes, mask_payload_bytes, roi_encoding, roi_format, roi_dtype, roi_shape,
+         mask_encoding, mask_format, mask_dtype, mask_shape, refinement_method, metadata)
+        VALUES (%s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s,
+                %s, %s, %s, %s,
+                %s, %s, %s, %s,
+                %s, %s, %s, %s,
+                %s, %s,
+                %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s::jsonb,
+                %s, %s, %s, %s::jsonb, %s, %s::jsonb)
+        ON CONFLICT (generation_id, input_candidate_id, roi_index) DO NOTHING"""
+
+    @staticmethod
+    def _output_parameters(
+        generation: UUID,
+        project: UUID,
+        asset_id: UUID,
+        candidate_id: UUID,
+        output: DetectionRecord,
+    ) -> tuple[Any, ...]:
+        return (
+            project, generation, asset_id, candidate_id, output.run_id, output.frame_id,
+            output.roi_index, output.bbox_x, output.bbox_y, output.bbox_w, output.bbox_h,
+            output.crop_bbox_x, output.crop_bbox_y, output.crop_bbox_w, output.crop_bbox_h,
+            output.area, output.perimeter, output.major_axis_length, output.minor_axis_length,
+            output.centroid_x, output.centroid_y, output.major_axis_center_x, output.major_axis_center_y,
+            output.major_axis_orientation_degrees, output.major_axis_direction_degrees,
+            output.min_gray_value, output.mean_gray_value,
+            output.roi_payload_ref, output.mask_payload_ref,
+            None if output.roi_payload is None else len(output.roi_payload),
+            None if output.mask_payload is None else len(output.mask_payload),
+            output.roi_encoding, output.roi_format, output.roi_dtype,
+            json.dumps(json_ready(output.roi_shape)), output.mask_encoding,
+            output.mask_format, output.mask_dtype, json.dumps(json_ready(output.mask_shape)),
+            str(output.metadata.get("refinement_method") or "identity"),
+            json.dumps(json_ready(output.metadata)),
+        )

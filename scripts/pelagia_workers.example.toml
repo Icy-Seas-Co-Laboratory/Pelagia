@@ -60,6 +60,7 @@ requeue_interval_seconds = 30.0
 # Pelagia workers use the CPU environment. Oracle Builder owns ML/GPU isolation.
 default = "cpu"
 roi_refinement = "cpu"
+versioned_roi_refinement = "cpu"
 
 [[worker]]
 name = "ingest-1"
@@ -83,7 +84,7 @@ capabilities = ["segment"]
 
 [[worker]]
 name = "refine-1"
-capabilities = ["roi_refinement"]
+capabilities = ["roi_refinement", "versioned_roi_refinement"]
 
 [[worker]]
 name = "analysis-1"
@@ -99,5 +100,5 @@ capabilities = ["storage_reencode"]
 
 [[worker]]
 name = "allrounder"
-capabilities = ["ingest", "background", "preprocess", "segment", "roi_refinement", "classify", "registry_load", "registry_export", "registry_generate", "registry_workspace_transfer", "export_bundle", "storage_reencode"]
+capabilities = ["ingest", "background", "preprocess", "segment", "roi_refinement", "versioned_roi_refinement", "classify", "registry_load", "registry_export", "registry_generate", "registry_workspace_transfer", "export_bundle", "storage_reencode"]
 enabled = false

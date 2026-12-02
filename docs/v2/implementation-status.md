@@ -19,7 +19,7 @@ Two full-suite attempts were stopped after a SQLite thread-isolation test hung d
 | Phase | State | Acceptance dependency |
 | --- | --- | --- |
 | 0. Baseline and migration design | Repository baseline complete | Live dependency, legacy browser, and representative-scale checks remain open. |
-| 1. Versioned products and declarative runs | In progress | Existing refined ROI publication is fenced. Exact stage input binding, retained generations, and transactional profile activation are pending. |
+| 1. Versioned products and declarative runs | Identity refinement verified | Generalize to the remaining production stages and migrate legacy lineage. |
 | 2. API and frozen selections | Pending | Typed reads and submissions need durable run and generation identities. |
 | 3. Persistent workspace | Pending | Verify the first browser workflow against the real v2 API. |
 | 4. Import and Process | Pending | Port source discovery, registration and processing controls against tested services. |
@@ -40,4 +40,17 @@ Migration `0042_processing_run_intents` and `ProcessingRunRepository` persist a 
 
 `./scripts/test_with_postgres.sh -q -ra` passed 1,018 tests in 55.12 seconds on PostgreSQL 18.4. The JPEG XS skip and existing deprecation warnings remain. The final focused run across PostgreSQL, processing runs and submissions, workers, and continuity passed 153 tests. It covered cancellation immediately after the worker published a refined ROI.
 
-The next execution slice is to freeze exact refinement input products for each target, bind them to a stage execution in the existing queue, and publish the first retained generation. Prove retries preserve output UUIDs and that an experiment stays outside the legacy preferred projection before adding profile promotion or exposing an API. Legacy source paths and mutable product writers need an explicit validation or compatibility boundary before reuse is enabled.
+Migrations `0043` and `0044` add the first retained generation path and the
+Production preference for it. The isolated PostgreSQL fixture exercises exact
+candidate snapshots, durable execution, reuse, forced alternatives, completed
+zero-output generations, crash recovery, and revision-checked promotion. It
+also retains legacy ROI and annotation identities. Remaining Phase 1 work
+includes legacy lineage backfill, versioned extraction and segmentation,
+optional inference, and a representative-scale scheduler check.
+
+`./scripts/test_with_postgres.sh -q -ra tests/test_refinement_generations.py
+tests/test_processing_runs.py tests/test_postgres.py` passed 86 tests. An initial
+schema replay test caught a duplicate table during an empty migration-ledger
+reset. Migration `0044` now tolerates that supported replay.
+
+[Supported processing lifecycle](processing-lifecycle.md)

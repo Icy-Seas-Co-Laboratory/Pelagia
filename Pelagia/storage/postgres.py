@@ -76,6 +76,11 @@ REQUIRED_SCHEMA_TABLES = (
     "processing_submission_jobs",
     "processing_runs",
     "processing_run_targets",
+    "refinement_generations",
+    "refinement_run_results",
+    "refinement_generation_inputs",
+    "versioned_refined_rois",
+    "preferred_refinement_revisions",
     "project_processing_status_snapshots",
     "frame_processing_status",
     "worker_sessions",
@@ -3601,6 +3606,7 @@ class PostgresRepository:
         project_id: str,
         worker_id: str,
         lease_token: str,
+        stage: str = PipelineStage.ROI_REFINEMENT.value,
     ) -> None:
         """Fence refined metadata publication at the transaction boundary.
 
@@ -3616,7 +3622,7 @@ class PostgresRepository:
                     FROM {self.schema}.processing_jobs
                     WHERE id = %s
                       AND project_id = %s
-                      AND stage = 'roi_refinement'
+                      AND stage = %s::{self.schema}.stage_name
                       AND worker_id = %s
                       AND lease_token = %s::uuid
                       AND status IN ('leased', 'working')
@@ -3627,7 +3633,7 @@ class PostgresRepository:
                 WHERE lease_expires_at > clock_timestamp()
                   AND NOT starts_with(COALESCE(control_reason, ''), 'pause_requested:')
                   AND NOT starts_with(COALESCE(control_reason, ''), 'cancel_requested:')""",
-            (job_id, project_id, worker_id, lease_token),
+            (job_id, project_id, stage, worker_id, lease_token),
         )
         if cursor.fetchone() is None:
             raise RefinementPublicationLeaseLost(
@@ -11874,14 +11880,12 @@ class PostgresRepository:
                         "jobs": [],
                         "dry_run": bool(dry_run),
                     }
-                cursor.execute(
-                    f"""
-                    DELETE FROM {self.schema}.processing_jobs
-                    {where}
-                    RETURNING *;
-                    """,
-                    tuple(params),
-                )
+                try:
+                    cursor.execute(f"DELETE FROM {self.schema}.processing_jobs {where} RETURNING *", tuple(params))
+                except psycopg.IntegrityError as exc:
+                    if exc.diag.constraint_name != "refinement_generations_job_fkey":
+                        raise
+                    raise ValueError("A selected job is part of retained refinement history.") from exc
                 rows = cursor.fetchall()
                 self._append_log(
                     cursor,

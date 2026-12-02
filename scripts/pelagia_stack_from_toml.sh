@@ -142,6 +142,7 @@ stage_aliases = {
     "refine": "roi_refinement",
     "refinement": "roi_refinement",
     "roi_refinement": "roi_refinement",
+    "versioned_roi_refinement": "versioned_roi_refinement",
     "classify": "classify",
     "classification": "classify",
     "analysis": "feature_space_analysis",
@@ -236,6 +237,10 @@ else:
 capability_venvs.setdefault(
     "roi_refinement",
     managed_venv("cpu", label="ROI refinement environment"),
+)
+capability_venvs.setdefault(
+    "versioned_roi_refinement",
+    managed_venv("cpu", label="Versioned ROI refinement environment"),
 )
 capability_venvs.setdefault(
     "feature_space_analysis",

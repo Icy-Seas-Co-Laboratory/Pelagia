@@ -31,6 +31,8 @@ class JobService:
         submitted_by_username: str | None = None,
     ) -> dict[str, Any]:
         """Create a queued processing job."""
+        if stage == PipelineStage.VERSIONED_ROI_REFINEMENT:
+            raise ValueError("Use a versioned processing run to submit this stage.")
         resolved_payload = dict(payload or {})
         if command_model(stage) is not None:
             resolved_payload = command_from_payload(stage, resolved_payload).to_payload()
