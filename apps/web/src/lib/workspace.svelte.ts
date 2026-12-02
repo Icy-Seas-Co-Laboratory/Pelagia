@@ -1,5 +1,6 @@
 import { PelagiaApiError, PelagiaClient, type Schema } from '@pelagia/api-client';
 import { getContext, setContext } from 'svelte';
+import { DEFAULT_API_SERVER, normalizeServerBase } from './connection-directory';
 
 export type ConnectionState = 'unknown' | 'available' | 'unavailable';
 export type Theme = 'system' | 'light' | 'dark';
@@ -9,40 +10,28 @@ export type Workspace = ReturnType<typeof createWorkspace>;
 const CONNECTIONS_KEY = 'pelagia.connections.v1';
 const THEME_KEY = 'pelagia.theme.v1';
 const INVERT_KEY = 'pelagia.image-invert.v1';
-const defaultServer = '/api';
 
 function browser(): boolean {
 	return typeof window !== 'undefined';
 }
 
-function validServer(value: string): boolean {
-	if (value === defaultServer) return true;
-	try {
-		const url = new URL(value);
-		if (url.username || url.password || url.search || url.hash) return false;
-		return url.protocol === 'https:' ||
-			(url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'));
-	} catch {
-		return false;
-	}
-}
-
 function savedConnections(): string[] {
-	const configured = String(import.meta.env.PUBLIC_PELAGIA_SERVERS ?? '')
-		.split(',').map((item) => item.trim()).filter(validServer);
-	if (!browser()) return [...new Set([defaultServer, ...configured])];
+	if (!browser()) return [];
 	try {
 		const stored = JSON.parse(localStorage.getItem(CONNECTIONS_KEY) ?? '[]');
-		const values = Array.isArray(stored) ? stored.filter((item): item is string => typeof item === 'string' && validServer(item)) : [];
-		return [...new Set([defaultServer, ...configured, ...values])];
+		return Array.isArray(stored) ? stored.flatMap((item) => {
+			const value = typeof item === 'string' ? normalizeServerBase(item) : null;
+			return value ? [value] : [];
+		}) : [];
 	} catch {
-		return [...new Set([defaultServer, ...configured])];
+		return [];
 	}
 }
 
-function createWorkspace() {
-	let servers = $state(savedConnections());
-	let server = $state(defaultServer);
+function createWorkspace(configuredServers: string[]) {
+	const directory = new Set([DEFAULT_API_SERVER, ...configuredServers]);
+	let servers = $state([...new Set([...directory, ...savedConnections()])]);
+	let server = $state(DEFAULT_API_SERVER);
 	let connection = $state<ConnectionState>('unknown');
 	let token = $state<string | null>(null);
 	let project = $state<Schema['Project'] | null>(null);
@@ -61,7 +50,7 @@ function createWorkspace() {
 
 	const persist = () => {
 		if (!browser()) return;
-		localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(servers.filter((item) => item !== defaultServer)));
+		localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(servers.filter((item) => !directory.has(item))));
 	};
 
 	return {
@@ -89,15 +78,15 @@ function createWorkspace() {
 			invertImages = localStorage.getItem(INVERT_KEY) === 'true';
 		},
 		setServer(value: string) {
-			const normalized = value.trim().replace(/\/+$/, '') || defaultServer;
-			if (!validServer(normalized)) throw new Error('Use same-origin /api, HTTPS, or a loopback HTTP server.');
+			const normalized = normalizeServerBase(value);
+			if (!normalized) throw new Error('Use same-origin /api, HTTPS, or a loopback HTTP server.');
 			resetScope();
 			server = normalized;
 			connection = 'unknown';
 			token = null;
 			project = null;
 			projects = [];
-			servers = [...new Set([defaultServer, normalized, ...servers])];
+			servers = [...new Set([DEFAULT_API_SERVER, normalized, ...servers])];
 			persist();
 		},
 		async checkConnection() {
@@ -172,8 +161,8 @@ function createWorkspace() {
 const workspaceContext = Symbol('pelagia-workspace');
 
 /** Install one tab-local controller at the root layout boundary. */
-export function setWorkspace(): Workspace {
-	const workspace = createWorkspace();
+export function setWorkspace(configuredServers: string[]): Workspace {
+	const workspace = createWorkspace(configuredServers);
 	setContext(workspaceContext, workspace);
 	return workspace;
 }

@@ -1,10 +1,10 @@
 <script lang="ts">
 	import '../app.css';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { setWorkspace } from '$lib/workspace.svelte';
 
-	let { children } = $props();
-	const workspace = setWorkspace();
+	let { children, data } = $props();
+	const workspace = setWorkspace(untrack(() => data.servers));
 	onMount(() => workspace.loadTheme());
 	$effect(() => {
 		document.documentElement.dataset.theme = workspace.theme;

@@ -1,0 +1,16 @@
+**
+!package.json
+!package-lock.json
+!packages/
+!packages/api-client/
+!packages/api-client/package.json
+!packages/api-client/src/
+!packages/api-client/src/**
+!apps/
+!apps/web/
+!apps/web/package.json
+!apps/web/svelte.config.js
+!apps/web/tsconfig.json
+!apps/web/vite.config.ts
+!apps/web/src/
+!apps/web/src/**

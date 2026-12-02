@@ -1,0 +1,10 @@
+# Opt-in replacement for the view service when supplied after compose.yaml.
+services:
+  view:
+    image: pelagia/web:local
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+      args: !reset {}
+    environment:
+      PELAGIA_SERVER_DIRECTORY: ${PELAGIA_SERVER_DIRECTORY:-}

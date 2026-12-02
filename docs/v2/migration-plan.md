@@ -38,12 +38,19 @@ targets retain the registered checksum and size,
 including a recorded `uncomputed` checksum. The asset deletion endpoint returns
 a conflict when a frozen target references that asset.
 
+Migrations `0043` and `0044` add versioned generation, job, input, result,
+and preference references. The job and asset indexes can scan existing
+tables. Migration `0045` adds a typed observation target to the existing
+assertion table and validates that each assertion has one target. Existing
+legacy annotation and ROI IDs are preserved. Schedule migration locks with
+the existing worker-drain process.
+
 On a staging copy, apply the usual `pelagia migrate-db` command. Check its
 reported schema status for a ready database and zero pending migrations. Run the
 isolated upgrade fixture with `./scripts/test_with_postgres.sh -q
-tests/test_processing_runs.py` before testing a representative copy. This slice
-precedes generation publication, legacy lineage backfill, and profile
-promotion. Legacy extraction, preprocessing, and background mutation paths
+tests/test_processing_runs.py` before testing a representative copy. The new
+refinement path has separate generation publication and preference history.
+Legacy lineage backfill, extraction, preprocessing, and background mutations
 still require compatibility work.
 
 ## Migration sequence

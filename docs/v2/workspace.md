@@ -3,7 +3,7 @@
 The SvelteKit workspace runs from `apps/web` independently of the Python
 backend. `packages/api-client` supplies the generated v2 types and the session
 transport. Session credentials stay in the mounted tab. The server directory
-always includes same-origin `/api`. Set `PUBLIC_PELAGIA_SERVERS` to a
+always includes same-origin `/api`. Set `PELAGIA_SERVER_DIRECTORY` to a
 comma-separated list of additional browser-accessible Pelagia API base URLs.
 Availability checks go from the browser to the selected server with a short
 timeout. Remote APIs need to allow the workspace origin through their CORS

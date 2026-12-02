@@ -1,5 +1,10 @@
+import { env } from '$env/dynamic/private';
+import { normalizeServerBase } from '$lib/connection-directory';
 import type { LayoutServerLoad } from './$types';
 
-// Connection discovery is intentionally browser-only. Server-side probing of a
-// user supplied URL would turn the workspace into an SSRF proxy.
-export const load: LayoutServerLoad = () => ({});
+export const load: LayoutServerLoad = () => ({
+  servers: (env.PELAGIA_SERVER_DIRECTORY ?? '').split(',').flatMap((value) => {
+    const server = normalizeServerBase(value);
+    return server ? [server] : [];
+  }),
+});

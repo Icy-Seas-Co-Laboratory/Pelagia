@@ -26,7 +26,7 @@ Two full-suite attempts were stopped after a SQLite thread-isolation test hung d
 | 5. Review and datasets | Versioned observation assertions verified | Add Registry migration, shared review decisions, geometry revisions, and frozen datasets. |
 | 6. Analytical exports | Single-generation geometry verified | Integrate larger artifacts with the durable export worker and extend analytical selections. |
 | 7. Storage and archive | Retained payload verification | Implement and verify a non-destructive project writer and isolated restore. |
-| 8. Deployment and cutover readiness | Pending | Assess compatibility, recovery, accessibility and representative performance. |
+| 8. Deployment and cutover readiness | Optional packaging verified locally | Run the combined-stack smoke test, scale benchmarks, and migration and rollback drills. |
 
 ## Phase 1 checkpoints
 
@@ -129,3 +129,19 @@ tests/test_api_v2.py` passed 3 tests. Cataloging and restoring a complete
 project remain separate acceptance gates.
 
 [Payload verification and archive plan](storage-and-archives.md)
+
+## Phase 8 checkpoint
+
+The opt-in Compose overlay supplies a local web image and a runtime-validated
+server directory. The existing full stack can still select the legacy view.
+The standalone Node build serves the sign-in page with production
+dependencies. Compose config validation passed with Docker Compose 5.1.2.
+The local Docker engine was unavailable for a combined service run.
+
+`./scripts/test_with_postgres.sh -q -ra` passed 1,033 tests in 56.60 seconds
+on PostgreSQL 18.4. One JPEG XS test skipped because the installed codec lacks
+support. The existing TestClient and fork deprecation warnings remain.
+The locked npm install, API contract diff, client and web typechecks, and
+production web build passed on Node 24.5.0.
+
+[Optional web deployment](deployment.md)
