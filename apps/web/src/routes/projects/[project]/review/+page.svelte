@@ -31,6 +31,9 @@
 	let chosenLabelId = $state('');
 	let annotationNotes = $state('');
 	let annotationSaving = $state(false);
+	let verification = $state<Schema['PayloadVerificationReport'] | null>(null);
+	let verificationError = $state('');
+	let verifying = $state(false);
 
 	const selectedObservation = $derived(
 		observations.find((observation) => observation.id === selectedObservationId) ?? null
@@ -46,6 +49,25 @@
 	);
 	const currentAnnotation = $derived(annotations.find((annotation) => annotation.is_current) ?? null);
 	const mayAnnotate = $derived(['editor', 'manager', 'admin'].includes(workspace.project?.role ?? ''));
+	const mayVerify = $derived(['manager', 'admin'].includes(workspace.project?.role ?? ''));
+
+	async function verifyPayloads() {
+		const client = workspace.client;
+		const signal = workspace.signal;
+		const id = generation?.id;
+		if (!id || !client) return;
+		verification = null;
+		verificationError = '';
+		verifying = true;
+		try {
+			const report = await client.request<Schema['PayloadVerificationReport']>(
+				`/v2/generations/${encodeURIComponent(id)}/verify-payloads`, { method: 'POST', signal },
+			);
+			if (!signal.aborted && generation?.id === id) verification = report;
+		} catch (reason) {
+			if (!signal.aborted && generation?.id === id) verificationError = message(reason);
+		} finally { verifying = false; }
+	}
 
 	function message(error: unknown): string {
 		return error instanceof Error ? error.message : 'The review data could not be loaded.';
@@ -258,6 +280,13 @@
 				<p><strong>Job</strong> {generation.job_status ?? 'unknown'}</p>
 				<p><strong>Completed</strong> {generation.completed_at ?? 'not completed'}</p>
 			{#if generation.completed_at}<a href={`/projects/${encodeURIComponent(page.params.project ?? '')}/export?generation=${encodeURIComponent(generation.id)}`}>Export geometry</a>{/if}
+			{#if mayVerify && generation.completed_at}
+				<button type="button" disabled={verifying} onclick={() => void verifyPayloads()}>{verifying ? 'Checking payloads…' : 'Verify stored payloads'}</button>
+				{#if verificationError}<p role="alert">{verificationError}</p>{/if}
+				{#if verification?.generation_id === generation.id}
+					<p role="status">{verification.present_count} present, {verification.missing_count} missing, {verification.size_conflict_count} size conflicts.</p>
+				{/if}
+			{/if}
 				<p><strong>Fingerprint</strong> <code>{generation.fingerprint}</code></p>
 			</div>
 		</div>

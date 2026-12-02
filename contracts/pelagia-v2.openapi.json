@@ -572,6 +572,48 @@
         "title": "ObservationPage",
         "type": "object"
       },
+      "PayloadVerificationReport": {
+        "properties": {
+          "checked_payload_count": {
+            "title": "Checked Payload Count",
+            "type": "integer"
+          },
+          "generation_id": {
+            "format": "uuid",
+            "title": "Generation Id",
+            "type": "string"
+          },
+          "missing_count": {
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "payloads": {
+            "items": {
+              "$ref": "#/components/schemas/VerifiedPayload"
+            },
+            "title": "Payloads",
+            "type": "array"
+          },
+          "present_count": {
+            "title": "Present Count",
+            "type": "integer"
+          },
+          "size_conflict_count": {
+            "title": "Size Conflict Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation_id",
+          "checked_payload_count",
+          "present_count",
+          "missing_count",
+          "size_conflict_count",
+          "payloads"
+        ],
+        "title": "PayloadVerificationReport",
+        "type": "object"
+      },
       "ProcessingRun": {
         "properties": {
           "created_at": {
@@ -1038,6 +1080,61 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "VerifiedPayload": {
+        "properties": {
+          "observed_byte_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Byte Length"
+          },
+          "observed_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Sha256"
+          },
+          "recorded_byte_lengths": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Recorded Byte Lengths",
+            "type": "array"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "present",
+              "missing",
+              "size_conflict"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference",
+          "recorded_byte_lengths",
+          "status",
+          "observed_byte_length",
+          "observed_sha256"
+        ],
+        "title": "VerifiedPayload",
+        "type": "object"
       }
     }
   },
@@ -1326,6 +1423,50 @@
         "summary": "Observations",
         "tags": [
           "v2"
+        ]
+      }
+    },
+    "/v2/generations/{generation_id}/verify-payloads": {
+      "post": {
+        "operationId": "verify_payloads_v2_generations__generation_id__verify_payloads_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayloadVerificationReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify Payloads",
+        "tags": [
+          "v2",
+          "v2-payload-verification"
         ]
       }
     },

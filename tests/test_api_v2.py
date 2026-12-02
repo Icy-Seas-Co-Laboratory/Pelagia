@@ -94,3 +94,11 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     assert written.json()["observation_id"] == output["id"]
     assert client.post(annotations_path, headers=manager, json=proposal).status_code == 409
     assert client.get(annotations_path, headers=viewer).json()["annotations"] == [written.json()]
+
+    verify_path = f"/v2/generations/{completed['id']}/verify-payloads"
+    assert client.post(verify_path, headers=viewer).status_code == 403
+    assert client.post(verify_path, headers=other).status_code == 404
+    integrity = client.post(verify_path, headers=manager)
+    assert integrity.status_code == 200, integrity.text
+    assert integrity.json()["missing_count"] == integrity.json()["size_conflict_count"] == 0
+    assert integrity.json()["present_count"] > 0

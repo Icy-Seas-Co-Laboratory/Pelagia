@@ -19,7 +19,7 @@ else:
     from ...storage.refinement_generations import RefinementGenerationRepository
     from ...storage.refinement_profile import RefinementProfileRepository
     from ..auth import require_project_manager, require_project_read, require_project_write
-    from . import v2_annotations, v2_imports, v2_observation_images, v2_refinement_products
+    from . import v2_annotations, v2_imports, v2_observation_images, v2_payload_verification, v2_refinement_products
     from ._common import get_repository
 
     router = APIRouter(prefix="/v2", tags=["v2"])
@@ -27,6 +27,7 @@ else:
     router.include_router(v2_imports.router)
     router.include_router(v2_annotations.router)
     router.include_router(v2_refinement_products.router)
+    router.include_router(v2_payload_verification.router)
 
     class Capabilities(BaseModel):
         version: Literal[2] = 2

@@ -106,6 +106,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/generations/{generation_id}/verify-payloads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify Payloads */
+        post: operations["verify_payloads_v2_generations__generation_id__verify_payloads_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/imports": {
         parameters: {
             query?: never;
@@ -556,6 +573,24 @@ export interface components {
             /** Observations */
             observations: components["schemas"]["Observation"][];
         };
+        /** PayloadVerificationReport */
+        PayloadVerificationReport: {
+            /** Checked Payload Count */
+            checked_payload_count: number;
+            /**
+             * Generation Id
+             * Format: uuid
+             */
+            generation_id: string;
+            /** Missing Count */
+            missing_count: number;
+            /** Payloads */
+            payloads: components["schemas"]["VerifiedPayload"][];
+            /** Present Count */
+            present_count: number;
+            /** Size Conflict Count */
+            size_conflict_count: number;
+        };
         /** ProcessingRun */
         ProcessingRun: {
             /**
@@ -771,6 +806,22 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** VerifiedPayload */
+        VerifiedPayload: {
+            /** Observed Byte Length */
+            observed_byte_length: number | null;
+            /** Observed Sha256 */
+            observed_sha256: string | null;
+            /** Recorded Byte Lengths */
+            recorded_byte_lengths: number[];
+            /** Reference */
+            reference: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "present" | "missing" | "size_conflict";
+        };
     };
     responses: never;
     parameters: never;
@@ -946,6 +997,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObservationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_payloads_v2_generations__generation_id__verify_payloads_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                generation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayloadVerificationReport"];
                 };
             };
             /** @description Validation Error */

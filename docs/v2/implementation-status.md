@@ -25,7 +25,7 @@ Two full-suite attempts were stopped after a SQLite thread-isolation test hung d
 | 4. Import and Process | Source registration verified | Add immutable source staging, extraction orchestration, collections, and preset workflows. |
 | 5. Review and datasets | Versioned observation assertions verified | Add Registry migration, shared review decisions, geometry revisions, and frozen datasets. |
 | 6. Analytical exports | Single-generation geometry verified | Integrate larger artifacts with the durable export worker and extend analytical selections. |
-| 7. Storage and archive | Pending | Verify full project round-trip and shared payload retention before enabling detach. |
+| 7. Storage and archive | Retained payload verification | Implement and verify a non-destructive project writer and isolated restore. |
 | 8. Deployment and cutover readiness | Pending | Assess compatibility, recovery, accessibility and representative performance. |
 
 ## Phase 1 checkpoints
@@ -116,3 +116,16 @@ is a bounded synchronous product for up to 1,000 immutable observations.
 tests/test_api_v2.py` passed 3 tests, including byte-for-byte replay, valid
 manifest hashes, preview/export agreement, and cross-project denial. Broader
 transforms, annotation-aware datasets, and durable v2 exports remain open.
+
+## Phase 7 checkpoint
+
+Managers can check the stored input and output blobs of a completed retained
+generation. The operation reads each address once and reports missing objects,
+recorded size conflicts, and observed SHA-256 values. The test fixture checks
+project scope, missing and conflicting objects, and read-only behavior.
+
+`./scripts/test_with_postgres.sh -q tests/test_refinement_payload_verification.py
+tests/test_api_v2.py` passed 3 tests. Cataloging and restoring a complete
+project remain separate acceptance gates.
+
+[Payload verification and archive plan](storage-and-archives.md)
