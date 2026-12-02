@@ -62,11 +62,17 @@ def _microscopy_source() -> np.ndarray:
     return np.clip(image, 0, 255).astype(np.uint8)
 
 
-def _seed_review_generation(repository, count: int = 36) -> tuple[str, str]:
+def _seed_review_generation(
+    repository, count: int = 36, *, project=None,
+    filename: str = "microscopy-validation-frame.png", mirror: bool = False,
+) -> tuple[str, str]:
     """Create one preferred generation of source-pixel, non-square ROIs."""
     image = _microscopy_source()
+    if mirror:
+        image = np.ascontiguousarray(image[:, ::-1])
     height, width = image.shape
-    project = repository.create_project(f"review-visual-{uuid4().hex}")
+    if project is None:
+        project = repository.create_project(f"review-visual-{uuid4().hex}")
     project_id = str(project["id"])
     run_id, asset_id = str(uuid4()), str(uuid4())
     repository.register_planned_run(PlannedRun(
@@ -76,7 +82,7 @@ def _seed_review_generation(repository, count: int = 36) -> tuple[str, str]:
             created_at=datetime.now(timezone.utc),
             metadata={"fixture_note": "Public microscopy or synthetic CI display-validation input; derived masks are not annotations."},
             assets=[RawAssetManifest(
-                asset_id=asset_id, filename="microscopy-validation-frame.png", path="public-microscopy-validation-source",
+                asset_id=asset_id, filename=filename, path=f"public-microscopy-validation-source/{filename}",
                 kind=AssetKind.IMAGE, size_bytes=int(image.nbytes), checksum=f"sha256:{sha256(image.tobytes()).hexdigest()}",
             )],
         ), jobs=[],
@@ -119,18 +125,19 @@ def _seed_review_generation(repository, count: int = 36) -> tuple[str, str]:
     )
     assert _worker(repository).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
     [generation] = RefinementGenerationRepository(repository).list_for_run(refinement_run, project_id=project_id)
-    first_observation = RefinementGenerationRepository(repository).list_outputs(generation["id"], project_id=project_id)[0]
-    label = repository.create_curation_label(
-        project_id=project_id,
-        name="diatom_validation_sample",
-        display_name="Diatom validation sample",
-        metadata={"fixture_note": "Meaningful display-only label for Review acceptance."},
-    )
-    ObservationAnnotationRepository(repository).assign(
-        project_id=project_id, observation_id=str(first_observation["id"]), label_id=str(label["id"]),
-        expected_current_id=None, actor_user_id=None, actor_username="visual-fixture",
-        notes="Fixture annotation for Review workspace acceptance.",
-    )
+    if not mirror:
+        first_observation = RefinementGenerationRepository(repository).list_outputs(generation["id"], project_id=project_id)[0]
+        label = repository.create_curation_label(
+            project_id=project_id,
+            name="diatom_validation_sample",
+            display_name="Diatom validation sample",
+            metadata={"fixture_note": "Meaningful display-only label for Review acceptance."},
+        )
+        ObservationAnnotationRepository(repository).assign(
+            project_id=project_id, observation_id=str(first_observation["id"]), label_id=str(label["id"]),
+            expected_current_id=None, actor_user_id=None, actor_username="visual-fixture",
+            notes="Fixture annotation for Review workspace acceptance.",
+        )
     RefinementProfileRepository(repository).promote(
         project_id=UUID(project_id), asset_id=UUID(asset_id), generation_id=generation["id"], expected_revision=0,
     )
@@ -139,13 +146,27 @@ def _seed_review_generation(repository, count: int = 36) -> tuple[str, str]:
 
 def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
     """Run Playwright against an isolated API, database, worker output, and Vite app."""
+    import cv2
+
     repository = postgres_repo
+    source = tmp_path / "import" / "microscopy-sequence"
+    source.mkdir(parents=True)
+    image = _microscopy_source()
+    assert cv2.imwrite(str(source / "frame-0001.png"), image)
+    assert cv2.imwrite(str(source / "frame-0002.png"), np.ascontiguousarray(image[:, ::-1]))
+    repository.config.file_browser.root_path_import_dir = source.parent
     user = repository.create_user("review-visual-admin", password="fixture-password", is_admin=True)
     project_key, generation_id = _seed_review_generation(repository)
     # Project keys are browser route identifiers; preserve the database id for
     # membership so this fixture also exercises project-scoped authorization.
     project = repository.get_project_by_key(project_key)
     assert project is not None
+    _, second_generation = _seed_review_generation(
+        repository, 204, project=project, filename="diatoms-mosaic-mirrored.png", mirror=True,
+    )
+    off_page = RefinementGenerationRepository(repository).list_outputs(
+        second_generation, project_id=project["id"], limit=250,
+    )[-1]["id"]
     repository.add_project_member(str(user["id"]), str(project["id"]), role="admin")
 
     app = FastAPI()
@@ -162,6 +183,7 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
         "PELAGIA_REVIEW_SCREENSHOTS": str(artifacts),
         "PELAGIA_REVIEW_PROJECT_KEY": project_key,
         "PELAGIA_REVIEW_GENERATION_ID": generation_id,
+        "PELAGIA_REVIEW_OFF_PAGE_ID": str(off_page),
     })
     with socket.socket() as api_socket, ThreadPoolExecutor(max_workers=1) as executor:
         api_socket.bind(("127.0.0.1", 0))

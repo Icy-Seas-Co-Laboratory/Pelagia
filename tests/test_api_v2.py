@@ -231,6 +231,40 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     assert preferred_asset["preferred_generation_id"] == completed["id"]
     assert client.get("/v2/assets?preferred_only=true", headers=other).json()["assets"] == []
 
+    # The project-wide endpoint reads only the live preferred profile. Historical
+    # generations remain available only when deliberately named.
+    production_query = client.post("/v2/query/observations", headers=viewer, json={})
+    assert production_query.status_code == 200, production_query.text
+    production_page = production_query.json()
+    assert production_page["next_cursor"] is None
+    assert production_page["methods"] == [output["refinement_method"]]
+    assert production_page["observations"] == [{**output, "asset_id": str(asset), "asset_filename": "incremental.avi"}]
+    historical_query = client.post("/v2/query/observations", headers=viewer, json={
+        "generation_id": completed["id"], "asset_id": str(asset), "sort": "area",
+    })
+    assert historical_query.status_code == 200
+    assert historical_query.json()["observations"] == production_page["observations"]
+    reused = client.post("/v2/processing-runs", headers=manager, json={
+        "request_id": str(uuid4()), "asset_ids": [str(asset)], "policy": "refresh",
+    })
+    assert reused.status_code == 202
+    reused_run = reused.json()["id"]
+    run_query = client.post("/v2/query/observations", headers=viewer, json={
+        "run_id": reused_run, "search": output["id"],
+    })
+    assert run_query.status_code == 200, run_query.text
+    assert run_query.json()["observations"] == production_page["observations"]
+    assert client.post("/v2/query/observations", headers=other, json={"run_id": reused_run}).status_code == 404
+    assert client.post("/v2/query/observations", headers=other, json={
+        "generation_id": completed["id"],
+    }).status_code == 404
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "asset_id": str(uuid4()),
+    }).status_code == 404
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "cursor": "not-a-query-cursor",
+    }).status_code == 422
+
     label = postgres_repo.create_curation_label(project_id=str(project), name="versioned-api-label")
     annotations_path = f"{identity['path']}/annotations"
     proposal = {"label_id": str(label["id"]), "expected_current_id": None}

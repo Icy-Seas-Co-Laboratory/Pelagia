@@ -391,6 +391,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/query/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Query Observations
+         * @description Browse Production, one exact generation, or the results mapped to a run.
+         *
+         *     Production is intentionally live: a later profile promotion can alter a
+         *     subsequent page. Export workflows must retain their own frozen IDs.
+         */
+        post: operations["query_observations_v2_query_observations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/resolve/{record_id}": {
         parameters: {
             query?: never;
@@ -656,6 +679,93 @@ export interface components {
             next_after_id: string | null;
             /** Observations */
             observations: components["schemas"]["Observation"][];
+        };
+        /**
+         * ObservationQuery
+         * @description Project-wide scientific browse controls for a live or historical scope.
+         */
+        ObservationQuery: {
+            /** Asset Id */
+            asset_id?: string | null;
+            /** Cursor */
+            cursor?: string | null;
+            /** Generation Id */
+            generation_id?: string | null;
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+            /** Method */
+            method?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Search */
+            search?: string | null;
+            /**
+             * Sort
+             * @default recorded
+             * @enum {string}
+             */
+            sort: "recorded" | "area";
+        };
+        /** ObservationQueryItem */
+        ObservationQueryItem: {
+            /** Area */
+            area: number | null;
+            /** Asset Filename */
+            asset_filename: string;
+            /**
+             * Asset Id
+             * Format: uuid
+             */
+            asset_id: string;
+            /** Bbox H */
+            bbox_h: number;
+            bbox_in_crop?: components["schemas"]["CropRegion"] | null;
+            /** Bbox W */
+            bbox_w: number;
+            /** Bbox X */
+            bbox_x: number;
+            /** Bbox Y */
+            bbox_y: number;
+            /**
+             * Candidate Detection Id
+             * Format: uuid
+             */
+            candidate_detection_id: string;
+            /**
+             * Frame Id
+             * Format: uuid
+             */
+            frame_id: string;
+            /**
+             * Generation Id
+             * Format: uuid
+             */
+            generation_id: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Image Height */
+            image_height?: number | null;
+            /** Image Width */
+            image_width?: number | null;
+            /** Refinement Method */
+            refinement_method: string;
+            /** Roi Index */
+            roi_index?: number | null;
+        };
+        /** ObservationQueryPage */
+        ObservationQueryPage: {
+            /** Methods */
+            methods: string[];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Observations */
+            observations: components["schemas"]["ObservationQueryItem"][];
         };
         /** PayloadVerificationReport */
         PayloadVerificationReport: {
@@ -1789,6 +1899,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Project"];
+                };
+            };
+        };
+    };
+    query_observations_v2_query_observations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObservationQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationQueryPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

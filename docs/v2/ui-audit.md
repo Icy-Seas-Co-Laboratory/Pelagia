@@ -5,8 +5,9 @@ the supplied `PELAGIA_V2_UI_STANDARD.md` (visual/interaction requirements) and
 `PELAGIA_V2_IMPLEMENTATION.md` (architecture and mode contracts). The legacy
 comparison is the sibling `PelagiaView` checkout at commit
 `14b350734d7444150709182f9b871354b82e209e`; the v2 checkout inspected was at
-`1cccfb6e95dc8afb38ab5a4aa1250f2553b95908`. The acceptance notes below cover the
-subsequent Review implementation.
+`2b19c56` (the maintained v2 baseline; the pre-remediation comparison remains
+`1cccfb6e95dc8afb38ab5a4aa1250f2553b95908`). The acceptance notes below cover
+the subsequent Review implementation and explicitly retain open gates.
 
 ## Legacy visual baseline
 
@@ -32,7 +33,7 @@ The legacy implementation confirms reusable interaction primitives:
 - `src/lib/stores/displayPreferences.ts` and `ExplorerPage.svelte`: persisted
   theme/inversion and experimental viewer/preview behavior.
 
-## Parity matrix
+## Baseline parity matrix (historical)
 
 Status means `present` is materially implemented in the inspected source;
 `partial` is present but materially narrower than the standard; `missing` was
@@ -46,7 +47,7 @@ without a running-app test).
 | Compact continuous workbench anatomy | partial | `apps/web/src/app.css:30-36`; review grid at `review/+page.svelte:421-488` | Header/context/footer are present; left rail and inspector are review-local, no shared lower pane or shared pane component is evident. |
 | Import mode contract | partial | `import/+page.svelte` source browser and preview sections | Source discovery/registration works in code, but no shared telemetry/dataset browse or task-wizard visual treatment is evident. |
 | Process mode contract and persistent basket | partial | `process/+page.svelte` basket, run preview/submit/polling | Basket and durable run flow exist; the mode is not the standard shared asset renderer with contextual lower filmstrip and compact status surfaces. |
-| Review query scope / preferred generation | partial | `review/+page.svelte:21-70, 226-301` | Preferred generation and retained-generation label are present; only loaded observations are filtered and sorted (`:328`), with no frozen server-side selection or historical comparison workflow. |
+| Review query scope / preferred generation | in progress | `review/+page.svelte:21-70, 226-301`; current query work tracked in [requirements-tracker.md](requirements-tracker.md) | Preferred generation and retained-generation label are present. Project-wide server-side search/filter/order/keyset and explicit historical generation/run/asset scopes are the active milestone; frozen selection and comparison remain acceptance gates. |
 | Review gallery, fit tiles and mixed aspect handling | partial | `review/+page.svelte:349-366`; `ObservationThumbnail.svelte:62-73` | Lightweight thumbnails and bounded decode queue exist, but only one fixed thumbnail layout is exposed; no fit/original-pixel mode, continuous scale, mixed-aspect packing or gallery virtualization is present. |
 | Review selection semantics | partial | `ObservationThumbnail.svelte:62`; `review/+page.svelte:139-140, 361-366` | Single focus is present; explicit multi-select, modifier/range selection, basket, hidden selected count and “all matching” frozen membership are not evident. |
 | Review inspector and resizable panes | partial | `review/+page.svelte:371-390`; width range at `:373`, persistence at `:129-132` | Contextual metadata, image/mask toggle and persisted width control exist; no draggable/keyboard split handle, selected/multi-selection summary, related filmstrip, or full provenance/download action is evident. |
@@ -58,6 +59,26 @@ without a running-app test).
 | Explorer workbench | missing | No v2 Explorer route/component found under `apps/web/src` | Legacy Explorer has live preview, mask/comparison layers and stale-request handling; this v2 vertical slice does not expose it. |
 | Accessibility and responsive behavior | partial | Focus styles `app.css:13`; mobile shell rules `app.css:37`; review mobile rules `review/+page.svelte:479-488` | Focus and narrow layout rules exist; keyboard gallery navigation, modal focus trap/return, keyboard pane resize and desktop no-scroll acceptance remain unverified/not evident. |
 
+## Maintained current v2 vs PelagiaView matrix
+
+This is the current implementation view after the Review and shared-workspace
+milestones. The matrix above is retained as a source-state audit and must not
+be read as describing the current component tree. `present` means the v2 slice
+is exercised; it does not imply completion of the broader scientific contract.
+
+| Capability | Current v2 | PelagiaView reference | Current parity / remaining gate |
+|---|---|---|---|
+| Shared four-mode shell and pane ownership | Shared `WorkbenchPanes` is used by Import, Process, Review, and Export; Process exposes its lower run basket | Persistent mode/context shell with resize handles and inspector | Improved structural parity; browser keyboard/collapse and all-mode visual acceptance remain |
+| Project-wide Review scope | Defaults to project-wide preferred Production observations | ROI browser begins from project-scoped records and supports method/telemetry filters | Project and asset scope verified in the browser. API tests cover exact generations and reused run mappings. Collection and alternate-profile scopes and scale tests remain. |
+| Server query | Source, exact generation and mapped run-result scopes. Server search, method facet and filter, recorded/area order, and cursor for immutable versioned ROIs. | Client-backed filters and paged ROI/frame browsing | Frozen all-matching selections, richer scientific filters and facets across additional record types remain. |
+| Gallery and selection | Review gallery/table with exact selected geometry export preserved | Fit/original-pixel ROI gallery, scalable density, selection and downloads | Review slice present; arbitrary multi-select/frozen membership and large-catalog virtualization remain |
+| Scientific image inspection | Prior ROI viewer behavior retained, including adjacent navigation, Fit/1:1 continuity, mask and measurement interactions | Konva viewer, overlays, scale/readout, downloads, provenance inspector | Material parity for ROI viewer; frame sources, comparison layers, calibrated units and plot-linked navigation remain |
+| Shared lower pane / filmstrip | Process lower basket is shared-workspace aware | Frame browser filmstrip and related context | Basket parity only; real frame filmstrip and telemetry/trace plots remain |
+| Processing | Run preview/submit/polling and reusable refinement generations | Processing controls with source/frame/ROI context | Upstream extraction, preprocessing, segmentation, optional inference and preset revisions remain |
+| Review evidence and datasets | Annotation history and label assignment | Registry, taxonomy, model evidence, review history and dataset tools | Human label history present; unified evidence, bulk operations, feature space and datasets remain |
+| Export | Exact selected geometry export and generation preview | Scientific products with configurable fields and formats | Selection/transformation/format wizard, multi-generation products and durable scalable exports remain |
+| Explorer and analytical views | No complete Explorer or frame/plot workspace | Explorer live preview, overlays, comparisons, plots | Missing; implement after shared query/selection contract |
+
 ## Review reference implementation
 
 - Fit uses uniform, uncropped tiles. Original pixels uses retained crop
@@ -68,8 +89,8 @@ without a running-app test).
   widths locally. The gallery and both rails have independent scroll areas. On
   narrow screens, the two rails open as drawers.
 - The inspector shows the immutable crop, frame geometry, record identifiers,
-  generation provenance and human annotation history. Review remains scoped to
-  one preferred or explicitly retained generation at a time.
+  generation lineage and human annotation history. Review opens across the
+  project's preferred generations and can pivot to an exact generation or run.
 - The native dialog uses crop coordinates for zoom, pans, measurements, a pixel
   scale bar, and composable detection bounds and mask overlays. Original-size
   PNGs, masks, masked ROIs and annotated ROIs can be downloaded. Annotated and
@@ -79,10 +100,12 @@ without a running-app test).
 ## Running-app acceptance
 
 The opt-in browser suite runs the SvelteKit app, a local FastAPI instance, an
-isolated PostgreSQL project, and a real versioned refinement worker. The visual
-fixture contains 36 mixed-aspect crops from a 1,280×841 copy of Gordon T.
-Taylor's diatom micrograph in the NOAA Corps Collection. The masks are derived
-by thresholding for display validation. The sample label is fixture data.
+isolated PostgreSQL project, and a real versioned refinement worker. The main
+gallery fixture contains 36 mixed-aspect crops from a 1,280×841 copy of Gordon
+T. Taylor's diatom micrograph in the NOAA Corps Collection. A second source,
+mirrored for validation, adds 204 crops to exercise project-wide browsing and
+paging. The masks are derived by thresholding for display validation. The sample
+label is fixture data.
 [NOAA image attribution and source](https://commons.wikimedia.org/wiki/File:Diatoms_through_the_microscope.jpg)
 
 Run from the repository root. Set `PELAGIA_REVIEW_IMAGE_DIR` to a directory
@@ -100,6 +123,13 @@ pixels, the viewer with the mask on in both themes, and the narrow inspector at
 390×820. Browser interactions exercise keyboard navigation, independent
 selection and focus, actual-size display, measurement, panning, overlay
 visibility, downloads, both dividers, focus return and desktop scroll ownership.
+The project check exercises an off-page UUID search, source filtering, two pages
+of results and area ordering. Captures also cover the Process run basket, Import
+source verification and the selected-ROI geometry preview in Export.
+In the 240-ROI loopback run at 1440×900, Chrome decoded the first project crop
+127 ms after opening Review and rendered an off-page UUID search in 313 ms,
+including the search debounce. These measurements characterize this fixture
+on the local development stack.
 
 The before-change v2 captures are in `tmp/review-visual/baseline-artifacts/`.
 They use the detached v2 revision above and the same microscopy source. The
@@ -124,14 +154,14 @@ once. These timings cover one local run against the fixture.
 
 ## Remaining parity and validation
 
-- Server-side frozen selections, whole-generation facets and query-backed
-  sorting. Current search, sorting and range selection cover loaded observations.
+- Frozen all-matching selections and queries and facets across additional
+  scientific record types.
 - Frame, telemetry and Registry browsing, filmstrip and plot renderers, and
   cross-generation comparison with explicit correspondence.
 - Calibrated units, source-variant switching, independent mask outline/exclusion
   layers, persistent measurement and revision-backed geometry or evidence edits.
-- Shared workbench patterns for the remaining modes, Explorer, actionable system
-  status, and the remaining Import, Process and Export workflows in the matrix.
+- Shared mode state and inspector tools, Explorer, actionable system status, and
+  the remaining Import, Process and Export workflows in the matrix.
 - Large-catalog testing over a production-like network, calibrated-image
   fixtures, and visual coverage of error and empty states across the other modes.
 

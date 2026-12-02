@@ -7,6 +7,7 @@
 		observationId,
 		domId,
 		roiIndex = null,
+		source,
 		area,
 		imageWidth = null,
 		imageHeight = null,
@@ -25,6 +26,7 @@
 		observationId: string;
 		domId?: string;
 		roiIndex?: number | null;
+		source?: string;
 		area: number | null;
 		imageWidth?: number | null;
 		imageHeight?: number | null;
@@ -134,7 +136,13 @@
 		{/if}
 	</span>
 	{#if compact && imageUrl && !loadedNative}<span class="resolution" title="Thumbnail proxy; open the viewer for the original-size image.">Proxy</span>{/if}
-	{#if !compact}<span class="caption"><strong>ROI {roiIndex ?? observationId.slice(-8)}</strong>{#if area !== null}<small>{area.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²</small>{/if}</span>{/if}
+	{#if !compact}
+		<span class="caption">
+			<strong>ROI {roiIndex ?? observationId.slice(-8)}</strong>
+			{#if area !== null}<small>{area.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²</small>{/if}
+			{#if source}<small class="source" title={source}>{source}</small>{/if}
+		</span>
+	{/if}
 </button>
 
 <style>
@@ -149,6 +157,7 @@
 	img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 	.caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 .35rem; width: 100%; padding: .25rem .4rem; font-size: var(--wb-font-caption); }
 	.caption small { font-size: var(--wb-font-caption); font-weight: 500; color: var(--wb-text-secondary); }
+	.caption .source { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.skeleton { display: block; width: 100%; height: 100%; background: var(--wb-surface-subtle); }
 	.unavailable { display: grid; place-items: center; width: 100%; height: 100%; padding: .5rem; color: var(--wb-text-secondary); background: var(--wb-surface-subtle); font-size: .72rem; gap: .3rem; }
 	.unavailable span { color: var(--wb-accent-strong); }

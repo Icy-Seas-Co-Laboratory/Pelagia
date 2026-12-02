@@ -4,6 +4,7 @@
 	import type { Schema } from '@pelagia/api-client';
 	import { reviewSelection } from '#lib/review/observationSelection';
 	import { getWorkspace } from '#lib/workspace.svelte';
+	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
 
 	type Export = { id: string; status: string; created_at: string; artifact_size_bytes?: number | null };
 	type Scope = 'generation' | 'selected';
@@ -20,12 +21,16 @@
 	let preparing = $state.raw<GeometryIntent | null>(null);
 	let downloading = $state.raw<GeometryIntent | null>(null);
 	let productRequest: AbortController | undefined;
+	let inspectorOpen = $state(true);
 
 	$effect(() => { generationId = page.url.searchParams.get('generation') ?? ''; });
 	const generation = $derived(generationId.trim().toLowerCase());
 	const validGeneration = $derived(/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(generation));
 	const requestedSelection = $derived(page.url.searchParams.get('scope') === 'selected' && generation === page.url.searchParams.get('generation')?.toLowerCase());
-	const selection = $derived(workspace.client ? reviewSelection(workspace.client, generation) : undefined);
+	const queryHandoff = $derived(requestedSelection && page.url.searchParams.get('from') === 'query');
+	const selection = $derived(workspace.client
+		? reviewSelection(workspace.client, queryHandoff ? `query-export:${generation}` : generation)
+		: undefined);
 	const scope = $derived(scopeChoice ?? (requestedSelection ? 'selected' : 'generation'));
 	const intent = $derived<GeometryIntent>({
 		generation,
@@ -123,9 +128,18 @@
 <svelte:head><title>Exports · Pelagia</title></svelte:head>
 
 <section class="export-workbench" aria-labelledby="exports-heading">
-<h1 id="exports-heading">Exports</h1>
-<div class="export-regions">
-<section class="geometry" aria-labelledby="geometry-export-heading">
+<WorkbenchPanes mode="export" bind:inspectorOpen>
+	{#snippet inspector()}
+		<section class="history" aria-labelledby="export-history-heading">
+			<div class="section-heading"><h2 id="export-history-heading">Export history</h2><button class="quiet" type="button" aria-label="Close history" onclick={() => inspectorOpen = false}>×</button></div>
+			{#if loading}<p role="status">Loading export history…</p>
+			{:else if error}<p role="alert">{error}</p>
+			{:else if exports.length === 0}<p>This project has no export artifacts.</p>
+			{:else}<table><thead><tr><th scope="col">Artifact UUID</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead><tbody>{#each exports as item (item.id)}<tr><td>{item.id}</td><td>{item.status}</td><td>{new Date(item.created_at).toLocaleString()}</td></tr>{/each}</tbody></table>{/if}
+		</section>
+	{/snippet}
+	<section class="geometry" aria-labelledby="geometry-export-heading">
+		<header><h1 id="exports-heading">Exports</h1>{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Show history</button>{/if}</header>
 	<h2 id="geometry-export-heading">Refinement geometry</h2>
 	<form onsubmit={(event) => { event.preventDefault(); void preview(); }}>
 		<label>Generation UUID <input bind:value={generationId} required spellcheck="false" /></label>
@@ -153,34 +167,17 @@
 		<button onclick={() => void download()} disabled={downloading === intent}>{downloading === intent ? 'Downloading…' : 'Download geometry ZIP'}</button>
 	{/if}
 </section>
-<section class="history" aria-labelledby="export-history-heading">
-<h2 id="export-history-heading">Export history</h2>
-{#if loading}
-	<p role="status">Loading export history…</p>
-{:else if error}
-	<p role="alert">{error}</p>
-{:else if exports.length === 0}
-	<p>This project has no export artifacts.</p>
-{:else}
-	<table>
-		<thead><tr><th scope="col">Artifact UUID</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
-		<tbody>
-			{#each exports as item (item.id)}
-				<tr><td>{item.id}</td><td>{item.status}</td><td>{new Date(item.created_at).toLocaleString()}</td></tr>
-			{/each}
-		</tbody>
-	</table>
-{/if}
-</section>
-</div>
+</WorkbenchPanes>
 </section>
 
 <style>
-	.export-workbench { padding: 1rem; }
-	h1 { margin: 0 0 .75rem; font-size: 1.2rem; }
+	.export-workbench { height: 100%; min-height: 0; }
+	.geometry { height: 100%; overflow: auto; padding: clamp(1rem, 3vw, 2rem); background: var(--wb-bg); }
+	header { display: flex; justify-content: space-between; gap: 1rem; max-width: 64rem; margin-bottom: 1.5rem; }
+	h1 { margin: 0 0 .35rem; font-size: 1.2rem; }
 	h2 { margin: 0 0 .5rem; font-size: 1rem; }
-	.export-regions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .75rem; align-items: start; }
-	.geometry, .history { min-width: 0; padding: .75rem; border: 1px solid var(--wb-divider); background: var(--wb-surface); }
+	.history { min-width: 0; padding: .65rem .8rem; }
+	.section-heading { display: flex; justify-content: space-between; gap: 1rem; align-items: start; } .quiet { color: var(--wb-accent-strong); background: transparent; border: 0; padding: .35rem; font-weight: 650; }
 	.geometry form { justify-items: start; margin: .55rem 0 .75rem; }
 	.geometry form > label { width: 100%; }
 	fieldset { display: flex; flex-wrap: wrap; gap: .45rem 1.25rem; width: 100%; margin: 0; padding: .45rem .65rem; border: 1px solid var(--wb-divider); }
@@ -191,5 +188,5 @@
 	table { width: 100%; border-collapse: collapse; }
 	th, td { padding: .45rem; border-bottom: 1px solid var(--wb-divider); text-align: left; overflow-wrap: anywhere; }
 	th { background: var(--wb-surface-subtle); }
-	@media (max-width: 900px) { .export-regions { grid-template-columns: 1fr; } }
+	@media (max-width: 600px) { .geometry { padding: 1rem; } header { display: block; } }
 </style>

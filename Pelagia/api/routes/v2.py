@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
+import math
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -139,6 +143,29 @@ else:
         observations: list[Observation]
         next_after_id: UUID | None
 
+    class ObservationQuery(BaseModel):
+        """Project-wide scientific browse controls for a live or historical scope."""
+
+        model_config = ConfigDict(extra="forbid")
+
+        generation_id: UUID | None = None
+        run_id: UUID | None = None
+        asset_id: UUID | None = None
+        search: str | None = Field(default=None, max_length=256)
+        method: str | None = Field(default=None, max_length=256)
+        sort: Literal["recorded", "area"] = "recorded"
+        cursor: str | None = Field(default=None, max_length=2048)
+        limit: int = Field(default=50, ge=1, le=250)
+
+    class ObservationQueryItem(Observation):
+        asset_id: UUID
+        asset_filename: str
+
+    class ObservationQueryPage(BaseModel):
+        observations: list[ObservationQueryItem]
+        next_cursor: str | None
+        methods: list[str]
+
     class ProfilePreference(BaseModel):
         asset_id: UUID
         revision: int
@@ -176,6 +203,45 @@ else:
                 if 0 <= x < x + w <= width and 0 <= y < y + h <= height:
                     bounds = {"x": x, "y": y, "width": w, "height": h}
         return {**row, "image_width": width, "image_height": height, "bbox_in_crop": bounds}
+
+    def _query_fingerprint(project: UUID, body: ObservationQuery) -> str:
+        scope = {
+            "project_id": str(project),
+            "asset_id": None if body.asset_id is None else str(body.asset_id),
+            "generation_id": None if body.generation_id is None else str(body.generation_id),
+            "run_id": None if body.run_id is None else str(body.run_id),
+            "method": body.method,
+            "search": body.search,
+            "sort": body.sort,
+        }
+        return hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def _decode_query_cursor(cursor: str, *, fingerprint: str, sort: str) -> tuple[tuple[Any, UUID] | None, tuple[float | None, UUID] | None]:
+        try:
+            decoded = base64.urlsafe_b64decode(cursor.encode() + b"=" * (-len(cursor) % 4))
+            payload = json.loads(decoded)
+            if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint or payload.get("sort") != sort:
+                raise ValueError
+            output_id = UUID(payload["id"])
+            if sort == "recorded":
+                recorded = datetime.fromisoformat(payload["recorded"])
+                if recorded.utcoffset() is None:
+                    raise ValueError
+                return (recorded, output_id), None
+            area = payload.get("area")
+            if area is not None and (type(area) not in (int, float) or not math.isfinite(area)):
+                raise ValueError
+            return None, (None if area is None else float(area), output_id)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise HTTPException(status_code=422, detail="Invalid observation query cursor.") from exc
+
+    def _encode_query_cursor(row: dict[str, Any], *, fingerprint: str, sort: str) -> str:
+        payload: dict[str, Any] = {"fingerprint": fingerprint, "sort": sort, "id": str(row["id"])}
+        if sort == "recorded":
+            payload["recorded"] = row["created_at"].isoformat()
+        else:
+            payload["area"] = row["area"]
+        return base64.urlsafe_b64encode(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).decode().rstrip("=")
 
     @router.get("/capabilities", response_model=Capabilities)
     def capabilities() -> Capabilities:
@@ -290,6 +356,51 @@ else:
         return {
             "observations": [_observation_view(row) for row in rows[:limit]],
             "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+    @router.post("/query/observations", response_model=ObservationQueryPage)
+    def query_observations(request: Request, body: ObservationQuery) -> dict[str, Any]:
+        """Browse Production, one exact generation, or the results mapped to a run.
+
+        Production is intentionally live: a later profile promotion can alter a
+        subsequent page. Export workflows must retain their own frozen IDs.
+        """
+        project = _project_id(request)
+        repository = get_repository(request)
+        generations = RefinementGenerationRepository(repository)
+        if body.generation_id is not None and body.run_id is not None:
+            raise HTTPException(status_code=422, detail="Choose either an exact generation or a processing run.")
+        if body.generation_id is not None:
+            generation = generations.get(body.generation_id, project_id=project)
+            if generation is None:
+                raise _missing()
+            if body.asset_id is not None and generation["asset_id"] != body.asset_id:
+                raise _missing()
+        if body.asset_id is not None and repository.get_asset(str(body.asset_id), project_id=str(project)) is None:
+            raise _missing()
+        if body.run_id is not None and ProcessingRunRepository(repository).get(body.run_id, project_id=project) is None:
+            raise _missing()
+        fingerprint = _query_fingerprint(project, body)
+        after_recorded = after_area = None
+        if body.cursor is not None:
+            after_recorded, after_area = _decode_query_cursor(
+                body.cursor, fingerprint=fingerprint, sort=body.sort,
+            )
+        rows = generations.query_outputs(
+            project_id=project, generation_id=body.generation_id, asset_id=body.asset_id,
+            run_id=body.run_id,
+            search=body.search, method=body.method, sort=body.sort,
+            after_recorded=after_recorded, after_area=after_area, limit=body.limit + 1,
+        )
+        page = rows[:body.limit]
+        return {
+            "observations": [_observation_view(row) for row in page],
+            "next_cursor": _encode_query_cursor(page[-1], fingerprint=fingerprint, sort=body.sort)
+            if len(rows) > body.limit else None,
+            "methods": generations.list_output_methods(
+                project_id=project, generation_id=body.generation_id, run_id=body.run_id,
+                asset_id=body.asset_id, search=body.search,
+            ) if body.cursor is None else [],
         }
 
     @router.get("/observations/{observation_id}", response_model=Observation)

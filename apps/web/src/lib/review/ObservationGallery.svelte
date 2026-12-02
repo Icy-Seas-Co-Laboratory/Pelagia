@@ -6,6 +6,7 @@
 	/** The gallery deliberately uses source dimensions, never decoded thumbnail dimensions. */
 	export type GalleryObservation = {
 		id: string;
+		asset_filename?: string;
 		roi_index?: number | null;
 		area: number | null;
 		image_width?: number | null;
@@ -19,6 +20,7 @@
 		focusedId = null,
 		selectedIds,
 		inverted = false,
+		showSources = false,
 		onfocus,
 		onselect,
 		oninspect,
@@ -29,6 +31,7 @@
 		focusedId?: string | null;
 		selectedIds: ReadonlySet<string>;
 		inverted?: boolean;
+		showSources?: boolean;
 		onfocus: (id: string) => void;
 		onselect: (id: string, action: 'toggle' | 'range') => void;
 		oninspect: (id: string) => void;
@@ -166,7 +169,7 @@
 			{#each observations as observation (observation.id)}
 				{@const size = displaySize(observation)}
 				<div class:original-tile={mode === 'original'} class="tile-shell" style={mode === 'original' ? `width:${size.width + 2}px; height:${size.height + 2}px` : undefined}>
-					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onselect={(event) => activateTile(observation, event)} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
+					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onselect={(event) => activateTile(observation, event)} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
 					<input class="select-box" aria-label={`Select ROI ${observation.id}`} type="checkbox" tabindex={keyboardTarget === observation.id ? 0 : -1} checked={selectedIds.has(observation.id)} onclick={(event) => explicitSelection(observation, event)} />
 					{#if mode === 'original' && size.fallback}<span class="dimension-fallback">dimensions unavailable</span>{/if}
 				</div>

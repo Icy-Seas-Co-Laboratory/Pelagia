@@ -239,6 +239,146 @@ class RefinementGenerationRepository:
                 )
                 return cursor.fetchall()
 
+    def query_outputs(
+        self,
+        *,
+        project_id: UUID | str,
+        generation_id: UUID | str | None = None,
+        run_id: UUID | str | None = None,
+        asset_id: UUID | str | None = None,
+        search: str | None = None,
+        method: str | None = None,
+        sort: str = "recorded",
+        after_recorded: tuple[Any, UUID] | None = None,
+        after_area: tuple[float | None, UUID] | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """List immutable observations in one historical or live Production scope.
+
+        The caller validates the scope itself.  With no generation this reads the
+        latest preferred revision for each asset, rather than mixing every
+        historical generation into the project-wide view.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 251:
+            raise ValueError("limit must be between 1 and 251.")
+        if sort not in {"recorded", "area"}:
+            raise ValueError("Unknown observation sort.")
+        source, conditions, params = self._observation_scope(project_id, generation_id, run_id, asset_id, search)
+        if method:
+            conditions.append("rois.refinement_method = %s")
+            params.append(method)
+
+        if sort == "recorded":
+            if after_recorded is not None:
+                conditions.append("(rois.created_at, rois.id) > (%s, %s)")
+                params.extend(after_recorded)
+            order = "rois.created_at, rois.id"
+        else:
+            # A NULL area is always after a measured area. UUID makes ties stable.
+            if after_area is not None:
+                area, output_id = after_area
+                if area is None:
+                    conditions.append("(rois.area IS NULL AND rois.id > %s)")
+                    params.append(output_id)
+                else:
+                    conditions.append(
+                        "(rois.area IS NULL OR rois.area < %s OR (rois.area = %s AND rois.id > %s))"
+                    )
+                    params.extend([area, area, output_id])
+            order = "rois.area DESC NULLS LAST, rois.id"
+
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT rois.id, rois.project_id, rois.generation_id, rois.asset_id,
+                           asset.filename AS asset_filename,
+                           rois.input_candidate_id AS candidate_detection_id, rois.frame_id,
+                           rois.roi_index, rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h,
+                           rois.crop_bbox_x, rois.crop_bbox_y, rois.crop_bbox_w, rois.crop_bbox_h,
+                           rois.area, rois.roi_shape, rois.refinement_method, rois.created_at
+                    FROM {source}
+                    JOIN {self.repository.schema}.raw_assets AS asset
+                      ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
+                    WHERE {' AND '.join(conditions)}
+                    ORDER BY {order} LIMIT %s""",
+                [*params, limit],
+            )
+            return cursor.fetchall()
+
+    def list_output_methods(
+        self,
+        *,
+        project_id: UUID | str,
+        generation_id: UUID | str | None = None,
+        run_id: UUID | str | None = None,
+        asset_id: UUID | str | None = None,
+        search: str | None = None,
+    ) -> list[str]:
+        """Return full-scope method facets without depending on the page window."""
+        source, conditions, params = self._observation_scope(project_id, generation_id, run_id, asset_id, search)
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT DISTINCT rois.refinement_method
+                    FROM {source}
+                    JOIN {self.repository.schema}.raw_assets AS asset
+                      ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
+                    WHERE {' AND '.join(conditions)}
+                    ORDER BY rois.refinement_method""",
+                params,
+            )
+            return [row["refinement_method"] for row in cursor.fetchall()]
+
+    def _observation_scope(
+        self,
+        project_id: UUID | str,
+        generation_id: UUID | str | None,
+        run_id: UUID | str | None,
+        asset_id: UUID | str | None,
+        search: str | None,
+    ) -> tuple[str, list[str], list[Any]]:
+        project = _uuid(project_id, name="project_id")
+        schema = self.repository.schema
+        source = f"{schema}.versioned_refined_rois AS rois"
+        conditions = ["rois.project_id = %s"]
+        params: list[Any] = [project]
+        if asset_id is not None:
+            conditions.append("rois.asset_id = %s")
+            params.append(_uuid(asset_id, name="asset_id"))
+        if generation_id is not None:
+            conditions.append("rois.generation_id = %s")
+            params.append(_uuid(generation_id, name="generation_id"))
+        elif run_id is not None:
+            source += f""" JOIN {schema}.refinement_run_results AS result
+                ON result.project_id = rois.project_id AND result.asset_id = rois.asset_id
+                AND result.generation_id = rois.generation_id"""
+            conditions.append("result.processing_run_id = %s")
+            params.append(_uuid(run_id, name="run_id"))
+        else:
+            source += f""" JOIN (
+                SELECT DISTINCT ON (asset_id) asset_id, generation_id
+                FROM {schema}.preferred_refinement_revisions
+                WHERE project_id = %s
+                ORDER BY asset_id, revision DESC
+            ) AS preferred ON preferred.asset_id = rois.asset_id
+                AND preferred.generation_id = rois.generation_id"""
+            params.insert(0, project)
+
+        needle = search.strip() if search else ""
+        if needle:
+            matches = ["strpos(lower(asset.filename), lower(%s)) > 0",
+                       "strpos(lower(rois.refinement_method), lower(%s)) > 0"]
+            params.extend([needle, needle])
+            try:
+                identifier = UUID(needle)
+            except ValueError:
+                if needle.isascii() and needle.isdecimal() and len(needle) <= 10 and int(needle) <= 2_147_483_647:
+                    matches.append("rois.roi_index = %s")
+                    params.append(int(needle))
+            else:
+                matches.append("(rois.id = %s OR rois.frame_id = %s)")
+                params.extend([identifier, identifier])
+            conditions.append(f"({' OR '.join(matches)})")
+        return source, conditions, params
+
     def list_output_geometry(
         self, generation_id: UUID, *, project_id: UUID, limit: int, observation_ids: Sequence[UUID] | None = None,
     ) -> list[dict[str, Any]]:

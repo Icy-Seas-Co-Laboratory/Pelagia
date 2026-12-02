@@ -101,11 +101,13 @@ from its run to review the exact result. Earlier generations retain their IDs.
 
 ### Review observations
 
-Open a Production source from the filter rail, or follow a link from Process
-to review a specific retained generation. The toolbar distinguishes preferred
-from retained results. Search by ID, ROI index, or method, filter by method,
-and sort by list order or area. These controls apply to the loaded observations.
-Load more results when available.
+Review opens on the project's Production observations across all preferred
+sources. Narrow to one source in the filter rail, or follow a link from Process
+to review a run's results or a specific retained generation. The toolbar names
+the scientific scope. Search by source name, exact observation or frame UUID,
+ROI index, or method. Filter by method and sort by record order or area. The
+server applies these controls across the chosen scope and returns more results
+by cursor. The toolbar count reports the records loaded so far.
 
 Fit tiles show the full ROI within a uniform cell. Original pixels preserves each
 crop's source dimensions at the selected scale. Items without verified native
@@ -139,6 +141,8 @@ a generation UUID in Export. Choose **Selected ROIs** or **Whole generation**.
 The selection is available in the signed-in tab. The generation total appears
 when the backend supplies the count. A selected-export link opened in a fresh
 session requires a new selection or an explicit switch to Whole generation.
+Project-wide Review can send a selection from one loaded generation into the
+current geometry export. Multi-generation data products remain open.
 
 **Preview geometry** shows the observation total, missing area values, and
 area bins in square pixels. **Download geometry ZIP** exports that same scope

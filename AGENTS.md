@@ -19,6 +19,8 @@ unless tests, benchmarks, or current documentation support them.
   visual work in the running app with representative imagery in light and
   dark themes, plus browser interaction and viewport checks. Record any
   acceptance checks that remain unverified.
+- Keep the [v2 requirements tracker](docs/v2/requirements-tracker.md) and
+  [PelagiaView parity matrix](docs/v2/ui-audit.md) current at each milestone.
 
 ## Work efficiently
 

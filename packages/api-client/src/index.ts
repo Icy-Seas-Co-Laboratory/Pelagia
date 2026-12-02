@@ -73,6 +73,10 @@ export class PelagiaClient {
     return this.request(`/v2/generations/${encodeURIComponent(id)}/observations${suffix}`, { signal });
   }
 
+  queryObservations(query: Schema['ObservationQuery'], signal?: AbortSignal): Promise<Schema['ObservationQueryPage']> {
+    return this.request('/v2/query/observations', { method: 'POST', body: JSON.stringify(query), signal });
+  }
+
   async observationImage(id: string, kind: 'roi' | 'mask' = 'roi', signal?: AbortSignal): Promise<Blob> {
     return (await this.response(`/v2/observations/${encodeURIComponent(id)}/image?kind=${kind}`, { signal })).blob();
   }

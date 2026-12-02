@@ -44,6 +44,21 @@ from the job's terminal acknowledgment. Pause, resume, cancel, and retry only
 affect jobs created by the requested run. Production promotion requires manager
 access and the expected per-asset revision. Other writes require editor access.
 
+`POST /v2/query/observations` serves the observation workbench. Project scope
+comes from the authenticated session. The default uses the current Production
+generation for each asset. `asset_id` narrows that scope to a source, and
+`generation_id` names one exact generation. `run_id` uses the results mapped to
+that run, including reused generations. A run and exact generation are mutually
+exclusive.
+
+`search` matches source name or refinement method text, an exact observation
+or frame UUID, or an ROI index. `method` filters by exact refinement method.
+`sort` supports `recorded` (publication timestamp, then UUID) and `area`
+(descending square pixels, missing values last, then UUID). The first page
+returns method facets for the scope and search. Use `next_cursor` with the same
+query for subsequent pages. Production is a live view and promotions may
+change later pages. Reproducible operations require exact selection membership.
+
 For a published generation, `GET /v2/generations/{id}/geometry-count` returns
 the count for the entire generation. The existing GET requests to
 `geometry-summary` and `geometry-export` keep their whole-generation scope.

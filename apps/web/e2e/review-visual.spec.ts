@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 const project = process.env.PELAGIA_REVIEW_PROJECT_KEY;
 const generation = process.env.PELAGIA_REVIEW_GENERATION_ID;
+const offPage = process.env.PELAGIA_REVIEW_OFF_PAGE_ID;
 const captureDirectory = process.env.PELAGIA_REVIEW_SCREENSHOTS;
 const baseline = process.env.PELAGIA_REVIEW_BASELINE === '1';
 
@@ -39,7 +40,21 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await signIn(page);
 	// Use client-side navigation so the in-memory authenticated workspace is
 	// retained. A hard browser navigation intentionally starts a fresh session.
-	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
+	const source = page.getByRole('row').filter({ hasText: 'microscopy-validation-frame.png' });
+	await source.getByRole('checkbox').check();
+	await setTheme(page, 'dark');
+	await capture(page, 'process-dark-1440x900-basket');
+	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
+	await nav.getByRole('link', { name: 'Import' }).click();
+	await expect(page.getByRole('heading', { name: 'Import sources' })).toBeVisible();
+	await page.getByRole('button', { name: 'import', exact: true }).click();
+	await page.getByRole('button', { name: 'Use microscopy-sequence' }).click();
+	await page.getByRole('button', { name: 'Preview source' }).click();
+	await expect(page.getByRole('heading', { name: 'Verified preview' })).toBeVisible();
+	await capture(page, 'import-dark-1440x900');
+	await nav.getByRole('link', { name: 'Process' }).click();
+	await expect(source.getByRole('checkbox')).toBeChecked();
+	await source.getByRole('link', { name: 'View preferred' }).click();
 	await expect(page.getByRole('heading', { name: 'Retained ROIs' })).toBeVisible();
 	await expect(page.getByRole('region', { name: 'ROI gallery', exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: /^ROI / }).first()).toBeVisible();
@@ -183,6 +198,8 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await expect(page.getByRole('radio', { name: 'Whole generation (36)' })).toBeVisible();
 	await page.getByRole('button', { name: 'Preview geometry' }).click();
 	await expect(page.getByText('1 observation. 0 missing area values.')).toBeVisible();
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await capture(page, 'export-dark-1280x800-selected');
 	const zip = page.waitForEvent('download');
 	await page.getByRole('button', { name: 'Download geometry ZIP' }).click();
 	const selectedExport = await zip;
@@ -215,4 +232,58 @@ test('scientific Review workbench baseline visual capture', async ({ page }) => 
 	await capture(page, 'baseline-light-1280x800');
 	await setTheme(page, 'dark');
 	await capture(page, 'baseline-dark-1280x800');
+});
+
+test('scientific Review workbench searches the whole Production project', async ({ page }) => {
+	test.skip(baseline || !offPage, 'Requires the two-asset microscopy fixture.');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	let queryRequests = 0;
+	page.on('request', (request) => {
+		if (request.url().endsWith('/v2/query/observations')) queryRequests += 1;
+	});
+	const started = performance.now();
+	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
+	await expect(page).toHaveURL(new RegExp(`/projects/${project}/review$`));
+	await expect(page.getByRole('heading', { name: 'Project observations' })).toBeVisible();
+	const tiles = page.getByRole('region', { name: 'ROI gallery', exact: true }).getByRole('button', { name: /^ROI / });
+	await expect(tiles).toHaveCount(50);
+	await page.getByRole('region', { name: 'ROI gallery', exact: true }).locator('img').first().evaluate(async (image) => {
+		await (image as HTMLImageElement).decode();
+	});
+	const firstCropMs = Math.round(performance.now() - started);
+	await expect(page.getByRole('button', { name: `ROI ${offPage}`, exact: true })).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'ROI gallery', exact: true }).getByText('microscopy-validation-frame.png').first()).toBeVisible();
+	await expect(page.getByRole('region', { name: 'ROI gallery' }).getByText('diatoms-mosaic-mirrored.png').first()).toBeVisible();
+	await setTheme(page, 'light');
+	await capture(page, 'project-review-light-1440x900');
+	await setTheme(page, 'dark');
+	await capture(page, 'project-review-dark-1440x900');
+	const requestsBeforeSwitch = queryRequests;
+	await page.getByRole('button', { name: 'Table', exact: true }).click();
+	await expect(page.getByRole('table', { name: 'Observation table' })).toBeVisible();
+	await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+	await expect(tiles).toHaveCount(50);
+	expect(queryRequests).toBe(requestsBeforeSwitch);
+	await page.getByRole('button', { name: 'Load more observations' }).click();
+	await expect(tiles).toHaveCount(100);
+
+	const searchStarted = performance.now();
+	await page.getByLabel('Search observations').fill(offPage!);
+	await expect(tiles).toHaveCount(1);
+	await expect(page.getByRole('button', { name: `ROI ${offPage}`, exact: true })).toBeVisible();
+	console.log(`240-ROI loopback fixture, first decoded crop ${firstCropMs} ms, off-page UUID search ${Math.round(performance.now() - searchStarted)} ms including debounce`);
+	await page.getByRole('button', { name: 'Clear filters' }).click();
+	await page.getByLabel('Production source').selectOption({ label: 'microscopy-validation-frame.png' });
+	await expect(page).toHaveURL(/\?asset=/);
+	await expect(tiles).toHaveCount(36);
+	await page.getByLabel('Sort observations', { exact: true }).selectOption('area');
+	await page.getByRole('button', { name: 'Table', exact: true }).click();
+	const table = page.getByRole('table', { name: 'Observation table' });
+	await expect(table.getByRole('row')).toHaveCount(37);
+	await expect.poll(async () => {
+		const result = await table.locator('tbody td:last-child').allTextContents();
+		const areas = result.map(Number);
+		return areas.length === 36 && areas.every((area, index) => Number.isFinite(area) && (index === 0 || areas[index - 1] >= area));
+	}).toBe(true);
 });

@@ -2,6 +2,7 @@
 	import type { Schema } from '@pelagia/api-client';
 	import { untrack } from 'svelte';
 	import { getWorkspace } from '#lib/workspace.svelte';
+	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
 
 	type SourceKind = NonNullable<Schema['SourcePreviewRequest']['kind']>;
 	type PreviewInput = { sourcePath: string; kind: SourceKind };
@@ -24,6 +25,7 @@
 	let browserError = $state<string | null>(null);
 	let scopeVersion = 0;
 	let browserVersion = 0;
+	let inspectorOpen = $state(true);
 	const mayRegister = $derived(['editor', 'manager', 'admin'].includes(workspace.project?.role ?? ''));
 
 	const previewMatchesForm = $derived(
@@ -74,6 +76,7 @@
 		if (registering) return;
 		sourcePath = path;
 		clearPreview();
+		inspectorOpen = true;
 	}
 
 	async function inspect(): Promise<void> {
@@ -150,64 +153,95 @@
 
 <svelte:head><title>Import source · Pelagia</title></svelte:head>
 
-<main>
-	<header><p class="eyebrow">Source registration</p><h1>Register a server-side source</h1><p>Preview calculates a checksum. Registration records the acquisition source only; frame extraction is a separate later action.</p></header>
+<section class="import-workbench" aria-label="Import">
 	{#if !workspace.client || !workspace.project}
 		<p class="state">Sign in and select a project to register a source.</p>
 	{:else if !mayRegister}
 		<p class="state">An editor or manager can register sources for this project.</p>
 	{:else}
-		<div class="import-layout">
-			<section class="panel source-browser" aria-labelledby="browser-title">
-				<div class="section-heading"><div><p class="eyebrow">Configured locations</p><h2 id="browser-title">Choose a source</h2></div><button class="quiet" type="button" disabled={browserLoading} onclick={() => void browse(browser?.directory ?? undefined)}>Refresh</button></div>
+		<WorkbenchPanes mode="import" bind:inspectorOpen>
+			{#snippet inspector()}
+				<section class="inspector" aria-label="Source registration">
+					<div class="section-heading"><h2>Registration</h2><button class="quiet" type="button" aria-label="Close registration" onclick={() => inspectorOpen = false}>×</button></div>
+					<label>Server path <input bind:value={sourcePath} disabled={registering} placeholder="Choose a source or enter a path" autocomplete="off" /></label>
+					<label>Known source type <select bind:value={kind} disabled={registering}><option value="auto">Detect automatically</option><option value="video">Video</option><option value="image_sequence">Image sequence</option></select></label>
+					<button class="primary" type="button" disabled={!sourcePath.trim() || loadingPreview} onclick={() => void inspect()}>{loadingPreview ? 'Inspecting…' : 'Preview source'}</button>
+					{#if error}<p class="error" role="alert">{error}</p>{/if}
+					{#if preview}
+						<section class="preview" aria-live="polite">
+							<h2>Verified preview</h2>
+							<dl><div><dt>File</dt><dd>{preview.filename}</dd></div><div><dt>Type</dt><dd>{preview.kind}</dd></div><div><dt>Size</dt><dd>{formatBytes(preview.size_bytes)}</dd></div><div><dt>Checksum</dt><dd><code>{preview.checksum}</code></dd></div><div><dt>Items</dt><dd>{preview.media_count}</dd></div></dl>
+							{#if preview.warnings.length}<ul>{#each preview.warnings as warning}<li>{warning}</li>{/each}</ul>{/if}
+							<button class="primary" type="button" disabled={registering || !previewMatchesForm} onclick={() => void register()}>{registering ? 'Registering…' : 'Confirm registration'}</button>
+						</section>
+					{/if}
+					{#if result}
+						<section class="preview"><h2>Source registered</h2><dl><div><dt>Acquisition run</dt><dd><code>{result.run_id}</code></dd></div><div><dt>Asset</dt><dd><code>{result.asset_id}</code></dd></div><div><dt>Extraction jobs</dt><dd>{result.job_count}</dd></div></dl></section>
+					{/if}
+				</section>
+			{/snippet}
+			<section class="source-browser" aria-labelledby="source-title">
+				<header class="section-heading">
+					<h1 id="source-title">Import sources</h1>
+					<div class="pane-actions">
+						<button class="quiet" type="button" disabled={browserLoading} onclick={() => void browse(browser?.directory ?? undefined)}>Refresh</button>
+						{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Open registration</button>{/if}
+					</div>
+				</header>
+				{#if browser?.roots.length}
+					<div class="roots" aria-label="Configured import roots">{#each browser.roots as root}<button class:chosen={browser.directory === root.path} type="button" onclick={() => void browse(root.path)}>{root.label}</button>{/each}</div>
+				{/if}
 				{#if browserLoading}<p class="state">Reading configured import locations…</p>{/if}
 				{#if browserError}<p class="error" role="alert">{browserError}</p>{/if}
 				{#if browser?.directory}
 					<div class="browser-path"><code>{browser.directory}</code>{#if browser.parent_directory}<button class="quiet" type="button" onclick={() => void browse(browser?.parent_directory ?? undefined)}>Up one folder</button>{/if}<button class="quiet" type="button" onclick={() => chooseSource(browser?.directory ?? '')}>Use this folder</button></div>
+					{#if !browser.entries.length && !browserLoading}<p class="state">No visible sources or folders are available here.</p>{/if}
 				{/if}
-				{#if browser?.roots.length}
-					<div class="roots" aria-label="Configured import roots">{#each browser.roots as root}<button class:chosen={browser.directory === root.path} type="button" onclick={() => void browse(root.path)}>{root.label}</button>{/each}</div>
+				{#if browser?.entries.length}
+					<ul class="browser-entries">
+						{#each browser.entries as entry (entry.name)}
+							<li><button type="button" onclick={() => entry.is_directory ? void browse(entry.path) : chooseSource(entry.path)}><span class="entry-icon" aria-hidden="true">{entry.is_directory ? '▸' : '•'}</span><span>{entry.name}</span><small>{entry.is_directory ? 'Folder' : entry.size_bytes == null ? 'File' : formatBytes(entry.size_bytes)}</small></button>{#if entry.is_directory}<button class="use-folder quiet" type="button" aria-label={`Use ${entry.name}`} onclick={() => chooseSource(entry.path)}>Use</button>{/if}</li>
+						{/each}
+					</ul>
 				{/if}
-				{#if browser?.directory && !browser.entries.length && !browserLoading}<p class="state">No visible sources or folders are available here.</p>{/if}
-				{#if browser?.entries.length}<ul class="browser-entries">{#each browser.entries as entry (entry.name)}<li><button type="button" onclick={() => entry.is_directory ? void browse(entry.path) : chooseSource(entry.path)}><span class="entry-icon" aria-hidden="true">{entry.is_directory ? '▸' : '•'}</span><span>{entry.name}</span><small>{entry.is_directory ? 'Folder' : entry.size_bytes == null ? 'File' : formatBytes(entry.size_bytes)}</small></button>{#if entry.is_directory}<button class="use-folder quiet" type="button" aria-label={`Use ${entry.name}`} onclick={() => chooseSource(entry.path)}>Use</button>{/if}</li>{/each}</ul>{/if}
 				{#if browser?.truncated}<p class="state">This directory list is limited. Open a folder to narrow it or enter a known path.</p>{/if}
 			</section>
-
-			<section class="panel source-form" aria-labelledby="source-title">
-				<p class="eyebrow">Source registration</p><h2 id="source-title">Verify before registering</h2>
-				<label>Server path <input bind:value={sourcePath} disabled={registering} placeholder="Choose a configured source or enter a path" autocomplete="off" /></label>
-				<label>Known source type <select bind:value={kind} disabled={registering}><option value="auto">Detect automatically</option><option value="video">Video</option><option value="image_sequence">Image sequence</option></select></label>
-				<button class="primary" type="button" disabled={!sourcePath.trim() || loadingPreview} onclick={() => void inspect()}>{loadingPreview ? 'Inspecting…' : 'Preview source'}</button>
-			</section>
-		</div>
+		</WorkbenchPanes>
 	{/if}
-
-	{#if error}<p class="error" role="alert">{error}</p>{/if}
-	{#if preview}
-		<section class="panel preview" aria-live="polite"><h2>Verified preview</h2>
-			<dl><div><dt>File</dt><dd>{preview.filename}</dd></div><div><dt>Type</dt><dd>{preview.kind}</dd></div><div><dt>Size</dt><dd>{formatBytes(preview.size_bytes)}</dd></div><div><dt>Checksum</dt><dd><code>{preview.checksum}</code></dd></div><div><dt>Items</dt><dd>{preview.media_count}</dd></div></dl>
-			{#if preview.warnings.length}<ul>{#each preview.warnings as warning}<li>{warning}</li>{/each}</ul>{/if}
-			<button class="primary" type="button" disabled={registering || !previewMatchesForm} onclick={() => void register()}>{registering ? 'Registering…' : 'Confirm registration'}</button>
-		</section>
-	{/if}
-	{#if result}
-		<section class="panel success" aria-live="polite"><h2>Source registered</h2><dl><div><dt>Acquisition run</dt><dd><code>{result.run_id}</code></dd></div><div><dt>Asset</dt><dd><code>{result.asset_id}</code></dd></div><div><dt>Extraction jobs</dt><dd>{result.job_count}</dd></div></dl></section>
-	{/if}
-</main>
+</section>
 
 <style>
-	main { max-width: 1180px; margin: 0 auto; padding: clamp(1rem, 3vw, 2rem); color: var(--wb-text, #182329); }
-	header > p { max-width: 48rem; color: var(--wb-text-secondary, #52636a); } h1, h2, p { margin-top: 0; } h1 { margin-bottom: .35rem; } h2 { font-size: 1.05rem; }
-	.eyebrow { color: var(--wb-accent, #197997); font-size: .78rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; margin-bottom: .4rem; }
-	.import-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(18rem, .7fr); gap: 1rem; margin-top: 1.25rem; }
-	.panel, .state, .error { padding: 1rem; border: 1px solid var(--wb-divider-strong, #ced8da); border-radius: var(--wb-radius-overlay, .5rem); background: var(--wb-surface, #fff); }
-	.panel label { display: grid; gap: .4rem; margin: .9rem 0; font-size: .9rem; font-weight: 600; }
-	.section-heading { display: flex; justify-content: space-between; gap: 1rem; align-items: start; } .section-heading h2 { margin-bottom: 0; }
-	.quiet { color: var(--wb-accent-strong, #125f77); background: transparent; border: 0; padding: .35rem; font-weight: 650; }
-	.browser-path { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; padding: .65rem 0; border-bottom: 1px solid var(--wb-divider, #d9e3e6); } .browser-path code { flex: 1 1 14rem; overflow-wrap: anywhere; }
-	.roots { display: flex; flex-wrap: wrap; gap: .45rem; margin: .75rem 0; } .roots button { color: var(--wb-text, #182329); border-color: var(--wb-divider-strong, #bdcdd1); background: var(--wb-surface-subtle, #f7fafb); } .roots button.chosen { color: var(--wb-accent-strong, #125f77); border-color: var(--wb-accent, #197997); background: var(--wb-accent-soft, #e4f2f5); }
-	.browser-entries { max-height: 27rem; margin: .5rem 0 0; padding: 0; overflow: auto; list-style: none; border-top: 1px solid var(--wb-divider, #d9e3e6); } .browser-entries li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--wb-divider, #d9e3e6); } .browser-entries li > button:first-child { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) auto; align-items: center; gap: .45rem; width: 100%; color: var(--wb-text, #182329); border: 0; border-radius: 0; background: transparent; text-align: left; } .browser-entries li > button:first-child:hover { background: var(--wb-accent-soft, #e4f2f5); } .browser-entries span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .browser-entries small { color: var(--wb-text-muted, #76898f); } .entry-icon { color: var(--wb-accent, #197997); }
-	dl { display: grid; gap: .55rem; } dl div { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: .75rem; } dt { color: var(--wb-text-secondary, #52636a); } dd { margin: 0; overflow-wrap: anywhere; } code { font-size: .82em; overflow-wrap: anywhere; }
-	.preview, .success, .error { margin-top: 1.25rem; } .preview ul { color: var(--wb-warn, #9a681c); padding-left: 1.25rem; } .success { border-color: var(--wb-good, #267a5c); } .error { color: var(--wb-bad, #a4433b); border-color: var(--wb-bad, #a4433b); }
-	@media (max-width: 800px) { .import-layout { grid-template-columns: 1fr; } } @media (max-width: 600px) { main { padding: 1rem; } dl div { grid-template-columns: 1fr; gap: .15rem; } .browser-entries li > button:first-child { grid-template-columns: 1.25rem minmax(0, 1fr); } .browser-entries small { grid-column: 2; } }
+	.import-workbench { height: 100%; min-height: 0; }
+	.source-browser { height: 100%; overflow: auto; }
+	.section-heading, .pane-actions { display: flex; align-items: center; gap: .5rem; }
+	.section-heading { justify-content: space-between; }
+	header { padding: .5rem .75rem; border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface); }
+	h1, h2 { margin: 0; font-size: var(--wb-font-heading); }
+	.inspector { padding: .65rem .8rem; }
+	.inspector label { min-width: 0; margin: .75rem 0; }
+	.inspector :is(input, select) { width: 100%; min-width: 0; }
+	.preview { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--wb-divider); }
+	.state, .error { margin: .75rem; }
+	.inspector .error { margin-inline: 0; }
+	.error { color: var(--wb-bad); }
+	.quiet { color: var(--wb-accent-strong); background: transparent; border-color: var(--wb-divider-strong); }
+	.browser-path, .roots { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; padding: .55rem .75rem; }
+	.browser-path { border-bottom: 1px solid var(--wb-divider); }
+	.browser-path code { flex: 1 1 12rem; overflow-wrap: anywhere; }
+	.roots button { color: var(--wb-text); border-color: var(--wb-divider-strong); background: var(--wb-surface-subtle); }
+	.roots button.chosen { color: var(--wb-accent-strong); border-color: var(--wb-accent); background: var(--wb-accent-soft); }
+	.browser-entries { margin: 0; padding: 0; list-style: none; }
+	.browser-entries li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--wb-divider); }
+	.browser-entries li > button:first-child { display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto; align-items: center; gap: .45rem; color: var(--wb-text); border: 0; border-radius: 0; background: transparent; text-align: left; }
+	.browser-entries li > button:first-child:hover { background: var(--wb-accent-soft); }
+	.browser-entries span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.browser-entries small { color: var(--wb-text-muted); }
+	.browser-entries .use-folder { margin: .2rem .75rem .2rem 0; }
+	.entry-icon { color: var(--wb-accent); }
+	dl { display: grid; gap: .45rem; }
+	dl div { display: grid; grid-template-columns: 4.75rem minmax(0, 1fr); gap: .5rem; }
+	dt { color: var(--wb-text-secondary); }
+	dd { margin: 0; overflow-wrap: anywhere; }
+	code { font-size: .82em; }
+	.inspector ul { color: var(--wb-warn); padding-left: 1.25rem; }
 </style>

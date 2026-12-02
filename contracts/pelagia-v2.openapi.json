@@ -680,6 +680,261 @@
         "title": "ObservationPage",
         "type": "object"
       },
+      "ObservationQuery": {
+        "additionalProperties": false,
+        "description": "Project-wide scientific browse controls for a live or historical scope.",
+        "properties": {
+          "asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "generation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Id"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 250.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          },
+          "sort": {
+            "default": "recorded",
+            "enum": [
+              "recorded",
+              "area"
+            ],
+            "title": "Sort",
+            "type": "string"
+          }
+        },
+        "title": "ObservationQuery",
+        "type": "object"
+      },
+      "ObservationQueryItem": {
+        "properties": {
+          "area": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Area"
+          },
+          "asset_filename": {
+            "title": "Asset Filename",
+            "type": "string"
+          },
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "bbox_h": {
+            "title": "Bbox H",
+            "type": "integer"
+          },
+          "bbox_in_crop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CropRegion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bbox_w": {
+            "title": "Bbox W",
+            "type": "integer"
+          },
+          "bbox_x": {
+            "title": "Bbox X",
+            "type": "integer"
+          },
+          "bbox_y": {
+            "title": "Bbox Y",
+            "type": "integer"
+          },
+          "candidate_detection_id": {
+            "format": "uuid",
+            "title": "Candidate Detection Id",
+            "type": "string"
+          },
+          "frame_id": {
+            "format": "uuid",
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "generation_id": {
+            "format": "uuid",
+            "title": "Generation Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "image_height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Height"
+          },
+          "image_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Width"
+          },
+          "refinement_method": {
+            "title": "Refinement Method",
+            "type": "string"
+          },
+          "roi_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Index"
+          }
+        },
+        "required": [
+          "id",
+          "generation_id",
+          "candidate_detection_id",
+          "frame_id",
+          "bbox_x",
+          "bbox_y",
+          "bbox_w",
+          "bbox_h",
+          "area",
+          "refinement_method",
+          "asset_id",
+          "asset_filename"
+        ],
+        "title": "ObservationQueryItem",
+        "type": "object"
+      },
+      "ObservationQueryPage": {
+        "properties": {
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Methods",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/ObservationQueryItem"
+            },
+            "title": "Observations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "observations",
+          "next_cursor",
+          "methods"
+        ],
+        "title": "ObservationQueryPage",
+        "type": "object"
+      },
       "PayloadVerificationReport": {
         "properties": {
           "checked_payload_count": {
@@ -2699,6 +2954,48 @@
           }
         },
         "summary": "Current Project",
+        "tags": [
+          "v2"
+        ]
+      }
+    },
+    "/v2/query/observations": {
+      "post": {
+        "description": "Browse Production, one exact generation, or the results mapped to a run.\n\nProduction is intentionally live: a later profile promotion can alter a\nsubsequent page. Export workflows must retain their own frozen IDs.",
+        "operationId": "query_observations_v2_query_observations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationQueryPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Query Observations",
         "tags": [
           "v2"
         ]
