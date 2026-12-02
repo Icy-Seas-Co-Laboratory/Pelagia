@@ -72,6 +72,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Source
+         * @description Freeze a checked source into an acquisition run with no worker jobs.
+         */
+        post: operations["register_source_v2_imports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/imports/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Source */
+        post: operations["preview_source_v2_imports_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/observations/{observation_id}": {
         parameters: {
             query?: never;
@@ -446,6 +483,78 @@ export interface components {
             /** Targets */
             targets: components["schemas"]["Target"][];
         };
+        /** SourcePreview */
+        SourcePreview: {
+            /** Checksum */
+            checksum: string;
+            /**
+             * Checksum Status
+             * @constant
+             */
+            checksum_status: "computed";
+            /** Filename */
+            filename: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "video" | "image_sequence";
+            /** Media Count */
+            media_count: number;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Warnings */
+            warnings: string[];
+        };
+        /** SourcePreviewRequest */
+        SourcePreviewRequest: {
+            /**
+             * Kind
+             * @default auto
+             * @enum {string}
+             */
+            kind: "auto" | "video" | "image_sequence";
+            /** Source Path */
+            source_path: string;
+        };
+        /** SourceRegistration */
+        SourceRegistration: {
+            /**
+             * Asset Id
+             * Format: uuid
+             */
+            asset_id: string;
+            /**
+             * Job Count
+             * @default 0
+             * @constant
+             */
+            job_count: 0;
+            preview: components["schemas"]["SourcePreview"];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+        };
+        /** SourceRegistrationRequest */
+        SourceRegistrationRequest: {
+            /** Checksum */
+            checksum: string;
+            /**
+             * Kind
+             * @default auto
+             * @enum {string}
+             */
+            kind: "auto" | "video" | "image_sequence";
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+            /** Source Path */
+            source_path: string;
+        };
         /** SubmitRun */
         SubmitRun: {
             /** Asset Ids */
@@ -605,6 +714,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObservationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_source_v2_imports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceRegistrationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceRegistration"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_source_v2_imports_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourcePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourcePreview"];
                 };
             };
             /** @description Validation Error */

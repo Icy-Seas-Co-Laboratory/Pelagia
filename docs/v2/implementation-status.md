@@ -22,7 +22,7 @@ Two full-suite attempts were stopped after a SQLite thread-isolation test hung d
 | 1. Versioned products and declarative runs | Identity refinement verified | Generalize to the remaining production stages and migrate legacy lineage. |
 | 2. API and frozen selections | Identity-refinement contract verified | Extend query selections, pipeline capabilities, and notification support. |
 | 3. Persistent workspace | Process-to-Review browser flow verified | Expand shared data ownership, stage summaries, and mode parity. |
-| 4. Import and Process | Pending | Port source discovery, registration and processing controls against tested services. |
+| 4. Import and Process | Source registration verified | Add immutable source staging, extraction orchestration, collections, and preset workflows. |
 | 5. Review and datasets | Pending | Unify curation and Registry while preserving reviewed identities and frozen revisions. |
 | 6. Analytical exports | Pending | Reuse query and transformation semantics and pin reproducible inputs. |
 | 7. Storage and archive | Pending | Verify full project round-trip and shared payload retention before enabling detach. |
@@ -76,3 +76,16 @@ refinement, and the selected ROI PNG in Review. Both `npm run check -w
 @pelagia/web` and `npm run build -w @pelagia/web` passed on Node 24.5.0.
 
 [Workspace setup](workspace.md)
+
+## Phase 4 checkpoint
+
+Import previews one server-side video or image sequence within configured
+source roots and records a server-computed checksum. Registration compares the
+checksum against the preview, creates a distinct acquisition run and asset,
+and leaves extraction separate. Request retries resolve the committed IDs
+even when the source later becomes unavailable. The versioned run controls
+operate on the jobs created for that run.
+
+`./scripts/test_with_postgres.sh -q tests/test_v2_source_registration.py
+tests/test_api_v2.py` passed 5 tests, including checksum drift, scoped request
+replay, and rejection of an image-sequence child outside configured roots.

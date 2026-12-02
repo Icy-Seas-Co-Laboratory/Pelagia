@@ -27,6 +27,10 @@ the existing PelagiaView deployment.
 
 ## Available workflows
 
+Import previews and registers one server-side video or image sequence.
+Registration checks the preview checksum and creates acquisition and asset
+identities. Frame extraction remains a separate operation.
+
 Process browses the current project, queues a versioned refinement run, and
 reports per-generation publication and job status. Its run links open retained
 observations in Review. The focused inspector fetches an authenticated image on

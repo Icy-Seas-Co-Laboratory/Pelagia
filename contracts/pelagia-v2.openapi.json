@@ -510,6 +510,154 @@
         "title": "RunTargets",
         "type": "object"
       },
+      "SourcePreview": {
+        "properties": {
+          "checksum": {
+            "title": "Checksum",
+            "type": "string"
+          },
+          "checksum_status": {
+            "const": "computed",
+            "title": "Checksum Status",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "video",
+              "image_sequence"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "media_count": {
+            "minimum": 0.0,
+            "title": "Media Count",
+            "type": "integer"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "filename",
+          "kind",
+          "size_bytes",
+          "checksum",
+          "checksum_status",
+          "media_count",
+          "warnings"
+        ],
+        "title": "SourcePreview",
+        "type": "object"
+      },
+      "SourcePreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "video",
+              "image_sequence"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "source_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Source Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path"
+        ],
+        "title": "SourcePreviewRequest",
+        "type": "object"
+      },
+      "SourceRegistration": {
+        "properties": {
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "job_count": {
+            "const": 0,
+            "default": 0,
+            "title": "Job Count",
+            "type": "integer"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/SourcePreview"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "asset_id",
+          "preview"
+        ],
+        "title": "SourceRegistration",
+        "type": "object"
+      },
+      "SourceRegistrationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "checksum": {
+            "maxLength": 71,
+            "minLength": 71,
+            "title": "Checksum",
+            "type": "string"
+          },
+          "kind": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "video",
+              "image_sequence"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "source_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Source Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path",
+          "request_id",
+          "checksum"
+        ],
+        "title": "SourceRegistrationRequest",
+        "type": "object"
+      },
       "SubmitRun": {
         "additionalProperties": false,
         "properties": {
@@ -820,6 +968,91 @@
         "summary": "Observations",
         "tags": [
           "v2"
+        ]
+      }
+    },
+    "/v2/imports": {
+      "post": {
+        "description": "Freeze a checked source into an acquisition run with no worker jobs.",
+        "operationId": "register_source_v2_imports_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceRegistrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceRegistration"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register Source",
+        "tags": [
+          "v2",
+          "v2-imports"
+        ]
+      }
+    },
+    "/v2/imports/preview": {
+      "post": {
+        "operationId": "preview_source_v2_imports_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourcePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourcePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Source",
+        "tags": [
+          "v2",
+          "v2-imports"
         ]
       }
     },

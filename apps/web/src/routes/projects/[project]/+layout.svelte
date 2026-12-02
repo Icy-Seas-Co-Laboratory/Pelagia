@@ -6,7 +6,7 @@
 	let { children } = $props();
 	const workspace = getWorkspace();
 	let menuOpen = $state(false);
-	const modes = ['process', 'review', 'export'];
+	const modes = ['import', 'process', 'review', 'export'];
 
 	$effect(() => {
 		if (!workspace.client || !workspace.project) {

@@ -2152,6 +2152,7 @@ class PostgresRepository:
         planned_run: PlannedRun,
         *,
         project_id: str | None = None,
+        _connection=None,
     ) -> dict[str, Any]:
         manifest = planned_run.manifest
         schema = self.schema
@@ -2160,7 +2161,7 @@ class PostgresRepository:
             "register_planned_run",
         )
 
-        with self.connect() as connection:
+        with self._operation_connection(_connection) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     f"""
@@ -2254,8 +2255,6 @@ class PostgresRepository:
                             "depends_on": list(job.depends_on),
                         },
                     )
-
-            connection.commit()
 
         return {"run": run_row, "asset_count": len(manifest.assets), "job_count": len(planned_run.jobs)}
 
