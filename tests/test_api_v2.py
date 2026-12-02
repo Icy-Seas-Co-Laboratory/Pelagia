@@ -1,5 +1,6 @@
 """Exercise the v2 contract with real authorization, persistence and worker execution."""
 
+from struct import unpack
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -36,6 +37,7 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     assert [item["id"] for item in asset_page["assets"]] == [str(asset)]
     assert asset_page["next_after_id"] is None
     assert client.get("/v2/assets", headers=other).json()["assets"] == []
+    assert client.get("/v2/assets?preferred_only=true", headers=viewer).json()["assets"] == []
 
     request = {"request_id": str(uuid4()), "asset_ids": [str(asset)], "policy": "experiment"}
     assert client.post("/v2/processing-runs", headers=viewer, json=request).status_code == 403
@@ -76,12 +78,20 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
         assert image.status_code == 200
         assert image.content.startswith(b"\x89PNG\r\n\x1a\n")
         assert image.headers["cache-control"] == "no-store"
+    thumbnail = client.get(image_path, headers=viewer, params={"max_edge": 1})
+    assert thumbnail.status_code == 200
+    assert unpack(">II", thumbnail.content[16:24]) == (1, 1)
+    assert client.get(image_path, headers=other, params={"max_edge": 1}).status_code == 404
+    assert client.get(image_path, headers=viewer, params={"max_edge": 513}).status_code == 422
 
     preference = f"/v2/profiles/production/assets/{asset}"
     assert client.get(preference, headers=viewer).json()["revision"] == 0
     promotion = {"generation_id": completed["id"], "expected_revision": 0}
     assert client.put(preference, headers=viewer, json=promotion).status_code == 403
     assert client.put(preference, headers=manager, json=promotion).json()["revision"] == 1
+    [preferred_asset] = client.get("/v2/assets?preferred_only=true", headers=viewer).json()["assets"]
+    assert preferred_asset["preferred_generation_id"] == completed["id"]
+    assert client.get("/v2/assets?preferred_only=true", headers=other).json()["assets"] == []
 
     label = postgres_repo.create_curation_label(project_id=str(project), name="versioned-api-label")
     annotations_path = f"{identity['path']}/annotations"

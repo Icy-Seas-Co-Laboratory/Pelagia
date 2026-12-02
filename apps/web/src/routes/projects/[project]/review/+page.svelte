@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import type { Schema } from '@pelagia/api-client';
 	import { getWorkspace } from '#lib/workspace.svelte';
+	import ObservationThumbnail from '../../../../lib/review/ObservationThumbnail.svelte';
 
 	type Asset = Schema['AssetSummary'];
 	type Generation = Schema['Generation'];
@@ -14,6 +15,10 @@
 	const workspace = getWorkspace();
 	let generation = $state<Generation | null>(null);
 	let assets = $state<Asset[]>([]);
+	let nextAssetId = $state<string | null>(null);
+	let loadingAssets = $state(false);
+	let assetError = $state('');
+	let preferredGenerationId = $state<string | null>(null);
 	let observations = $state<Observation[]>([]);
 	let nextAfterId = $state<string | null>(null);
 	let selectedObservationId = $state<string | null>(null);
@@ -34,22 +39,37 @@
 	let verification = $state<Schema['PayloadVerificationReport'] | null>(null);
 	let verificationError = $state('');
 	let verifying = $state(false);
+	let viewMode = $state<'gallery' | 'table'>('gallery');
+	let methodFilter = $state('all');
+	let sortOrder = $state<'recorded' | 'area'>('recorded');
+	let inspectorOpen = $state(true);
+	let inspectorWidth = $state(340);
+	let imageKind = $state<'roi' | 'mask'>('roi');
+	let generationRequest: AbortController | null = null;
+	const inspectorWidthKey = 'pelagia.review.inspector-width.v1';
 
 	const selectedObservation = $derived(
 		observations.find((observation) => observation.id === selectedObservationId) ?? null
 	);
-	const preferredGenerationId = $derived.by(() => {
-		const currentGeneration = generation;
-		return currentGeneration
-			? assets.find((asset) => asset.id === currentGeneration.asset_id)?.preferred_generation_id ?? null
-			: null;
-	});
+	const sourceAsset = $derived(assets.find((asset) => asset.id === generation?.asset_id));
 	const generationKind = $derived(
-		generation ? (generation.id === preferredGenerationId ? 'Preferred generation' : 'Experiment / retained generation') : ''
+		generation ? (generation.id === preferredGenerationId ? 'Preferred generation' : 'Retained generation') : ''
 	);
 	const currentAnnotation = $derived(annotations.find((annotation) => annotation.is_current) ?? null);
 	const mayAnnotate = $derived(['editor', 'manager', 'admin'].includes(workspace.project?.role ?? ''));
 	const mayVerify = $derived(['manager', 'admin'].includes(workspace.project?.role ?? ''));
+	const availableMethods = $derived([...new Set(observations.map((observation) => observation.refinement_method).filter(Boolean))]);
+	const filteredObservations = $derived.by(() => {
+		const filtered = methodFilter === 'all'
+			? observations
+			: observations.filter((observation) => observation.refinement_method === methodFilter);
+		return sortOrder === 'area' ? [...filtered].sort((a, b) => {
+			if (a.area === null) return b.area === null ? 0 : 1;
+			if (b.area === null) return -1;
+			return b.area - a.area;
+		}) : filtered;
+	});
+	const workspaceColumns = $derived(inspectorOpen ? `15rem minmax(0, 1fr) ${inspectorWidth}px` : '15rem minmax(0, 1fr)');
 
 	async function verifyPayloads() {
 		const client = workspace.client;
@@ -79,7 +99,8 @@
 	}
 
 	$effect(() => {
-		const observation = selectedObservation;
+		const observation = inspectorOpen ? selectedObservation : null;
+		const kind = imageKind;
 		const client = workspace.client;
 		const scope = workspace.signal;
 		const request = new AbortController();
@@ -90,7 +111,7 @@
 		if (!observation || !client) return;
 		void client.observationImage(
 			observation.id,
-			'roi',
+			kind,
 			AbortSignal.any([scope, request.signal])
 		).then((image) => {
 			if (stale || scope.aborted) return;
@@ -103,10 +124,14 @@
 		return () => { stale = true; request.abort(); };
 	});
 
-	onDestroy(clearImage);
+	onDestroy(() => { clearImage(); generationRequest?.abort(); });
+	onMount(() => {
+		const saved = Number(localStorage.getItem(inspectorWidthKey));
+		if (Number.isFinite(saved) && saved >= 280 && saved <= 540) inspectorWidth = saved;
+	});
 
 	$effect(() => {
-		const observation = selectedObservation;
+		const observation = inspectorOpen ? selectedObservation : null;
 		const client = workspace.client;
 		const scope = workspace.signal;
 		const request = new AbortController();
@@ -154,109 +179,122 @@
 		}
 	}
 
-	async function loadAssets(signal: AbortSignal, currentRequest: number): Promise<Asset[]> {
-		const client = workspace.client;
-		if (!client) return [];
-		const loaded: Asset[] = [];
-		let afterId: string | undefined;
-		do {
-			const result = await client.assets(afterId, signal);
-			if (currentRequest !== requestNumber) return [];
-			loaded.push(...result.assets);
-			afterId = result.next_after_id ?? undefined;
-		} while (afterId);
-		return loaded;
+	function selectGeneration(id: string, replace = false) {
+		return goto(`?generation=${encodeURIComponent(id)}`, { replace, reset: false });
 	}
 
-	async function loadGeneration(generationId: string, currentRequest: number): Promise<void> {
+	async function loadAssetPage(afterId?: string): Promise<void> {
 		const client = workspace.client;
-		if (!client) return;
 		const signal = workspace.signal;
-		const [resolvedGeneration, loadedAssets] = await Promise.all([
-			client.request<Generation>(`/v2/generations/${encodeURIComponent(generationId)}`, { signal }),
-			loadAssets(signal, currentRequest)
-		]);
-		if (currentRequest !== requestNumber) return;
-		generation = resolvedGeneration;
-		assets = loadedAssets;
-		const observationPage = await client.observations(resolvedGeneration.id, undefined, signal);
-		if (currentRequest !== requestNumber) return;
-		observations = observationPage.observations;
-		nextAfterId = observationPage.next_after_id;
-		selectedObservationId = observationPage.observations[0]?.id ?? null;
-	}
-
-	async function chooseDefaultGeneration(currentRequest: number): Promise<void> {
-		const client = workspace.client;
-		if (!client) return;
-		const signal = workspace.signal;
-		const loadedAssets = await loadAssets(signal, currentRequest);
-		if (currentRequest !== requestNumber) return;
-		assets = loadedAssets;
-		const preferred = loadedAssets.find((asset) => asset.preferred_generation_id);
-		if (!preferred?.preferred_generation_id) {
-			generation = null;
-			observations = [];
-			nextAfterId = null;
-			selectedObservationId = null;
-			return;
+		if (!client || loadingAssets) return;
+		loadingAssets = true;
+		assetError = '';
+		try {
+			const result = await client.preferredAssets(afterId, signal);
+			if (signal.aborted) return;
+			const preferred = result.assets.filter((asset) => asset.preferred_generation_id !== null);
+			assets = afterId ? [...assets, ...preferred] : preferred;
+			nextAssetId = result.next_after_id;
+		} catch (caught) {
+			if (!signal.aborted) assetError = message(caught);
+		} finally {
+			if (!signal.aborted) loadingAssets = false;
 		}
-		await goto(`?generation=${encodeURIComponent(preferred.preferred_generation_id)}`, {
-			replace: true,
-			reset: false
-		});
 	}
 
 	async function reload(): Promise<void> {
+		const client = workspace.client;
+		if (!client || !workspace.project) return;
+		generationRequest?.abort();
+		generationRequest = new AbortController();
+		const signal = AbortSignal.any([workspace.signal, generationRequest.signal]);
 		const currentRequest = ++requestNumber;
 		const generationId = page.url.searchParams.get('generation');
 		loading = true;
 		error = null;
+		generation = null;
+		observations = [];
+		selectedObservationId = null;
+		loadingMore = false;
+		nextAfterId = null;
+		methodFilter = 'all';
 		try {
-			if (!workspace.client || !workspace.project) return;
-			if (generationId) await loadGeneration(generationId, currentRequest);
-			else await chooseDefaultGeneration(currentRequest);
+			if (!generationId) {
+				if (!assets.length && !loadingAssets) await loadAssetPage();
+				const first = assets[0]?.preferred_generation_id;
+				if (first && !signal.aborted) await selectGeneration(first, true);
+				return;
+			}
+			const resolved = await client.request<Generation>(`/v2/generations/${encodeURIComponent(generationId)}`, { signal });
+			const [preference, observationPage] = await Promise.all([
+				client.productionPreference(resolved.asset_id, signal),
+				client.observations(resolved.id, undefined, signal),
+			]);
+			if (signal.aborted) return;
+			preferredGenerationId = preference.generation_id;
+			generation = resolved;
+			observations = observationPage.observations;
+			nextAfterId = observationPage.next_after_id;
+			selectedObservationId = observations[0]?.id ?? null;
 		} catch (caught) {
-			if (currentRequest === requestNumber && !workspace.signal.aborted) error = message(caught);
+			if (!signal.aborted) error = message(caught);
 		} finally {
 			if (currentRequest === requestNumber) loading = false;
 		}
 	}
 
 	async function loadMore(): Promise<void> {
-		if (!generation || !nextAfterId || loadingMore || !workspace.client) return;
+		if (!generation || !nextAfterId || loadingMore || !workspace.client || !generationRequest) return;
+		const signal = AbortSignal.any([workspace.signal, generationRequest.signal]);
 		const currentRequest = requestNumber;
 		loadingMore = true;
 		error = null;
 		try {
-			const result = await workspace.client.observations(generation.id, nextAfterId, workspace.signal);
+			const result = await workspace.client.observations(generation.id, nextAfterId, signal);
 			if (currentRequest !== requestNumber) return;
 			observations = [...observations, ...result.observations];
 			nextAfterId = result.next_after_id;
 		} catch (caught) {
-			if (currentRequest === requestNumber && !workspace.signal.aborted) error = message(caught);
+			if (currentRequest === requestNumber && !signal.aborted) error = message(caught);
 		} finally {
 			if (currentRequest === requestNumber) loadingMore = false;
 		}
 	}
 
 	$effect(() => {
+		const client = workspace.client;
+		assets = [];
+		nextAssetId = null;
+		loadingAssets = false;
+		assetError = '';
+		if (client) untrack(() => { if (page.url.searchParams.has('generation')) void loadAssetPage(); });
+	});
+
+	$effect(() => {
 		void page.url.searchParams.get('generation');
 		void workspace.project?.id;
 		void workspace.client;
-		void reload();
+		untrack(() => void reload());
 	});
 </script>
 
 <svelte:head><title>Review · Pelagia</title></svelte:head>
 
+{#snippet assetChooser()}
+	<label>Production source
+		<select value={preferredGenerationId === generation?.id ? generation?.id : ''}
+			onchange={(event) => { if (event.currentTarget.value) void selectGeneration(event.currentTarget.value); }}>
+			<option value="" disabled>Choose a source</option>
+			{#each assets as asset (asset.id)}<option value={asset.preferred_generation_id}>{asset.filename}</option>{/each}
+		</select>
+	</label>
+	{#if nextAssetId}<button class="more" type="button" disabled={loadingAssets} onclick={() => void loadAssetPage(nextAssetId ?? undefined)}>Load more sources</button>{/if}
+	{#if assetError}<p class="error" role="alert">{assetError}</p>{/if}
+{/snippet}
+
 <section aria-labelledby="review-heading">
 	<header>
-		<div>
-			<p class="eyebrow">Read-only workspace</p>
-			<h1 id="review-heading">Review retained observations</h1>
-			<p>Inspect a frozen refinement generation and its exact retained ROI geometry.</p>
-		</div>
+		<h1 id="review-heading">Review retained observations</h1>
 		<button type="button" onclick={reload} disabled={loading}>Refresh</button>
 	</header>
 
@@ -267,76 +305,78 @@
 	{:else if !workspace.project}
 		<p class="notice">Sign in and choose a project to review retained generations.</p>
 	{:else if !generation}
-		<p class="notice">No preferred generation is available for this project. Choose a retained generation from Process to review it here.</p>
+		<div class="notice"><p>Choose a Production source or open a retained generation from Process.</p>{@render assetChooser()}</div>
 	{:else}
-		<div class="generation-summary">
-			<div>
-				<span class:preferred={generationKind === 'Preferred generation'} class="status">{generationKind}</span>
-				<p><strong>Generation</strong> <code>{generation.id}</code></p>
-				<p><strong>Asset</strong> <code>{generation.asset_id}</code></p>
-			</div>
-			<div>
-				<p><strong>Job</strong> {generation.job_status ?? 'unknown'}</p>
-				<p><strong>Completed</strong> {generation.completed_at ?? 'not completed'}</p>
-			{#if generation.completed_at}<a href={`/projects/${encodeURIComponent(page.params.project ?? '')}/export?generation=${encodeURIComponent(generation.id)}`}>Export geometry</a>{/if}
-			{#if mayVerify && generation.completed_at}
-				<button type="button" disabled={verifying} onclick={() => void verifyPayloads()}>{verifying ? 'Checking payloads…' : 'Verify stored payloads'}</button>
-				{#if verificationError}<p role="alert">{verificationError}</p>{/if}
-				{#if verification?.generation_id === generation.id}
-					<p role="status">{verification.present_count} present, {verification.missing_count} missing, {verification.size_conflict_count} size conflicts.</p>
-				{/if}
-			{/if}
-				<p><strong>Fingerprint</strong> <code>{generation.fingerprint}</code></p>
-			</div>
-		</div>
+		<div class="review-workspace" style:grid-template-columns={workspaceColumns}>
+			<aside class="filter-rail" aria-label="Loaded observation filters">
+				<h2>Filters</h2>
+				{@render assetChooser()}
+				<hr />
+				<label>Method
+					<select bind:value={methodFilter}><option value="all">All loaded methods</option>{#each availableMethods as method}<option value={method}>{method}</option>{/each}</select>
+				</label>
+				<p class="filter-note">Filters apply to the {observations.length} observations loaded in this browser session.</p>
+				<details class="provenance">
+					<summary>Generation provenance</summary>
+					<dl>
+						<div><dt>Asset</dt><dd><code>{generation.asset_id}</code></dd></div>
+						<div><dt>Generation</dt><dd><code>{generation.id}</code></dd></div>
+						<div><dt>Run</dt><dd><a href={`/projects/${encodeURIComponent(page.params.project ?? '')}/process?run=${encodeURIComponent(generation.processing_run_id)}`}>{generation.processing_run_id}</a></dd></div>
+						<div><dt>Job</dt><dd>{generation.job_status ?? 'Unknown'}</dd></div>
+						<div><dt>Completed</dt><dd>{generation.completed_at ? new Date(generation.completed_at).toLocaleString() : 'Pending'}</dd></div>
+						<div><dt>Fingerprint</dt><dd><code>{generation.fingerprint}</code></dd></div>
+					</dl>
+					{#if mayVerify && generation.completed_at}
+						<button type="button" disabled={verifying} onclick={() => void verifyPayloads()}>{verifying ? 'Checking payloads…' : 'Verify stored payloads'}</button>
+						{#if verificationError}<p role="alert">{verificationError}</p>{/if}
+						{#if verification?.generation_id === generation.id}
+							<p role="status">{verification.present_count} present, {verification.missing_count} missing, {verification.size_conflict_count} size conflicts.</p>
+						{/if}
+					{/if}
+				</details>
+			</aside>
 
-		<div class="review-grid">
-			<div class="observation-list" aria-label="Generation observations">
-				<h2>Observations <span>{observations.length}</span></h2>
-				{#if observations.length === 0}
-					<p class="empty">This retained generation has no observations.</p>
-				{:else}
-					<ul>
-						{#each observations as observation (observation.id)}
-							<li>
-								<button
-									type="button"
-									class:selected={observation.id === selectedObservationId}
-									aria-pressed={observation.id === selectedObservationId}
-									onclick={() => selectedObservationId = observation.id}
-								>
-									<span>{observation.refinement_method}</span>
-									<code>{observation.id}</code>
-								</button>
-							</li>
+			<div class="gallery-region" aria-label="Generation observations">
+				<div class="gallery-toolbar">
+					<div><h2>{sourceAsset?.filename ?? 'Observations'}</h2><span class:preferred={generationKind === 'Preferred generation'} class="status">{generationKind}</span> <span>· {filteredObservations.length} / {observations.length} loaded</span></div>
+					<label>Sort loaded <select bind:value={sortOrder}><option value="recorded">List order</option><option value="area">Largest area</option></select></label>
+					<div class="view-toggle" aria-label="Review layout"><button type="button" aria-pressed={viewMode === 'gallery'} onclick={() => viewMode = 'gallery'}>Gallery</button><button type="button" aria-pressed={viewMode === 'table'} onclick={() => viewMode = 'table'}>Table</button></div>
+					{#if !inspectorOpen}<button type="button" onclick={() => inspectorOpen = true}>Open inspector</button>{/if}
+					{#if generation.completed_at}<a href={`/projects/${encodeURIComponent(page.params.project ?? '')}/export?generation=${encodeURIComponent(generation.id)}`}>Export geometry</a>{/if}
+				</div>
+				{#if filteredObservations.length === 0}
+					<p class="empty">No loaded observations match this filter.</p>
+				{:else if viewMode === 'gallery'}
+					<div class="thumbnail-grid">
+						{#each filteredObservations as observation (observation.id)}
+							<ObservationThumbnail observationId={observation.id} area={observation.area} client={workspace.client} signal={workspace.signal} selected={observation.id === selectedObservationId} inverted={workspace.invertImages} onselect={() => selectedObservationId = observation.id} />
 						{/each}
-					</ul>
+					</div>
+				{:else}
+					<div class="table-wrap"><table aria-label="Observation table"><thead><tr><th scope="col">ROI</th><th scope="col">Method</th><th scope="col">Area (px²)</th></tr></thead><tbody>{#each filteredObservations as observation (observation.id)}<tr class:selected-row={observation.id === selectedObservationId}><td><button type="button" aria-pressed={observation.id === selectedObservationId} onclick={() => selectedObservationId = observation.id}>{observation.id}</button></td><td>{observation.refinement_method}</td><td>{observation.area ?? '—'}</td></tr>{/each}</tbody></table></div>
 				{/if}
-				{#if nextAfterId}
-					<button type="button" class="more" onclick={loadMore} disabled={loadingMore}>
-						{loadingMore ? 'Loading…' : 'Load more observations'}
-					</button>
-				{/if}
+				{#if nextAfterId}<button type="button" class="more" onclick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more observations'}</button>{/if}
 			</div>
 
-			<aside aria-live="polite" aria-label="Selected observation">
-				<h2>Focused ROI</h2>
+			{#if inspectorOpen}<aside class="inspector" aria-live="polite" aria-label="Selected observation">
+				<div class="inspector-heading"><h2>ROI inspector</h2><button type="button" aria-label="Close inspector" onclick={() => inspectorOpen = false}>×</button></div>
+				<label class="width-control">Inspector width <input type="range" min="280" max="540" bind:value={inspectorWidth} onchange={() => localStorage.setItem(inspectorWidthKey, String(inspectorWidth))} /></label>
 				{#if selectedObservation}
+					<div class="view-toggle" aria-label="Inspector image"><button type="button" aria-pressed={imageKind === 'roi'} onclick={() => imageKind = 'roi'}>ROI</button><button type="button" aria-pressed={imageKind === 'mask'} onclick={() => imageKind = 'mask'}>Mask</button></div>
 					{#if imageLoading}
 						<p class="empty" aria-live="polite">Loading immutable ROI preview…</p>
 					{:else if imageError}
 						<p class="notice error" role="alert">{imageError}</p>
 					{:else if imageUrl}
-						<img class="roi-preview" style:filter={workspace.invertImages ? 'invert(1)' : undefined} src={imageUrl} alt={`ROI preview for observation ${selectedObservation.id}`} />
-						<label class="preview-setting"><input type="checkbox" checked={workspace.invertImages} onchange={(event) => workspace.setImageInversion(event.currentTarget.checked)} /> Invert image</label>
+						<img class="roi-preview" style:filter={workspace.invertImages && imageKind === 'roi' ? 'invert(1)' : undefined} src={imageUrl} alt={`${imageKind === 'roi' ? 'ROI' : 'Mask'} preview for observation ${selectedObservation.id}`} />
 					{/if}
 					<dl>
 						<div><dt>Observation</dt><dd><code>{selectedObservation.id}</code></dd></div>
 						<div><dt>Candidate</dt><dd><code>{selectedObservation.candidate_detection_id}</code></dd></div>
 						<div><dt>Frame</dt><dd><code>{selectedObservation.frame_id}</code></dd></div>
 						<div><dt>Method</dt><dd>{selectedObservation.refinement_method}</dd></div>
-						<div><dt>Geometry</dt><dd>x {selectedObservation.bbox_x}, y {selectedObservation.bbox_y}, w {selectedObservation.bbox_w}, h {selectedObservation.bbox_h}</dd></div>
-						<div><dt>Area</dt><dd>{selectedObservation.area ?? 'not recorded'}</dd></div>
+						<div><dt>Geometry (px)</dt><dd>x {selectedObservation.bbox_x}, y {selectedObservation.bbox_y}, w {selectedObservation.bbox_w}, h {selectedObservation.bbox_h}</dd></div>
+						<div><dt>Area (px²)</dt><dd>{selectedObservation.area ?? 'Not recorded'}</dd></div>
 					</dl>
 					<section class="annotation-panel" aria-labelledby="annotation-heading">
 						<h3 id="annotation-heading">Human annotation</h3>
@@ -362,46 +402,74 @@
 				{:else}
 					<p class="empty">Select an observation to inspect its exact identifiers and geometry.</p>
 				{/if}
-			</aside>
+			</aside>{/if}
 		</div>
 	{/if}
 </section>
 
 <style>
-	section { max-width: 1120px; margin: 0 auto; padding: 1.5rem; color: var(--text, #17212b); }
-	header, .generation-summary, .review-grid { display: grid; gap: 1rem; }
-	header { grid-template-columns: 1fr auto; align-items: start; border-bottom: 1px solid var(--line, #d7dde4); padding-bottom: 1rem; }
-	h1, h2, p { margin: 0; }
-	h1 { font-size: 1.55rem; }
-	h2 { font-size: 1rem; }
-	.eyebrow, .status { color: var(--muted, #536273); font-size: .8rem; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
-	.notice { margin-top: 1rem; padding: .8rem; background: var(--surface, #f3f6f8); border-radius: .35rem; }
-	.error { color: #8b1e1e; background: #fff0f0; }
-	.generation-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 1rem 0; padding: 1rem; background: var(--surface, #f3f6f8); border-radius: .35rem; font-size: .9rem; }
-	.generation-summary p + p { margin-top: .35rem; }
-	.status.preferred { color: #17643a; }
-	.review-grid { grid-template-columns: minmax(16rem, 1fr) minmax(19rem, 1.2fr); align-items: start; }
-	.observation-list, aside { border: 1px solid var(--line, #d7dde4); border-radius: .35rem; padding: 1rem; }
-	.observation-list h2 span { color: var(--muted, #536273); font-weight: 400; }
-	ul { list-style: none; margin: .75rem 0; padding: 0; display: grid; gap: .4rem; max-height: 31rem; overflow: auto; }
-	.observation-list li button { width: 100%; display: grid; gap: .2rem; text-align: left; background: transparent; border: 1px solid var(--line, #d7dde4); border-radius: .25rem; padding: .55rem; }
-	.observation-list li button.selected { border-color: #17643a; box-shadow: inset 3px 0 #17643a; }
-	button { cursor: pointer; border: 1px solid #536273; border-radius: .25rem; padding: .45rem .7rem; background: transparent; color: inherit; }
-	button:disabled { cursor: wait; opacity: .6; }
-	.more { width: 100%; }
-	dl { margin: .75rem 0 0; display: grid; gap: .65rem; }
-	dl div { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .75rem; }
-	dt { color: var(--muted, #536273); }
+	section[aria-labelledby='review-heading'] {
+		height: 100%;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		color: var(--wb-text);
+		background: var(--wb-bg);
+	}
+	header, .gallery-toolbar, .inspector-heading { display: flex; align-items: center; justify-content: space-between; gap: .65rem; }
+	header { padding: .45rem .8rem; background: var(--wb-surface); border-bottom: 1px solid var(--wb-divider); }
+	h1, h2, h3, p { margin: 0; }
+	h1 { font-size: 1.15rem; }
+	h2 { font-size: .95rem; }
+	h3 { font-size: .88rem; }
+	.status { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); font-weight: 700; }
+	.preferred { color: var(--wb-good); }
+	button { min-height: var(--wb-control-compact); padding: .3rem .55rem; color: var(--wb-text); border-color: var(--wb-divider-strong); background: var(--wb-surface-raised); }
+	button:hover, button[aria-pressed='true'] { color: var(--wb-accent-strong); background: var(--wb-accent-soft); }
+	.notice { margin: 1rem; padding: .75rem; background: var(--wb-surface); }
+	.notice label { margin-top: .65rem; max-width: 22rem; }
+	.error { color: var(--wb-bad); }
+	.review-workspace { min-height: 0; flex: 1; display: grid; overflow: hidden; }
+	.filter-rail, .inspector { min-width: 0; min-height: 0; overflow: auto; padding: .65rem .8rem; background: var(--wb-surface-subtle); }
+	.filter-rail { border-right: 1px solid var(--wb-divider); }
+	.inspector { border-left: 1px solid var(--wb-divider); }
+	.filter-rail h2 { margin-bottom: .55rem; }
+	hr, .provenance { border: 0; border-top: 1px solid var(--wb-divider); margin: .65rem 0; }
+	.provenance { padding-top: .55rem; }
+	.provenance button { margin-top: .6rem; }
+	summary { font-weight: 700; cursor: pointer; }
+	label { display: grid; gap: .25rem; color: var(--wb-text-secondary); font-size: var(--wb-font-small); }
+	label select { width: 100%; min-width: 0; }
+	.filter-note, .empty { margin-top: .65rem; color: var(--wb-text-secondary); font-size: var(--wb-font-small); }
+	.more { margin-top: .55rem; }
+	.gallery-region { min-width: 0; min-height: 0; overflow: auto; background: var(--wb-bg); }
+	.gallery-toolbar { position: sticky; top: 0; z-index: 2; flex-wrap: wrap; padding: .55rem .65rem; border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface); font-size: var(--wb-font-small); }
+	.gallery-toolbar > div:first-child { margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
+	.view-toggle { display: flex; gap: .2rem; }
+	.thumbnail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: .5rem; padding: .55rem; }
+	.gallery-region > .empty, .gallery-region > .more { margin: .65rem; }
+	.table-wrap { overflow: auto; }
+	table { width: 100%; border-collapse: collapse; font-size: var(--wb-font-small); }
+	th, td { padding: .45rem .55rem; text-align: left; border-bottom: 1px solid var(--wb-divider); }
+	.selected-row { background: var(--wb-accent-soft); }
+	.width-control { margin: .4rem 0 .75rem; }
+	.width-control input { width: 100%; min-height: auto; padding: 0; accent-color: var(--wb-accent); }
+	dl { margin: .65rem 0 0; display: grid; gap: .4rem; font-size: var(--wb-font-small); }
+	dl div { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr); gap: .35rem; }
+	dt, .annotation-history span { color: var(--wb-text-secondary); }
 	dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-	code { font-size: .78em; overflow-wrap: anywhere; }
-	.empty { color: var(--muted, #536273); margin-top: .75rem; }
-	.roi-preview { display: block; width: min(100%, 32rem); max-height: 32rem; margin: .75rem 0; object-fit: contain; image-rendering: auto; border: 1px solid var(--line, #d7dde4); border-radius: .25rem; background: #0c1718; }
-	.annotation-panel { margin-top: 1.25rem; border-top: 1px solid var(--line, #d7dde4); padding-top: 1rem; }
-	.annotation-history { max-height: 12rem; overflow: auto; font-size: .88rem; }
-	.annotation-history li { padding: .45rem 0; border-bottom: 1px solid var(--line, #d7dde4); }
-	.annotation-history span { color: var(--muted, #536273); }
-	.annotation-form { display: grid; gap: .65rem; margin-top: .8rem; }
-	.annotation-form label { display: grid; gap: .25rem; font-size: .9rem; }
-	.annotation-form textarea { min-height: 4rem; resize: vertical; }
-	@media (max-width: 700px) { header, .generation-summary, .review-grid { grid-template-columns: 1fr; } header button { justify-self: start; } }
+	code { font-size: .9em; }
+	.roi-preview { display: block; width: 100%; aspect-ratio: 1; max-height: 21rem; margin: .55rem 0; object-fit: contain; border: 1px solid var(--wb-divider); background: var(--wb-stage); }
+	.annotation-panel { margin-top: .85rem; border-top: 1px solid var(--wb-divider); padding-top: .65rem; }
+	.annotation-history { list-style: none; margin: .5rem 0; padding: 0; max-height: 12rem; overflow: auto; font-size: var(--wb-font-small); }
+	.annotation-history li { padding: .4rem 0; border-bottom: 1px solid var(--wb-divider); }
+	.annotation-form { display: grid; gap: .55rem; margin-top: .65rem; }
+	.annotation-form textarea { min-height: 4rem; resize: vertical; padding: .35rem; color: inherit; background: var(--wb-surface); border: 1px solid var(--wb-divider-strong); }
+	@media (max-width: 900px) {
+		section[aria-labelledby='review-heading'] { height: auto; min-height: 100%; }
+		.review-workspace { grid-template-columns: 1fr !important; overflow: visible; }
+		.filter-rail, .inspector { border: 0; border-bottom: 1px solid var(--wb-divider); }
+		.width-control { display: none; }
+		.thumbnail-grid { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); }
+	}
 </style>

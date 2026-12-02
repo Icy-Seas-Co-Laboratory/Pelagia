@@ -76,7 +76,9 @@
 
 <svelte:head><title>Exports · Pelagia</title></svelte:head>
 
-<h1>Exports</h1>
+<section class="export-workbench" aria-labelledby="exports-heading">
+<h1 id="exports-heading">Exports</h1>
+<div class="export-regions">
 <section class="geometry" aria-labelledby="geometry-export-heading">
 	<h2 id="geometry-export-heading">Refinement geometry</h2>
 	<form onsubmit={(event) => { event.preventDefault(); void preview(); }}>
@@ -95,7 +97,8 @@
 		<button onclick={() => void download()} disabled={downloading}>{downloading ? 'Downloading…' : 'Download geometry ZIP'}</button>
 	{/if}
 </section>
-<h2>Export history</h2>
+<section class="history" aria-labelledby="export-history-heading">
+<h2 id="export-history-heading">Export history</h2>
 {#if loading}
 	<p role="status">Loading export history…</p>
 {:else if error}
@@ -112,12 +115,21 @@
 		</tbody>
 	</table>
 {/if}
+</section>
+</div>
+</section>
 
 <style>
-	.geometry { max-width: 40rem; margin-bottom: 2rem; }
-	.geometry form { grid-template-columns: minmax(0, 1fr) auto; align-items: end; margin-bottom: 1rem; }
-	.geometry table { margin-bottom: 1rem; }
-	@media (max-width: 600px) { .geometry form { grid-template-columns: 1fr; } }
+	.export-workbench { padding: 1rem; }
+	h1 { margin: 0 0 .75rem; font-size: 1.2rem; }
+	h2 { margin: 0 0 .5rem; font-size: 1rem; }
+	.export-regions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .75rem; align-items: start; }
+	.geometry, .history { min-width: 0; padding: .75rem; border: 1px solid var(--wb-divider); background: var(--wb-surface); }
+	.geometry form { grid-template-columns: minmax(0, 1fr) auto; align-items: end; margin: .55rem 0 .75rem; }
+	.geometry table { margin-bottom: .75rem; }
 	table { width: 100%; border-collapse: collapse; }
-	th, td { padding: .7rem; border-bottom: 1px solid #8aa5a2; text-align: left; overflow-wrap: anywhere; }
+	th, td { padding: .45rem; border-bottom: 1px solid var(--wb-divider); text-align: left; overflow-wrap: anywhere; }
+	th { background: var(--wb-surface-subtle); }
+	@media (max-width: 900px) { .export-regions { grid-template-columns: 1fr; } }
+	@media (max-width: 560px) { .geometry form { grid-template-columns: 1fr; } }
 </style>

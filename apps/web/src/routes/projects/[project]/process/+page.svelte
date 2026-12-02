@@ -1,16 +1,19 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onDestroy, untrack } from 'svelte';
-	import { type PelagiaClient, type Schema } from '@pelagia/api-client';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import { PelagiaApiError, type PelagiaClient, type Schema } from '@pelagia/api-client';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import { clearBasket, clearRequestId, loadBasket, requestIdFor, saveBasket } from '#lib/process/state';
 
 	type Asset = Schema['AssetSummary'];
 	type Run = Schema['ProcessingRun'];
 	type Policy = Schema['SubmitRun']['policy'];
+	type Generation = Schema['Generation'];
+	type Promotion = { generation: Generation; preference: Schema['ProfilePreference'] };
 
 	const workspace = getWorkspace();
+	const lifetime = new AbortController();
 	const terminalJobStates = new Set(['succeeded', 'failed', 'cancelled', 'canceled', 'dead_lettered']);
 	let assets = $state<Asset[]>([]);
 	let nextAfterId = $state<string | null>(null);
@@ -30,10 +33,17 @@
 	let runInFlight = false;
 	let controlPending = $state<string | null>(null);
 	let confirmDialog = $state<HTMLDialogElement>();
+	let promotionDialog = $state<HTMLDialogElement>();
+	let promotion = $state<Promotion | null>(null);
+	let promotionPending = $state(false);
+	let promotionError = $state<string | null>(null);
+	let promotionNotice = $state<string | null>(null);
 	let activeScope: string | null = null;
 
 	const project = $derived(workspace.project);
-	const basketAssets = $derived(assets.filter((asset) => basket.includes(asset.id)));
+	const basketAssets = $derived(basket.map((id) => ({ id, name: assets.find((asset) => asset.id === id)?.filename ?? id })));
+	const mayWrite = $derived(['editor', 'manager', 'admin'].includes(project?.role ?? ''));
+	const mayPromote = $derived(['manager', 'admin'].includes(project?.role ?? ''));
 	const runId = $derived(page.url.searchParams.get('run'));
 	const runComplete = $derived(Boolean(activeRun) && activeRun!.generations.length > 0 && activeRun!.generations.every(
 		(generation) => generation.completed_at !== null && generation.job_status === 'succeeded'
@@ -91,6 +101,12 @@
 		saveBasket(scope, basket);
 	}
 
+	function emptyBasket(): void {
+		if (!scope) return;
+		basket = [];
+		clearBasket(scope);
+	}
+
 	function formatBytes(bytes: number): string {
 		if (bytes < 1024) return `${bytes} B`;
 		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
@@ -99,22 +115,25 @@
 
 	async function submitRun(): Promise<void> {
 		const client = workspace.client;
-		if (!client || !scope || basket.length === 0) return;
+		const submittedScope = scope;
+		const signal = AbortSignal.any([workspace.signal, lifetime.signal]);
+		if (!client || !submittedScope || !mayWrite || basket.length === 0) return;
 		const submittedAssets = [...basket];
 		const submittedPolicy = policy;
 		submitting = true;
 		submitError = null;
 		try {
 			const accepted = await client.submit({
-				request_id: requestIdFor(scope, submittedPolicy, submittedAssets), asset_ids: submittedAssets, policy: submittedPolicy
-			}, workspace.signal);
-			clearRequestId(scope, submittedPolicy, submittedAssets);
+				request_id: requestIdFor(submittedScope, submittedPolicy, submittedAssets), asset_ids: submittedAssets, policy: submittedPolicy
+			}, signal);
+			clearRequestId(submittedScope, submittedPolicy, submittedAssets);
+			if (signal.aborted) return;
 			confirming = false;
 			await goto(`?run=${encodeURIComponent(accepted.id)}`);
 		} catch (error) {
-			if (!workspace.signal.aborted) submitError = errorMessage(error);
+			if (!signal.aborted) submitError = errorMessage(error);
 		} finally {
-			submitting = false;
+			if (!signal.aborted) submitting = false;
 		}
 	}
 
@@ -134,23 +153,81 @@
 		} catch (error) {
 			if (!signal.aborted && version === runVersion) runError = errorMessage(error);
 		} finally {
-			runInFlight = false;
+			if (version === runVersion) runInFlight = false;
 		}
 	}
 
 	async function controlRun(action: 'pause' | 'resume' | 'cancel' | 'retry'): Promise<void> {
 		const client = workspace.client;
 		const id = runId;
-		if (!client || !id || controlPending) return;
+		const version = runVersion;
+		const signal = AbortSignal.any([workspace.signal, lifetime.signal]);
+		if (!client || !id || !mayWrite || controlPending) return;
 		controlPending = action;
 		runError = null;
 		try {
-			await client.controlRun(id, action, workspace.signal);
-			await refreshRun();
+			await client.controlRun(id, action, signal);
+			if (!signal.aborted && version === runVersion) await refreshRun(client, signal, id, version);
 		} catch (error) {
-			if (!workspace.signal.aborted) runError = errorMessage(error);
+			if (!signal.aborted && version === runVersion) runError = errorMessage(error);
 		} finally {
-			controlPending = null;
+			if (version === runVersion) controlPending = null;
+		}
+	}
+
+	async function preparePromotion(generation: Generation): Promise<void> {
+		const client = workspace.client;
+		const signal = AbortSignal.any([workspace.signal, lifetime.signal]);
+		const version = runVersion;
+		if (!client || !mayPromote || promotionPending || !generation.completed_at || generation.job_status !== 'succeeded') return;
+		promotionPending = true;
+		promotionError = null;
+		promotionNotice = null;
+		try {
+			const preference = await client.productionPreference(generation.asset_id, signal);
+			if (signal.aborted || version !== runVersion) return;
+			if (preference.generation_id === generation.id) {
+				promotionNotice = 'This generation is already preferred in Production.';
+				return;
+			}
+			promotion = { generation, preference };
+			await tick();
+			if (!signal.aborted && version === runVersion) promotionDialog?.showModal();
+		} catch (error) {
+			if (!signal.aborted && version === runVersion) promotionError = errorMessage(error);
+		} finally {
+			if (version === runVersion) promotionPending = false;
+		}
+	}
+
+	async function confirmPromotion(): Promise<void> {
+		const client = workspace.client;
+		const signal = AbortSignal.any([workspace.signal, lifetime.signal]);
+		const version = runVersion;
+		const proposed = promotion;
+		if (!client || !proposed || !mayPromote || promotionPending) return;
+		promotionPending = true;
+		promotionError = null;
+		try {
+			const { generation, preference } = proposed;
+			await client.promoteGeneration(generation.asset_id, {
+				generation_id: generation.id, expected_revision: preference.revision,
+			}, signal);
+			if (signal.aborted || version !== runVersion) return;
+			assets = assets.map((asset) => asset.id === generation.asset_id
+				? { ...asset, preferred_generation_id: generation.id } : asset);
+			promotionNotice = 'Production now prefers this generation.';
+			promotionDialog?.close();
+		} catch (error) {
+			if (signal.aborted || version !== runVersion) return;
+			if (error instanceof PelagiaApiError && error.status === 409) {
+				promotionDialog?.close();
+				promotionError = `${error.message} Open the preference again to review the current revision.`;
+			} else {
+				promotionError = errorMessage(error);
+			}
+		} finally {
+			if (version === runVersion) promotionPending = false;
 		}
 	}
 
@@ -173,8 +250,12 @@
 		const version = scopeVersion;
 		stopPolling();
 		assets = [];
+		loading = false;
+		loadingMore = false;
 		nextAfterId = null;
 		assetError = null;
+		confirming = false;
+		submitting = false;
 		if (!newScope && activeScope) clearBasket(activeScope);
 		activeScope = newScope;
 		basket = newScope ? loadBasket(newScope) : [];
@@ -189,8 +270,14 @@
 		const version = runVersion;
 		stopPolling();
 		runInFlight = false;
+		controlPending = null;
 		activeRun = null;
 		runError = null;
+		untrack(() => promotionDialog?.close());
+		promotion = null;
+		promotionPending = false;
+		promotionError = null;
+		promotionNotice = null;
 		if (!id || !client) return;
 		untrack(() => void refreshRun(client, signal, id, version));
 		pollTimer = setInterval(() => void refreshRun(client, signal, id, version), 3000);
@@ -200,7 +287,7 @@
 		if (runTerminal) stopPolling();
 	});
 
-	onDestroy(stopPolling);
+	onDestroy(() => { stopPolling(); lifetime.abort(); });
 </script>
 
 <svelte:head><title>Process assets · Pelagia</title></svelte:head>
@@ -214,60 +301,145 @@
 	{#if !workspace.client || !project}
 		<p class="state">Sign in and select a project to load its assets.</p>
 	{:else}
-		<section class="layout" aria-label="Asset selection">
+		<section aria-label="Asset selection">
 			<div class="assets">
-				<div class="section-heading"><div><h2>Assets</h2><p>Select up to 16 source assets. Selection is saved for this project in this browser.</p></div><span>{basket.length}/16 selected</span></div>
+				<div class="section-heading"><h2>Assets</h2><span>{assets.length} loaded</span></div>
 				{#if loading}<p class="state">Loading project assets…</p>
 				{:else if assetError}<div class="error"><p>{assetError}</p><button onclick={() => void loadAssets(true)}>Retry</button></div>
 				{:else if assets.length === 0}<p class="state">This project has no available assets yet.</p>
 				{:else}
-					<div class="asset-table" role="table" aria-label="Project assets">
-						<div class="row header" role="row"><span></span><span>Filename</span><span>Kind</span><span>Size</span><span>Revision</span></div>
-						{#each assets as asset (asset.id)}
-							<div class:chosen={basket.includes(asset.id)} class="row" role="row">
-								<input type="checkbox" checked={basket.includes(asset.id)} disabled={!basket.includes(asset.id) && basket.length >= 16} onchange={() => toggleAsset(asset.id)} aria-label={`Select ${asset.filename}`} />
-								<span title={asset.id}>{asset.filename}</span><span>{asset.kind}</span><span>{formatBytes(asset.size_bytes)}</span><span>{asset.revision ?? '—'}</span>
-							</div>
-						{/each}
+					<div class="asset-table">
+						<table aria-label="Project assets">
+							<thead><tr><th scope="col">Select</th><th scope="col">Filename</th><th scope="col">Kind</th><th scope="col">Size</th><th scope="col">Preferred refinement</th></tr></thead>
+							<tbody>
+								{#each assets as asset (asset.id)}
+									<tr class:chosen={basket.includes(asset.id)}>
+										<td><input type="checkbox" checked={basket.includes(asset.id)} disabled={!mayWrite || (!basket.includes(asset.id) && basket.length >= 16)} onchange={() => toggleAsset(asset.id)} aria-label={`Select ${asset.filename}`} /></td>
+										<td title={asset.id}>{asset.filename}</td><td>{asset.kind}</td><td>{formatBytes(asset.size_bytes)}</td>
+									<td>{#if asset.preferred_generation_id}<a href={`/projects/${encodeURIComponent(project.project_key)}/review?generation=${encodeURIComponent(asset.preferred_generation_id)}`}>View preferred</a>{:else}<span class="state">None</span>{/if}</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
 					</div>
 					{#if nextAfterId}<button class="secondary" disabled={loadingMore} onclick={() => void loadAssets(false)}>{loadingMore ? 'Loading…' : 'Load more assets'}</button>{/if}
 				{/if}
 			</div>
 
-			<aside>
-				<h2>Build run</h2>
-				<p>Choose assets with completed segmentation to build a versioned refinement run.</p>
-				<label>Run policy <select bind:value={policy}><option value="complete">Complete missing work</option><option value="refresh">Reuse completed generations</option><option value="reprocess">Reprocess selected assets</option><option value="experiment">Create an experiment</option></select></label>
-				<button class="primary" disabled={basket.length === 0} onclick={() => { submitError = null; openConfirm(); }}>Build run</button>
-				{#if basketAssets.length}<ul>{#each basketAssets as asset (asset.id)}<li>{asset.filename}</li>{/each}</ul>{/if}
-			</aside>
+			{#if mayWrite}
+				<section class="basket" aria-label="Run basket">
+					<div class="section-heading">
+						<h2>Run basket <span class="count">{basket.length} / 16</span></h2>
+						<button class="secondary" disabled={basket.length === 0} onclick={emptyBasket}>Clear basket</button>
+					</div>
+					{#if basketAssets.length}<ul>{#each basketAssets as asset (asset.id)}<li><span>{asset.name}</span><button class="secondary" aria-label={`Remove ${asset.name} from basket`} onclick={() => toggleAsset(asset.id)}>Remove</button></li>{/each}</ul>{/if}
+					<p class="state">Choose assets with completed segmentation to build a versioned refinement run.</p>
+					<div class="basket-actions">
+						<label>Run policy <select bind:value={policy}><option value="complete">Complete missing work</option><option value="refresh">Reuse completed generations</option><option value="reprocess">Reprocess selected assets</option><option value="experiment">Create an experiment</option></select></label>
+						<button class="primary" disabled={basket.length === 0} onclick={() => { submitError = null; openConfirm(); }}>Build run</button>
+					</div>
+				</section>
+			{/if}
 		</section>
 	{/if}
 
 	{#if confirming}
-		<dialog bind:this={confirmDialog} onclose={() => confirming = false} aria-labelledby="confirm-title"><h2 id="confirm-title">Build this run?</h2><p>{basket.length} selected asset{basket.length === 1 ? '' : 's'} will be submitted with the <strong>{policy}</strong> policy.</p>{#if submitError}<p class="error-text">{submitError} Your request identifier was retained, so retrying is safe.</p>{/if}<div class="actions"><button class="secondary" disabled={submitting} onclick={closeConfirm}>Cancel</button><button class="primary" disabled={submitting} onclick={() => void submitRun()}>{submitting ? 'Submitting…' : 'Confirm build'}</button></div></dialog>
+		<dialog bind:this={confirmDialog} onclose={() => confirming = false} oncancel={(event) => { if (submitting) event.preventDefault(); }} aria-labelledby="confirm-title"><h2 id="confirm-title">Build this run?</h2><p>{basket.length} selected asset{basket.length === 1 ? '' : 's'} will be submitted with the <strong>{policy}</strong> policy.</p>{#if submitError}<p class="error-text">{submitError} Your request identifier was retained, so retrying is safe.</p>{/if}<div class="actions"><button class="secondary" disabled={submitting} onclick={closeConfirm}>Cancel</button><button class="primary" disabled={submitting} onclick={() => void submitRun()}>{submitting ? 'Submitting…' : 'Confirm build'}</button></div></dialog>
 	{/if}
 
 	{#if runId}
-		<section class="run-status" aria-live="polite"><div class="section-heading"><div><p class="eyebrow">Processing run</p><h2>{runId}</h2></div><div class="run-actions"><button class="secondary" onclick={() => void refreshRun()}>Refresh status</button>{#if activeRun && !runTerminal}{#if paused}<button class="secondary" disabled={controlPending !== null} onclick={() => void controlRun('resume')}>{controlPending === 'resume' ? 'Resuming…' : 'Resume'}</button>{:else}<button class="secondary" disabled={controlPending !== null} onclick={() => void controlRun('pause')}>{controlPending === 'pause' ? 'Pausing…' : 'Pause'}</button>{/if}<button class="secondary" disabled={controlPending !== null} onclick={() => void controlRun('cancel')}>{controlPending === 'cancel' ? 'Cancelling…' : 'Cancel'}</button>{:else if retryable}<button class="secondary" disabled={controlPending !== null} onclick={() => void controlRun('retry')}>{controlPending === 'retry' ? 'Retrying…' : 'Retry failed work'}</button>{/if}</div></div>
+		<section class="run-status" aria-live="polite">
+			<div class="section-heading">
+				<div><h2>Processing run</h2><code>{runId}</code></div>
+				<div class="run-actions">
+					<button class="secondary" onclick={() => void refreshRun()}>Refresh status</button>
+					{#if mayWrite && activeRun && !runTerminal}
+						{#if paused}<button class="secondary" disabled={controlPending !== null} onclick={() => void controlRun('resume')}>{controlPending === 'resume' ? 'Resuming…' : 'Resume'}</button>
+						{:else}<button class="secondary" disabled={controlPending !== null} onclick={() => void controlRun('pause')}>{controlPending === 'pause' ? 'Pausing…' : 'Pause'}</button>{/if}
+						<button class="secondary" disabled={controlPending !== null} onclick={() => void controlRun('cancel')}>{controlPending === 'cancel' ? 'Cancelling…' : 'Cancel'}</button>
+					{:else if mayWrite && retryable}
+						<button class="secondary" disabled={controlPending !== null} onclick={() => void controlRun('retry')}>{controlPending === 'retry' ? 'Retrying…' : 'Retry failed work'}</button>
+					{/if}
+				</div>
+			</div>
+			{#if promotionNotice}<p class="success" role="status">{promotionNotice}</p>{/if}
+			{#if promotionError && !promotion}<p class="error-text" role="alert">{promotionError}</p>{/if}
 			{#if runError}<p class="error-text">{runError}</p>
 			{:else if !activeRun}<p class="state">Loading run status…</p>
 			{:else if activeRun.generations.length === 0}<p class="state">Run accepted; generation planning is still in progress.</p>
-			{:else}<p class:success={runComplete} class:warning={!runComplete}>{runComplete ? 'All generation metadata is complete and every job succeeded.' : runTerminal ? 'The run reached a terminal state, but not every generation completed successfully.' : 'Work is still in progress. Completion metadata and job state are shown separately.'}</p><div class="generation-list">{#each activeRun.generations as generation (generation.id)}<article><div><a href={`/projects/${encodeURIComponent(project?.project_key ?? '')}/review?generation=${encodeURIComponent(generation.id)}`}>Generation {generation.id}</a><p>Fingerprint {generation.fingerprint}</p></div><dl><div><dt>Metadata</dt><dd>{generation.completed_at ? new Date(generation.completed_at).toLocaleString() : 'Pending'}</dd></div><div><dt>Job</dt><dd>{generation.job_status ?? 'Not queued'}</dd></div></dl></article>{/each}</div>{/if}
+			{:else}
+				<p class:success={runComplete} class:warning={!runComplete}>{runComplete ? 'All generation metadata is complete and every job succeeded.' : runTerminal ? 'The run finished with incomplete or unsuccessful generations.' : 'Work is still in progress.'}</p>
+				<div class="generation-list">
+					{#each activeRun.generations as generation (generation.id)}
+						<article>
+							<div><a href={`/projects/${encodeURIComponent(project?.project_key ?? '')}/review?generation=${encodeURIComponent(generation.id)}`}>Generation {generation.id}</a><p>Fingerprint {generation.fingerprint}</p></div>
+							<dl><div><dt>Metadata</dt><dd>{generation.completed_at ? new Date(generation.completed_at).toLocaleString() : 'Pending'}</dd></div><div><dt>Job</dt><dd>{generation.job_status ?? 'Not queued'}</dd></div></dl>
+							{#if mayPromote && generation.completed_at && generation.job_status === 'succeeded'}
+								{#if assets.some((asset) => asset.id === generation.asset_id && asset.preferred_generation_id === generation.id)}
+									<span class="success">Preferred in Production</span>
+								{:else}
+									<button class="secondary" disabled={promotionPending} onclick={() => void preparePromotion(generation)}>Make preferred</button>
+								{/if}
+							{/if}
+						</article>
+					{/each}
+				</div>
+			{/if}
 		</section>
 	{/if}
+
+	<dialog bind:this={promotionDialog} onclose={() => promotion = null} oncancel={(event) => { if (promotionPending) event.preventDefault(); }} aria-labelledby="promotion-title">
+		{#if promotion}
+			<h2 id="promotion-title">Set Production preference?</h2>
+			<p>Production will use generation <code>{promotion.generation.id}</code> for this asset. Earlier generations remain available in Review.</p>
+			{#if promotion.preference.generation_id}<p>Currently preferred <code>{promotion.preference.generation_id}</code></p>{/if}
+			{#if promotionError}<p class="error-text" role="alert">{promotionError}</p>{/if}
+			<div class="actions"><button class="secondary" disabled={promotionPending} onclick={() => promotionDialog?.close()}>Cancel</button><button class="primary" disabled={promotionPending} onclick={() => void confirmPromotion()}>{promotionPending ? 'Saving…' : 'Set preference'}</button></div>
+		{/if}
+	</dialog>
 </main>
 
 <style>
-	main { max-width: 1280px; margin: 0 auto; padding: 2rem; color: #182329; }
-	header, .section-heading, .actions, article { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-	h1, h2, p { margin-top: 0; } h1 { margin-bottom: .25rem; } h2 { font-size: 1.05rem; margin-bottom: .25rem; }
-	.eyebrow { color: #3a6975; font-size: .78rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; margin-bottom: .4rem; }
-	.project, .state { color: #52636a; } .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1.5rem; margin-top: 2rem; }
-	.assets, aside, .run-status { border: 1px solid #ced8da; border-radius: .6rem; padding: 1.1rem; background: #fff; } aside { height: max-content; }
-	.asset-table { border-top: 1px solid #dde5e6; margin-top: 1rem; } .row { display: grid; grid-template-columns: 2rem minmax(15rem, 1fr) 7rem 7rem 5rem; gap: .5rem; align-items: center; padding: .65rem .3rem; border-bottom: 1px solid #e4ebec; font-size: .9rem; cursor: pointer; } .row.header { font-weight: 700; color: #52636a; cursor: default; } .row.chosen { background: #eff8f8; } .row span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	button, select { font: inherit; padding: .55rem .8rem; border-radius: .35rem; border: 1px solid #9aaeb2; } button { cursor: pointer; } button:disabled { opacity: .55; cursor: not-allowed; } .primary { background: #0d5968; color: white; border-color: #0d5968; } .secondary { background: white; margin-top: 1rem; } aside label { display: grid; gap: .4rem; margin: 1.2rem 0; font-size: .9rem; font-weight: 600; } aside ul { padding-left: 1.15rem; max-height: 12rem; overflow: auto; font-size: .86rem; }
-	dialog { max-width: 32rem; padding: 1.5rem; border: 0; border-radius: .6rem; background: white; color: inherit; } dialog::backdrop { background: rgb(15 30 34 / .5); } dialog .secondary { margin: 0; }
-	.run-status { margin-top: 1.5rem; } .run-actions { display: flex; flex-wrap: wrap; gap: .5rem; } .run-actions .secondary { margin-top: 0; } .generation-list { display: grid; gap: .65rem; } article { padding: .8rem; border: 1px solid #e0e7e8; border-radius: .4rem; } article p { margin-bottom: 0; color: #52636a; font-size: .82rem; } dl { display: flex; gap: 1rem; margin: 0; } dt { font-size: .75rem; color: #52636a; } dd { margin: .2rem 0 0; font-weight: 600; font-size: .85rem; } .success { color: #176638; } .warning, .error-text { color: #9a3d12; } .error { border-left: 3px solid #a5451a; padding-left: 1rem; }
-	@media (max-width: 760px) { main { padding: 1rem; } .layout { grid-template-columns: 1fr; } .row { grid-template-columns: 2rem minmax(8rem, 1fr) 5rem; } .row span:nth-child(4), .row span:nth-child(5), .row.header span:nth-child(4), .row.header span:nth-child(5) { display: none; } article { align-items: start; flex-direction: column; } }
+	main { min-width: 0; padding: 1rem; color: var(--wb-text, #1d2b30); }
+	header, .section-heading, .actions, article { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+	header { margin-bottom: .75rem; }
+	h1, h2, p { margin-top: 0; }
+	h1 { margin-bottom: .25rem; font-size: 1.2rem; }
+	h2 { margin-bottom: .25rem; font-size: 1rem; }
+	.eyebrow { color: var(--wb-text-secondary, #52666d); font-size: .73rem; margin-bottom: .3rem; }
+	.project, .state, .section-heading > span { color: var(--wb-text-secondary, #52666d); }
+	.assets, .basket, .run-status { border: 1px solid var(--wb-divider, #d9e3e6); padding: .75rem; background: var(--wb-surface, #fff); }
+	.assets > .section-heading { margin-bottom: .55rem; }
+	.basket, .run-status { margin-top: .65rem; }
+	.basket .state { margin: .55rem 0; }
+	.basket-actions, .run-actions { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; }
+	.basket ul { list-style: none; padding: 0; margin: .5rem 0; max-height: 8rem; overflow: auto; }
+	.basket li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; border-bottom: 1px solid var(--wb-divider, #d9e3e6); padding-block: .2rem; }
+	.basket li span { overflow-wrap: anywhere; }
+	.count { margin-left: .3rem; color: var(--wb-text-secondary, #52666d); font-size: .8em; }
+	.asset-table { overflow-x: auto; }
+	table { width: 100%; border-collapse: collapse; font-size: .86rem; }
+	th, td { border-block: 1px solid var(--wb-divider, #d9e3e6); padding: .45rem .55rem; text-align: left; }
+	th { background: var(--wb-surface-subtle, #f7fafb); }
+	.chosen > td { background: var(--wb-accent-soft, #e4f2f5); }
+	.assets > button, .run-status > p { margin-top: .55rem; }
+	button.secondary { background: var(--wb-surface-raised, #fff); color: var(--wb-text, #1d2b30); border-color: var(--wb-divider-strong, #bdcdd1); }
+	dialog { max-width: min(32rem, calc(100vw - 2rem)); padding: 1.25rem; border: 1px solid var(--wb-divider, #d9e3e6); border-radius: .5rem; background: var(--wb-surface, #fff); color: inherit; }
+	dialog::backdrop { background: rgb(15 30 34 / .5); }
+	article { padding: .65rem; border: 1px solid var(--wb-divider, #d9e3e6); }
+	article > div { min-width: 0; }
+	article p { margin-bottom: 0; color: var(--wb-text-secondary, #52666d); font-size: .8rem; overflow-wrap: anywhere; }
+	article a, code { overflow-wrap: anywhere; }
+	.generation-list { display: grid; gap: .45rem; }
+	dl { display: flex; gap: .75rem; margin: 0; }
+	dt { font-size: .75rem; color: var(--wb-text-secondary, #52666d); }
+	dd { margin: .2rem 0 0; font-weight: 600; font-size: .82rem; }
+	.success { color: var(--wb-good, #267a5c); }
+	.warning { color: var(--wb-warn, #9a681c); }
+	.error, .error-text { color: var(--wb-bad, #a4433b); }
+	@media (max-width: 700px) {
+		header, article { align-items: start; flex-direction: column; }
+		.project { margin: 0; }
+		table { min-width: 28rem; }
+	}
 </style>

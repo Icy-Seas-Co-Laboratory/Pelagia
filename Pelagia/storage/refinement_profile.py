@@ -20,11 +20,14 @@ class RefinementProfileRepository:
         with self.repository.connect() as connection, connection.cursor() as cursor:
             return self._current(cursor, project_id, asset_id)
 
-    def list_assets(self, *, project_id: UUID, after_id: UUID | None, limit: int) -> list[dict[str, Any]]:
+    def list_assets(
+        self, *, project_id: UUID, after_id: UUID | None, limit: int, preferred_only: bool = False,
+    ) -> list[dict[str, Any]]:
         if not 1 <= limit <= 251:
             raise ValueError("Invalid asset page size.")
         schema = self.repository.schema
         keyset = "AND asset.id > %s" if after_id is not None else ""
+        preference_join = "JOIN" if preferred_only else "LEFT JOIN"
         params = (project_id, limit) if after_id is None else (project_id, after_id, limit)
         with self.repository.connect() as connection, connection.cursor() as cursor:
             cursor.execute(
@@ -32,7 +35,7 @@ class RefinementProfileRepository:
                            asset.kind::text, asset.collections, asset.size_bytes, captured.revision,
                            captured.generation_id AS preferred_generation_id
                 FROM {schema}.raw_assets AS asset
-                LEFT JOIN LATERAL (
+                {preference_join} LATERAL (
                     SELECT revision, generation_id FROM {schema}.preferred_refinement_revisions
                     WHERE project_id = asset.project_id AND asset_id = asset.id
                     ORDER BY revision DESC LIMIT 1

@@ -143,6 +143,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/imports/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Browse Sources
+         * @description List one configured import directory without scanning descendants.
+         */
+        get: operations["browse_sources_v2_imports_browse_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/imports/preview": {
         parameters: {
             query?: never;
@@ -688,6 +708,37 @@ export interface components {
             /** Targets */
             targets: components["schemas"]["Target"][];
         };
+        /** SourceBrowseEntry */
+        SourceBrowseEntry: {
+            /** Is Directory */
+            is_directory: boolean;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Size Bytes */
+            size_bytes?: number | null;
+        };
+        /** SourceBrowsePage */
+        SourceBrowsePage: {
+            /** Directory */
+            directory: string | null;
+            /** Entries */
+            entries: components["schemas"]["SourceBrowseEntry"][];
+            /** Parent Directory */
+            parent_directory: string | null;
+            /** Roots */
+            roots: components["schemas"]["SourceBrowseRoot"][];
+            /** Truncated */
+            truncated: boolean;
+        };
+        /** SourceBrowseRoot */
+        SourceBrowseRoot: {
+            /** Label */
+            label: string;
+            /** Path */
+            path: string;
+        };
         /** SourcePreview */
         SourcePreview: {
             /** Checksum */
@@ -836,6 +887,7 @@ export interface operations {
             query?: {
                 after_id?: string | null;
                 limit?: number;
+                preferred_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -1074,6 +1126,38 @@ export interface operations {
             };
         };
     };
+    browse_sources_v2_imports_browse_get: {
+        parameters: {
+            query?: {
+                directory?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceBrowsePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     preview_source_v2_imports_preview_post: {
         parameters: {
             query?: never;
@@ -1228,6 +1312,7 @@ export interface operations {
         parameters: {
             query?: {
                 kind?: "roi" | "mask";
+                max_edge?: number;
             };
             header?: never;
             path: {

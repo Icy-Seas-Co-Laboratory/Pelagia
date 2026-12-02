@@ -133,3 +133,54 @@ def test_sequence_preview_rejects_a_frame_outside_allowed_roots(postgres_repo, t
     headers = _authorization(postgres_repo, project["id"], "editor")
     request = {"source_path": str(source), "kind": "image_sequence"}
     assert client.post("/v2/imports/preview", headers=headers, json=request).status_code == 403
+
+
+def test_source_browser_lists_only_configured_non_hidden_paths(postgres_repo, tmp_path):
+    project = postgres_repo.create_project(f"source-browse-{uuid4().hex}")
+    allowed = tmp_path / "allowed"
+    sequence = allowed / "sequence"
+    _source(sequence)
+    nested = allowed / "nested"
+    nested.mkdir(parents=True)
+    (allowed / ".hidden-source").mkdir()
+    (allowed / "hidden-link").symlink_to(allowed / ".hidden-source", target_is_directory=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (allowed / "outside-link").symlink_to(outside, target_is_directory=True)
+    client = _client(postgres_repo, allowed)
+    headers = _authorization(postgres_repo, project["id"], "editor")
+
+    roots = client.get("/v2/imports/browse", headers=headers)
+    assert roots.status_code == 200, roots.text
+    assert roots.json()["entries"] == []
+    assert roots.json()["roots"] == [{"label": "allowed", "path": str(allowed.resolve())}]
+
+    listed = client.get("/v2/imports/browse", headers=headers, params={"directory": str(allowed)})
+    assert listed.status_code == 200, listed.text
+    assert [entry["name"] for entry in listed.json()["entries"]] == ["nested", "sequence"]
+    assert all(entry["path"].startswith(str(allowed.resolve())) for entry in listed.json()["entries"])
+    assert listed.json()["parent_directory"] is None
+
+    nested_listing = client.get("/v2/imports/browse", headers=headers, params={"directory": str(nested)})
+    assert nested_listing.status_code == 200
+    assert nested_listing.json()["parent_directory"] == str(allowed.resolve())
+    assert client.get("/v2/imports/browse", headers=headers, params={"directory": str(outside)}).status_code == 403
+    assert client.get("/v2/imports/browse", headers=headers, params={"directory": str(allowed / ".hidden-source")}).status_code == 403
+    assert client.get("/v2/imports/browse", headers=headers, params={"directory": str(allowed / "hidden-link")}).status_code == 403
+    assert client.get("/v2/imports/browse", headers=_authorization(postgres_repo, project["id"], "viewer")).status_code == 403
+
+
+def test_source_browser_is_bounded(postgres_repo, tmp_path):
+    project = postgres_repo.create_project(f"source-browse-limit-{uuid4().hex}")
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    for index in range(3):
+        (allowed / f"source-{index}").mkdir()
+    client = _client(postgres_repo, allowed)
+    headers = _authorization(postgres_repo, project["id"], "editor")
+
+    response = client.get("/v2/imports/browse", headers=headers, params={"directory": str(allowed), "limit": 2})
+    assert response.status_code == 200, response.text
+    assert [entry["name"] for entry in response.json()["entries"]] == ["source-0", "source-1"]
+    assert response.json()["truncated"] is True
+    assert client.get("/v2/imports/browse", headers=headers, params={"limit": 201}).status_code == 422

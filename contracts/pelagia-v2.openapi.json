@@ -826,6 +826,112 @@
         "title": "RunTargets",
         "type": "object"
       },
+      "SourceBrowseEntry": {
+        "properties": {
+          "is_directory": {
+            "title": "Is Directory",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "is_directory"
+        ],
+        "title": "SourceBrowseEntry",
+        "type": "object"
+      },
+      "SourceBrowsePage": {
+        "properties": {
+          "directory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Directory"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/SourceBrowseEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "parent_directory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Directory"
+          },
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/SourceBrowseRoot"
+            },
+            "title": "Roots",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "directory",
+          "parent_directory",
+          "roots",
+          "entries",
+          "truncated"
+        ],
+        "title": "SourceBrowsePage",
+        "type": "object"
+      },
+      "SourceBrowseRoot": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "path"
+        ],
+        "title": "SourceBrowseRoot",
+        "type": "object"
+      },
       "SourcePreview": {
         "properties": {
           "checksum": {
@@ -1176,6 +1282,16 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "preferred_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Preferred Only",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -1513,6 +1629,71 @@
         ]
       }
     },
+    "/v2/imports/browse": {
+      "get": {
+        "description": "List one configured import directory without scanning descendants.",
+        "operationId": "browse_sources_v2_imports_browse_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "directory",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Directory"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceBrowsePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Browse Sources",
+        "tags": [
+          "v2",
+          "v2-imports"
+        ]
+      }
+    },
     "/v2/imports/preview": {
       "post": {
         "operationId": "preview_source_v2_imports_preview_post",
@@ -1743,6 +1924,18 @@
               ],
               "title": "Kind",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_edge",
+            "required": false,
+            "schema": {
+              "default": 512,
+              "maximum": 512,
+              "minimum": 1,
+              "title": "Max Edge",
+              "type": "integer"
             }
           }
         ],

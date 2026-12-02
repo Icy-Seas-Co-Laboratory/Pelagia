@@ -11,7 +11,7 @@ from fastapi import FastAPI
 import pytest
 import uvicorn
 
-from Pelagia.api.routes import auth, exports, health, v2
+from Pelagia.api.routes import auth, exports, health, jobs, v2
 from Pelagia.domain import PipelineStage
 from Pelagia.services.context import AppContext
 from test_postgres import postgres_repo  # noqa: F401 -- shared isolated PostgreSQL fixture
@@ -32,11 +32,12 @@ def test_web_beta(postgres_repo, tmp_path, scenario, seed_refinement):
     context = AppContext(config=repository.config, repository=repository)
     app = FastAPI()
     app.state.context = context
-    for router in (auth.router, auth.projects_router, exports.router, health.router, v2.router):
+    for router in (auth.router, auth.projects_router, exports.router, health.router, jobs.router, v2.router):
         app.include_router(router)
 
     env = dict(os.environ)
     env["PELAGIA_BETA_RESULTS"] = str(tmp_path / "playwright")
+    env["PELAGIA_BETA_WEB_STATE"] = str(tmp_path / "web-state")
     worker = None
     if seed_refinement:
         from test_v2_source_registration import _source

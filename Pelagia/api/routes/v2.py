@@ -144,10 +144,13 @@ else:
         return {**project, "role": auth.role or "viewer"}
 
     @router.get("/assets", response_model=AssetPage)
-    def list_assets(request: Request, after_id: UUID | None = None, limit: int = Query(50, ge=1, le=250)) -> dict:
+    def list_assets(
+        request: Request, after_id: UUID | None = None, limit: int = Query(50, ge=1, le=250),
+        preferred_only: bool = False,
+    ) -> dict:
         project = _project_id(request)
         rows = RefinementProfileRepository(get_repository(request)).list_assets(
-            project_id=project, after_id=after_id, limit=limit + 1,
+            project_id=project, after_id=after_id, limit=limit + 1, preferred_only=preferred_only,
         )
         return {"assets": rows[:limit], "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None}
 

@@ -46,6 +46,12 @@ export class PelagiaClient {
     return this.request(path, { signal });
   }
 
+  preferredAssets(afterId?: string, signal?: AbortSignal): Promise<Schema['AssetPage']> {
+    const query = new URLSearchParams({ preferred_only: 'true' });
+    if (afterId) query.set('after_id', afterId);
+    return this.request(`/v2/assets?${query}`, { signal });
+  }
+
   submit(input: Schema['SubmitRun'], signal?: AbortSignal): Promise<Schema['RunAccepted']> {
     return this.request('/v2/processing-runs', { method: 'POST', body: JSON.stringify(input), signal });
   }
@@ -65,6 +71,20 @@ export class PelagiaClient {
 
   async observationImage(id: string, kind: 'roi' | 'mask' = 'roi', signal?: AbortSignal): Promise<Blob> {
     return (await this.response(`/v2/observations/${encodeURIComponent(id)}/image?kind=${kind}`, { signal })).blob();
+  }
+
+  async observationThumbnail(id: string, signal?: AbortSignal): Promise<Blob> {
+    return (await this.response(`/v2/observations/${encodeURIComponent(id)}/image?max_edge=160`, { signal })).blob();
+  }
+
+  productionPreference(assetId: string, signal?: AbortSignal): Promise<Schema['ProfilePreference']> {
+    return this.request(`/v2/profiles/production/assets/${encodeURIComponent(assetId)}`, { signal });
+  }
+
+  promoteGeneration(assetId: string, input: Schema['PromoteGeneration'], signal?: AbortSignal): Promise<Schema['ProfilePreference']> {
+    return this.request(`/v2/profiles/production/assets/${encodeURIComponent(assetId)}`, {
+      method: 'PUT', body: JSON.stringify(input), signal,
+    });
   }
 
   geometrySummary(id: string, signal?: AbortSignal): Promise<Schema['GeometrySummary']> {

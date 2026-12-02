@@ -63,6 +63,7 @@
 
 <main class="login-shell">
 	<section class="login-card" aria-labelledby="login-title">
+		<img class="login-brand" src="/brand/pelagia_icon.png" alt="" />
 		<h1 id="login-title">{workspace.projectCreationRequired ? 'Create your first project' : 'Sign in to Pelagia'}</h1>
 		{#if workspace.projectCreationRequired}
 			<p class="muted">This administrator account needs its first project. Create one to continue.</p>

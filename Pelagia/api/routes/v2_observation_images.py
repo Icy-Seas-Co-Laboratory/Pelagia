@@ -69,6 +69,7 @@ else:
         request: Request,
         observation_id: UUID,
         kind: Literal["roi", "mask"] = Query("roi"),
+        max_edge: int = Query(512, ge=1, le=512),
     ) -> Response:
         """Return a maximum-512px PNG preview without exposing object-store references."""
         auth = require_project_read(request)
@@ -78,6 +79,6 @@ else:
         )
         if output is None:
             raise _missing()
-        image = preview_image(_array_from_output(output, kind, repository), max_dim=512)
+        image = preview_image(_array_from_output(output, kind, repository), max_dim=max_edge)
         payload, media_type = encode_image_response(image, "png")
         return Response(content=payload, media_type=media_type, headers={"Cache-Control": "no-store"})

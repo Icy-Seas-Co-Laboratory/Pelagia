@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from itertools import islice
+from os import scandir
+from pathlib import Path
+from stat import S_ISDIR, S_ISREG
 from typing import Literal
 from uuid import UUID, uuid5
 
 try:
-    from fastapi import APIRouter, HTTPException, Request
+    from fastapi import APIRouter, HTTPException, Query, Request
     from pydantic import BaseModel, ConfigDict, Field, field_validator
 except ImportError:  # pragma: no cover
     router = None
@@ -17,9 +21,10 @@ else:
     from ...processing.ingest_analysis import AnalyzedAsset, analyze_ingest_path, discover_ingest_sources
     from ..auth import require_project_write
     from ._common import get_repository
-    from .ingestion import _resolve_allowed_import_path
+    from .ingestion import _configured_import_roots, _is_relative_to, _resolve_allowed_import_path
 
     router = APIRouter(prefix="/imports", tags=["v2-imports"])
+    _MAX_BROWSE_CHILDREN = 2_000
 
     class SourcePreviewRequest(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -53,6 +58,23 @@ else:
         asset_id: UUID
         job_count: Literal[0] = 0
         preview: SourcePreview
+
+    class SourceBrowseRoot(BaseModel):
+        label: str
+        path: str
+
+    class SourceBrowseEntry(BaseModel):
+        name: str
+        path: str
+        is_directory: bool
+        size_bytes: int | None = Field(default=None, ge=0)
+
+    class SourceBrowsePage(BaseModel):
+        directory: str | None
+        parent_directory: str | None
+        roots: list[SourceBrowseRoot]
+        entries: list[SourceBrowseEntry]
+        truncated: bool
 
     def _canonical_input(request: Request, body: SourceRegistrationRequest) -> dict[str, str]:
         source = _resolve_allowed_import_path(request, body.source_path)
@@ -110,6 +132,83 @@ else:
     def preview_source(request: Request, body: SourcePreviewRequest) -> SourcePreview:
         require_project_write(request)
         return _preview(_single_asset(request, body))
+
+    def _browse_roots(request: Request) -> list[Path]:
+        return [root for root in _configured_import_roots(request) if root.is_dir()]
+
+    def _browse_root_label(root: Path) -> str:
+        return root.name or str(root)
+
+    def _is_visible_source(path: Path, root: Path) -> bool:
+        return _is_relative_to(path, root) and not any(part.startswith(".") for part in path.relative_to(root).parts)
+
+    @router.get("/browse", response_model=SourceBrowsePage)
+    def browse_sources(
+        request: Request,
+        directory: str | None = Query(None, min_length=1, max_length=4096),
+        limit: int = Query(100, ge=1, le=200),
+    ) -> SourceBrowsePage:
+        """List one configured import directory without scanning descendants."""
+        require_project_write(request)
+        roots = _browse_roots(request)
+        root_models = [SourceBrowseRoot(label=_browse_root_label(root), path=str(root)) for root in roots]
+        if directory is None:
+            return SourceBrowsePage(
+                directory=None,
+                parent_directory=None,
+                roots=root_models,
+                entries=[],
+                truncated=False,
+            )
+
+        try:
+            resolved = _resolve_allowed_import_path(request, directory)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="Source browser directory is invalid.") from exc
+        owning_root = max(
+            (root for root in roots if _is_visible_source(resolved, root)),
+            key=lambda root: len(root.parts), default=None,
+        )
+        if owning_root is None:
+            raise HTTPException(status_code=403, detail="Directory is outside the visible import roots.")
+        if not resolved.exists():
+            raise HTTPException(status_code=404, detail="Directory was not found.")
+        if not resolved.is_dir():
+            raise HTTPException(status_code=422, detail="Source browser paths must be directories.")
+        entries: list[SourceBrowseEntry] = []
+        truncated = False
+        try:
+            with scandir(resolved) as children:
+                for index, child in enumerate(islice(children, _MAX_BROWSE_CHILDREN + 1)):
+                    if index == _MAX_BROWSE_CHILDREN:
+                        truncated = True
+                        break
+                    if child.name.startswith("."):
+                        continue
+                    try:
+                        target = Path(child.path).resolve()
+                        if not _is_visible_source(target, owning_root):
+                            continue
+                        metadata = target.stat()
+                    except (OSError, RuntimeError):
+                        continue
+                    is_directory = S_ISDIR(metadata.st_mode)
+                    if is_directory or S_ISREG(metadata.st_mode):
+                        entries.append(SourceBrowseEntry(
+                            name=child.name, path=str(target), is_directory=is_directory,
+                            size_bytes=None if is_directory else metadata.st_size,
+                        ))
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="Directory could not be read.") from exc
+        entries.sort(key=lambda entry: (not entry.is_directory, entry.name.casefold(), entry.name))
+        parent = resolved.parent.resolve()
+        return SourceBrowsePage(
+            directory=str(resolved),
+            parent_directory=str(parent) if resolved != owning_root and _is_relative_to(parent, owning_root) else None,
+            roots=root_models,
+            entries=entries[:limit],
+            truncated=truncated or len(entries) > limit,
+        )
 
     @router.post("", status_code=201, response_model=SourceRegistration)
     def register_source(request: Request, body: SourceRegistrationRequest) -> SourceRegistration:

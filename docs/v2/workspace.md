@@ -52,15 +52,42 @@ the existing PelagiaView deployment.
 
 ## Available workflows
 
-Import previews and registers one server-side video or image sequence.
+The workspace uses a compact branded header, shared light and dark controls,
+global image inversion, and a project queue summary that refreshes while the
+tab is visible. Review opens a gallery with a filter rail and a collapsible,
+keyboard-resizable inspector. Gallery and table preserve the focused observation.
+The method filter and area sort apply to loaded observations. Thumbnail
+requests are limited to four at a time and released as tiles move off-screen.
+Review can browse Production sources by page or open a specific retained
+generation from Process. The inspector loads ROI and mask previews on demand.
+
+Import browses configured server locations and previews and registers one
+server-side video or image sequence. Manual paths are also supported.
 Registration checks the preview checksum and creates acquisition and asset
 identities. Frame extraction remains a separate operation.
 
 Process browses the current project, queues a versioned refinement run, and
-reports per-generation publication and job status. Its run links open retained
-observations in Review. The focused inspector fetches an authenticated image on
-demand and applies image inversion in the browser. Authorized users can revise
-human labels on an immutable observation. Exports previews and downloads
+reports per-generation publication and job status. It has a separate run
+basket with remove and clear controls. Managers can explicitly set a completed
+generation as preferred in Production. Run links open retained observations in
+Review. Authorized users can revise human labels on an immutable observation.
+Export previews and downloads
 geometry for one generation and reads the existing project artifact history.
 Geometry editing, sustained scale measurements, and durable v2 export jobs
 are later checkpoints.
+
+## Parity milestones
+
+1. Align the workspace shell and Review with the legacy workbench, with a browser
+   check of gallery, table, inspector, theme, and narrow layout.
+2. Restore source browsing and scoped queue visibility. Verify registration,
+   refinement, Production promotion, and export with an isolated project.
+3. Stage immutable source bytes with an ordered checksum manifest. Bind
+   extraction and segmentation to that manifest, then add server-side run
+   planning and frozen selections. Verify source drift, crash recovery, and
+   retained identities before extending legacy processing compatibility.
+4. Bring imported Registry observations, datasets, comparison, and durable
+   selection-driven exports into Review and Export. Exercise round-trip and
+   legacy migration fixtures.
+5. Validate scale, archival recovery, and the deployment and rollback paths
+   before a default cutover.
