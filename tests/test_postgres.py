@@ -563,6 +563,7 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0042_processing_run_intents",
             "0043_refinement_generations",
             "0044_preferred_refinement",
+            "0045_versioned_observation_annotations",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered

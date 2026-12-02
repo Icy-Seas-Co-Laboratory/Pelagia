@@ -23,7 +23,7 @@ Two full-suite attempts were stopped after a SQLite thread-isolation test hung d
 | 2. API and frozen selections | Identity-refinement contract verified | Extend query selections, pipeline capabilities, and notification support. |
 | 3. Persistent workspace | Process-to-Review browser flow verified | Expand shared data ownership, stage summaries, and mode parity. |
 | 4. Import and Process | Source registration verified | Add immutable source staging, extraction orchestration, collections, and preset workflows. |
-| 5. Review and datasets | Pending | Unify curation and Registry while preserving reviewed identities and frozen revisions. |
+| 5. Review and datasets | Versioned observation assertions verified | Add Registry migration, shared review decisions, geometry revisions, and frozen datasets. |
 | 6. Analytical exports | Pending | Reuse query and transformation semantics and pin reproducible inputs. |
 | 7. Storage and archive | Pending | Verify full project round-trip and shared payload retention before enabling detach. |
 | 8. Deployment and cutover readiness | Pending | Assess compatibility, recovery, accessibility and representative performance. |
@@ -89,3 +89,17 @@ operate on the jobs created for that run.
 `./scripts/test_with_postgres.sh -q tests/test_v2_source_registration.py
 tests/test_api_v2.py` passed 5 tests, including checksum drift, scoped request
 replay, and rejection of an image-sequence child outside configured roots.
+
+## Phase 5 checkpoint
+
+Versioned observations use the existing project vocabulary and human assertion
+history. Migration `0045` adds a typed observation reference to the existing
+assertion table. Review displays the history on the selected ROI and lets
+authorized users assign a label with a revision check. Earlier assertions keep
+their exact observation identity, actor, and parent revision. Legacy curation
+still projects its own ROI annotations.
+
+`./scripts/test_with_postgres.sh -q -rs tests/test_versioned_observation_annotations.py
+tests/test_processing_runs.py tests/test_api_v2.py tests/test_postgres.py`
+passed 85 tests. It covered actor attribution, stale revisions, project
+isolation, and preservation of the legacy annotation response during upgrade.

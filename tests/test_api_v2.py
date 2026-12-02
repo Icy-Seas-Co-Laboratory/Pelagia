@@ -82,3 +82,15 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     promotion = {"generation_id": completed["id"], "expected_revision": 0}
     assert client.put(preference, headers=viewer, json=promotion).status_code == 403
     assert client.put(preference, headers=manager, json=promotion).json()["revision"] == 1
+
+    label = postgres_repo.create_curation_label(project_id=str(project), name="versioned-api-label")
+    annotations_path = f"{identity['path']}/annotations"
+    proposal = {"label_id": str(label["id"]), "expected_current_id": None}
+    assert client.get(annotations_path, headers=other).status_code == 404
+    assert client.post(annotations_path, headers=viewer, json=proposal).status_code == 403
+    written = client.post(annotations_path, headers=manager, json=proposal)
+    assert written.status_code == 201, written.text
+    assert written.json()["actor_user_id"] is not None
+    assert written.json()["observation_id"] == output["id"]
+    assert client.post(annotations_path, headers=manager, json=proposal).status_code == 409
+    assert client.get(annotations_path, headers=viewer).json()["annotations"] == [written.json()]

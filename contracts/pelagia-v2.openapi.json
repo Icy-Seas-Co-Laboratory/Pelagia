@@ -98,6 +98,45 @@
         "title": "AssetSummary",
         "type": "object"
       },
+      "AssignObservationAnnotation": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_current_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Current Id"
+          },
+          "label_id": {
+            "format": "uuid",
+            "title": "Label Id",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "required": [
+          "label_id"
+        ],
+        "title": "AssignObservationAnnotation",
+        "type": "object"
+      },
       "Capabilities": {
         "properties": {
           "pipelines": {
@@ -200,6 +239,75 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "Label": {
+        "properties": {
+          "deprecated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deprecated At"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stable_concept_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stable Concept Id"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Label",
+        "type": "object"
+      },
+      "LabelList": {
+        "properties": {
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            },
+            "title": "Labels",
+            "type": "array"
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "title": "LabelList",
+        "type": "object"
+      },
       "Observation": {
         "properties": {
           "area": {
@@ -267,6 +375,104 @@
           "refinement_method"
         ],
         "title": "Observation",
+        "type": "object"
+      },
+      "ObservationAnnotation": {
+        "properties": {
+          "actor_user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor User Id"
+          },
+          "actor_username": {
+            "title": "Actor Username",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "is_current": {
+            "title": "Is Current",
+            "type": "boolean"
+          },
+          "label_id": {
+            "format": "uuid",
+            "title": "Label Id",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "observation_id": {
+            "format": "uuid",
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "parent_annotation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Annotation Id"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "observation_id",
+          "label_id",
+          "actor_username",
+          "status",
+          "is_current",
+          "created_at"
+        ],
+        "title": "ObservationAnnotation",
+        "type": "object"
+      },
+      "ObservationAnnotationList": {
+        "properties": {
+          "annotations": {
+            "items": {
+              "$ref": "#/components/schemas/ObservationAnnotation"
+            },
+            "title": "Annotations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "annotations"
+        ],
+        "title": "ObservationAnnotationList",
         "type": "object"
       },
       "ObservationPage": {
@@ -1056,6 +1262,28 @@
         ]
       }
     },
+    "/v2/labels": {
+      "get": {
+        "operationId": "labels_v2_labels_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Labels",
+        "tags": [
+          "v2",
+          "v2"
+        ]
+      }
+    },
     "/v2/observations/{observation_id}": {
       "get": {
         "operationId": "get_observation_v2_observations__observation_id__get",
@@ -1095,6 +1323,102 @@
         },
         "summary": "Get Observation",
         "tags": [
+          "v2"
+        ]
+      }
+    },
+    "/v2/observations/{observation_id}/annotations": {
+      "get": {
+        "operationId": "list_annotations_v2_observations__observation_id__annotations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "observation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Observation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationAnnotationList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Annotations",
+        "tags": [
+          "v2",
+          "v2"
+        ]
+      },
+      "post": {
+        "operationId": "assign_annotation_v2_observations__observation_id__annotations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "observation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Observation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignObservationAnnotation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationAnnotation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Assign Annotation",
+        "tags": [
+          "v2",
           "v2"
         ]
       }

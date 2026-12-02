@@ -8,6 +8,8 @@
 	type Asset = Schema['AssetSummary'];
 	type Generation = Schema['Generation'];
 	type Observation = Schema['Observation'];
+	type Label = Schema['Label'];
+	type Annotation = Schema['ObservationAnnotation'];
 
 	const workspace = getWorkspace();
 	let generation = $state<Generation | null>(null);
@@ -22,6 +24,13 @@
 	let imageUrl = $state<string | null>(null);
 	let imageLoading = $state(false);
 	let imageError = $state<string | null>(null);
+	let labels = $state<Label[]>([]);
+	let annotations = $state<Annotation[]>([]);
+	let annotationsLoading = $state(false);
+	let annotationError = $state<string | null>(null);
+	let chosenLabelId = $state('');
+	let annotationNotes = $state('');
+	let annotationSaving = $state(false);
 
 	const selectedObservation = $derived(
 		observations.find((observation) => observation.id === selectedObservationId) ?? null
@@ -35,6 +44,8 @@
 	const generationKind = $derived(
 		generation ? (generation.id === preferredGenerationId ? 'Preferred generation' : 'Experiment / retained generation') : ''
 	);
+	const currentAnnotation = $derived(annotations.find((annotation) => annotation.is_current) ?? null);
+	const mayAnnotate = $derived(['editor', 'manager', 'admin'].includes(workspace.project?.role ?? ''));
 
 	function message(error: unknown): string {
 		return error instanceof Error ? error.message : 'The review data could not be loaded.';
@@ -71,6 +82,55 @@
 	});
 
 	onDestroy(clearImage);
+
+	$effect(() => {
+		const observation = selectedObservation;
+		const client = workspace.client;
+		const scope = workspace.signal;
+		const request = new AbortController();
+		let stale = false;
+		annotations = [];
+		annotationError = null;
+		annotationsLoading = Boolean(observation && client);
+		if (!observation || !client) return;
+		void Promise.all([
+			client.request<{ labels: Label[] }>('/v2/labels', { signal: AbortSignal.any([scope, request.signal]) }),
+			client.request<{ annotations: Annotation[] }>(`/v2/observations/${encodeURIComponent(observation.id)}/annotations`, { signal: AbortSignal.any([scope, request.signal]) })
+		]).then(([labelResult, annotationResult]) => {
+			if (stale || scope.aborted) return;
+			labels = labelResult.labels.filter((label) => !label.deprecated_at);
+			annotations = annotationResult.annotations;
+			chosenLabelId = annotationResult.annotations.find((annotation) => annotation.is_current)?.label_id ?? labelResult.labels.find((label) => !label.deprecated_at)?.id ?? '';
+			annotationNotes = '';
+		}).catch((caught: unknown) => {
+			if (!stale && !scope.aborted && (caught as { name?: string }).name !== 'AbortError') annotationError = message(caught);
+		}).finally(() => {
+			if (!stale) annotationsLoading = false;
+		});
+		return () => { stale = true; request.abort(); };
+	});
+
+	async function assignAnnotation(): Promise<void> {
+		const observation = selectedObservation;
+		const client = workspace.client;
+		const scope = workspace.signal;
+		if (!observation || !client || !chosenLabelId || annotationSaving) return;
+		annotationSaving = true;
+		annotationError = null;
+		try {
+			const created = await client.request<Annotation>(`/v2/observations/${encodeURIComponent(observation.id)}/annotations`, {
+				method: 'POST', signal: scope,
+				body: JSON.stringify({ label_id: chosenLabelId, expected_current_id: currentAnnotation?.id ?? null, notes: annotationNotes || null })
+			});
+			if (scope.aborted || selectedObservation?.id !== observation.id) return;
+			annotations = [...annotations.map((annotation) => ({ ...annotation, is_current: false })), created];
+			annotationNotes = '';
+		} catch (caught) {
+			if (!scope.aborted) annotationError = message(caught);
+		} finally {
+			if (!scope.aborted) annotationSaving = false;
+		}
+	}
 
 	async function loadAssets(signal: AbortSignal, currentRequest: number): Promise<Asset[]> {
 		const client = workspace.client;
@@ -249,6 +309,27 @@
 						<div><dt>Geometry</dt><dd>x {selectedObservation.bbox_x}, y {selectedObservation.bbox_y}, w {selectedObservation.bbox_w}, h {selectedObservation.bbox_h}</dd></div>
 						<div><dt>Area</dt><dd>{selectedObservation.area ?? 'not recorded'}</dd></div>
 					</dl>
+					<section class="annotation-panel" aria-labelledby="annotation-heading">
+						<h3 id="annotation-heading">Human annotation</h3>
+						{#if annotationsLoading}<p class="empty">Loading label history…</p>
+						{:else if annotationError}<p class="notice error" role="alert">{annotationError}</p>
+						{:else}
+							{#if annotations.length}
+								<ul class="annotation-history">
+									{#each annotations as annotation (annotation.id)}
+										<li><strong>{labels.find((label) => label.id === annotation.label_id)?.display_name ?? labels.find((label) => label.id === annotation.label_id)?.name ?? annotation.label_id}</strong>{#if annotation.is_current} <span class="status preferred">current</span>{/if}<br /><span>{annotation.actor_username} · {annotation.created_at} · {annotation.status}</span>{#if annotation.notes}<br /><em>{annotation.notes}</em>{/if}</li>
+									{/each}
+								</ul>
+							{:else}<p class="empty">No human annotation has been recorded.</p>{/if}
+							{#if mayAnnotate}
+								<form class="annotation-form" onsubmit={(event) => { event.preventDefault(); void assignAnnotation(); }}>
+									<label>Label <select bind:value={chosenLabelId} required>{#each labels as label}<option value={label.id}>{label.display_name ?? label.name}</option>{/each}</select></label>
+									<label>Notes <textarea bind:value={annotationNotes} maxlength="4000"></textarea></label>
+									<button disabled={annotationSaving || !chosenLabelId}>{annotationSaving ? 'Saving…' : 'Record label'}</button>
+								</form>
+							{/if}
+						{/if}
+					</section>
 				{:else}
 					<p class="empty">Select an observation to inspect its exact identifiers and geometry.</p>
 				{/if}
@@ -286,5 +367,12 @@
 	code { font-size: .78em; overflow-wrap: anywhere; }
 	.empty { color: var(--muted, #536273); margin-top: .75rem; }
 	.roi-preview { display: block; width: min(100%, 32rem); max-height: 32rem; margin: .75rem 0; object-fit: contain; image-rendering: auto; border: 1px solid var(--line, #d7dde4); border-radius: .25rem; background: #0c1718; }
+	.annotation-panel { margin-top: 1.25rem; border-top: 1px solid var(--line, #d7dde4); padding-top: 1rem; }
+	.annotation-history { max-height: 12rem; overflow: auto; font-size: .88rem; }
+	.annotation-history li { padding: .45rem 0; border-bottom: 1px solid var(--line, #d7dde4); }
+	.annotation-history span { color: var(--muted, #536273); }
+	.annotation-form { display: grid; gap: .65rem; margin-top: .8rem; }
+	.annotation-form label { display: grid; gap: .25rem; font-size: .9rem; }
+	.annotation-form textarea { min-height: 4rem; resize: vertical; }
 	@media (max-width: 700px) { header, .generation-summary, .review-grid { grid-template-columns: 1fr; } header button { justify-self: start; } }
 </style>

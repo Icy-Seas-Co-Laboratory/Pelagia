@@ -5963,6 +5963,7 @@ class PostgresRepository:
                     SELECT labels.*,
                            count(DISTINCT annotations.id) FILTER (
                                WHERE annotations.is_current AND annotations.status <> 'deprecated'
+                                 AND annotations.refined_detection_id IS NOT NULL
                            ) AS annotation_count,
                            count(DISTINCT evidence.refined_detection_id) AS prediction_count
                     FROM {self.schema}.classification_labels labels
@@ -6312,6 +6313,8 @@ class PostgresRepository:
                     (roi_id,),
                 )
                 row["annotations"] = list(cursor.fetchall())
+                for annotation in row["annotations"]:
+                    annotation.pop("versioned_observation_id", None)
                 cursor.execute(
                     f"""
                     SELECT reviews.*
@@ -6956,7 +6959,9 @@ class PostgresRepository:
                             actor_username, parent_id, suggested_by_evidence_id, notes,
                         ),
                     )
-                    created.append(cursor.fetchone())
+                    assertion = cursor.fetchone()
+                    assertion.pop("versioned_observation_id", None)
+                    created.append(assertion)
             connection.commit()
         return created
 

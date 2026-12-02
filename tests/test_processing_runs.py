@@ -189,7 +189,9 @@ def test_run_intent_migration_preserves_legacy_identities_and_annotation(request
     upgraded_roi = repository.get_curation_roi(str(refined["id"]), project_id=project_id)
     assert upgraded_roi == legacy_roi
     with repository.connect() as connection:
-        assert connection.execute(
+        persisted_annotation = connection.execute(
             f"SELECT * FROM {repository.schema}.roi_label_annotations WHERE id = %s", (annotation["id"],),
-        ).fetchone() == annotation
+        ).fetchone()
+        assert persisted_annotation.pop("versioned_observation_id") is None
+        assert persisted_annotation == annotation
         assert connection.execute(f"SELECT COUNT(*) AS count FROM {repository.schema}.processing_runs").fetchone()["count"] == 0

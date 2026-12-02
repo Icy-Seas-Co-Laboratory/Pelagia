@@ -109,6 +109,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Labels */
+        get: operations["labels_v2_labels_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/observations/{observation_id}": {
         parameters: {
             query?: never;
@@ -120,6 +137,24 @@ export interface paths {
         get: operations["get_observation_v2_observations__observation_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/observations/{observation_id}/annotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Annotations */
+        get: operations["list_annotations_v2_observations__observation_id__annotations_get"];
+        put?: never;
+        /** Assign Annotation */
+        post: operations["assign_annotation_v2_observations__observation_id__annotations_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -302,6 +337,18 @@ export interface components {
             /** Size Bytes */
             size_bytes: number;
         };
+        /** AssignObservationAnnotation */
+        AssignObservationAnnotation: {
+            /** Expected Current Id */
+            expected_current_id?: string | null;
+            /**
+             * Label Id
+             * Format: uuid
+             */
+            label_id: string;
+            /** Notes */
+            notes?: string | null;
+        };
         /** Capabilities */
         Capabilities: {
             /** Pipelines */
@@ -344,6 +391,27 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** Label */
+        Label: {
+            /** Deprecated At */
+            deprecated_at?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Stable Concept Id */
+            stable_concept_id?: string | null;
+        };
+        /** LabelList */
+        LabelList: {
+            /** Labels */
+            labels: components["schemas"]["Label"][];
+        };
         /** Observation */
         Observation: {
             /** Area */
@@ -378,6 +446,46 @@ export interface components {
             id: string;
             /** Refinement Method */
             refinement_method: string;
+        };
+        /** ObservationAnnotation */
+        ObservationAnnotation: {
+            /** Actor User Id */
+            actor_user_id?: string | null;
+            /** Actor Username */
+            actor_username: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Is Current */
+            is_current: boolean;
+            /**
+             * Label Id
+             * Format: uuid
+             */
+            label_id: string;
+            /** Notes */
+            notes?: string | null;
+            /**
+             * Observation Id
+             * Format: uuid
+             */
+            observation_id: string;
+            /** Parent Annotation Id */
+            parent_annotation_id?: string | null;
+            /** Status */
+            status: string;
+        };
+        /** ObservationAnnotationList */
+        ObservationAnnotationList: {
+            /** Annotations */
+            annotations: components["schemas"]["ObservationAnnotation"][];
         };
         /** ObservationPage */
         ObservationPage: {
@@ -793,6 +901,26 @@ export interface operations {
             };
         };
     };
+    labels_v2_labels_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelList"];
+                };
+            };
+        };
+    };
     get_observation_v2_observations__observation_id__get: {
         parameters: {
             query?: never;
@@ -811,6 +939,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Observation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_annotations_v2_observations__observation_id__annotations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                observation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationAnnotationList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    assign_annotation_v2_observations__observation_id__annotations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                observation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssignObservationAnnotation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationAnnotation"];
                 };
             };
             /** @description Validation Error */
