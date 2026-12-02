@@ -145,6 +145,11 @@ with mixed aspect ratios, hierarchical label staging, shortcut assignment
 and focus advance while the current selection is retained. Captures in both
 themes include `review-table-` and `review-registry-images-`.
 
+Registry List shows authenticated ROI previews beside each observation. Browser
+checks cover single-click inspection and double-click selection in Gallery,
+Table, Registry List and Plot, including selection carried into Export. The
+Process smoke test exercises the same interaction with the run basket.
+
 In the 240-ROI loopback run at 1440×900, Chrome decoded the first project crop
 127 ms after opening Review and rendered an off-page UUID search in 313 ms,
 including the search debounce. These measurements characterize this fixture

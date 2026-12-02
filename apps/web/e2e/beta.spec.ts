@@ -40,14 +40,14 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await expect(page.getByRole('heading', { name: 'Source registered' })).toBeVisible();
 
 	await nav.getByRole('link', { name: 'Process' }).click();
-	const unstaged = page.getByRole('checkbox', { name: 'Select sequence' });
-	await unstaged.check();
+	const unstaged = page.getByRole('button', { name: 'sequence', exact: true });
+	await unstaged.dblclick();
 	await page.getByRole('button', { name: 'Build run', exact: true }).click();
 	await expect(page.getByText('New jobs 0 · Reused 0 · Blocked 1')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Confirm build' })).toBeDisabled();
 	await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-	await unstaged.uncheck();
-	await page.getByRole('checkbox', { name: 'Select incremental.avi' }).check();
+	await unstaged.dblclick();
+	await page.getByRole('button', { name: 'incremental.avi', exact: true }).dblclick();
 	await page.getByRole('button', { name: 'Build run', exact: true }).click();
 	await expect(page.getByText('New jobs 1 · Reused 0 · Blocked 0')).toBeVisible();
 	await page.getByRole('button', { name: 'Confirm build' }).click();
@@ -62,7 +62,10 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await expect(page.getByRole('img', { name: /^ROI [a-f\d-]+$/ })).toBeVisible();
 	await expect(page.getByText('Preferred generation', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Table', exact: true }).click();
-	await expect(page.getByRole('table', { name: 'Observation table' }).getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+	const observationTable = page.getByRole('table', { name: 'Observation table' });
+	const observationButton = observationTable.getByRole('button');
+	await expect(observationTable.locator('tbody tr')).toHaveClass(/\bfocused\b/);
+	await expect(observationButton).toHaveAttribute('aria-pressed', 'false');
 	await page.getByRole('button', { name: 'Close inspector' }).click();
 	await expect(preview).toHaveCount(0);
 	await page.getByRole('button', { name: 'Open inspector' }).click();

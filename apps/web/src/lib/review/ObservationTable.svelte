@@ -55,16 +55,6 @@
 		catch { /* Keep the session value. */ }
 	});
 
-	function activate(row: TableObservation, event: MouseEvent): void {
-		onfocus(row.id);
-		if (event.shiftKey) onselect(row.id, 'range');
-		else if (event.ctrlKey || event.metaKey) onselect(row.id, 'toggle');
-	}
-
-	function select(row: TableObservation, event: MouseEvent): void {
-		onselect(row.id, event.shiftKey ? 'range' : 'toggle');
-	}
-
 	function keydown(row: TableObservation, event: KeyboardEvent): void {
 		if (event.key === 'Enter') {
 			event.preventDefault();
@@ -102,14 +92,14 @@
 	</div>
 	<div class="table-wrap">
 		<table aria-label="Observation table">
-			<thead><tr><th scope="col">Select</th><th scope="col">ROI preview</th><th scope="col">Source</th><th scope="col">Method</th><th scope="col">Area (px²)</th></tr></thead>
+			<thead><tr><th scope="col">ROI preview</th><th scope="col">Source</th><th scope="col">Method</th><th scope="col">Area (px²)</th></tr></thead>
 			<tbody>
 				{#each observations as observation (observation.id)}
-					<tr class:focused={observation.id === focusedId} class:selected={selectedIds.has(observation.id)}>
-						<td><input type="checkbox" aria-label={`Select ROI ${observation.id}`} checked={selectedIds.has(observation.id)} onclick={(event) => select(observation, event)} /></td>
+					<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (the preview button provides keyboard access) -->
+					<tr class:focused={observation.id === focusedId} class:selected={selectedIds.has(observation.id)} onclick={() => onfocus(observation.id)} ondblclick={(event) => onselect(observation.id, event.shiftKey ? 'range' : 'toggle')}>
 						<td class="preview-cell">
 							<button id={rowDomId(observation.id)} class="preview-button" type="button" tabindex={keyboardTarget === observation.id ? 0 : -1}
-								aria-pressed={observation.id === focusedId} aria-label={`ROI ${observation.id}`} title={`ROI ${observation.roi_index ?? observation.id}`} onclick={(event) => activate(observation, event)} onkeydown={(event) => keydown(observation, event)} ondblclick={() => { onfocus(observation.id); oninspect(observation.id); }}>
+								aria-pressed={selectedIds.has(observation.id)} aria-label={`ROI ${observation.id}`} title={`ROI ${observation.roi_index ?? observation.id}`} onkeydown={(event) => keydown(observation, event)}>
 								<TableRowPreview observationId={observation.id} {client} {signal} {inverted} {size} />
 							</button>
 						</td>
@@ -134,12 +124,12 @@
 	table { width: 100%; min-width: max(19rem, calc(var(--preview-size) + 13rem)); border-collapse: collapse; font-size: var(--wb-font-small); }
 	th { position: sticky; top: 0; z-index: 1; background: var(--wb-surface-raised); color: var(--wb-text-secondary); font-size: var(--wb-font-caption); text-align: left; }
 	th, td { padding: .35rem .5rem; border-bottom: 1px solid var(--wb-divider); vertical-align: middle; }
-	th:first-child, td:first-child { width: 2.5rem; text-align: center; }
-	th:nth-child(2), td:nth-child(2) { width: max(5.5rem, calc(var(--preview-size) + .9rem)); }
-	td:nth-child(3), td:nth-child(4) { overflow-wrap: anywhere; }
+	th:first-child, td:first-child { width: max(5.5rem, calc(var(--preview-size) + .9rem)); }
+	td:nth-child(2), td:nth-child(3) { overflow-wrap: anywhere; }
 	td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 	th:last-child { text-align: right; }
-	tr:hover { background: var(--wb-surface-subtle); }
+	tbody tr { cursor: pointer; touch-action: manipulation; }
+	tbody tr:hover { background: var(--wb-surface-subtle); }
 	tr.selected { background: var(--wb-accent-soft); }
 	tr.focused { box-shadow: inset 3px 0 0 var(--wb-accent); }
 	.preview-cell { padding: .25rem .45rem; }

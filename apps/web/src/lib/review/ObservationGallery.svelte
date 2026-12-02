@@ -84,16 +84,6 @@
 
 	function indexOf(id: string): number { return observations.findIndex((observation) => observation.id === id); }
 
-	function activateTile(observation: GalleryObservation, event: MouseEvent): void {
-		onfocus(observation.id);
-		if (event.shiftKey) onselect(observation.id, 'range');
-		else if (event.metaKey || event.ctrlKey) onselect(observation.id, 'toggle');
-	}
-
-	function explicitSelection(observation: GalleryObservation, event: MouseEvent): void {
-		onselect(observation.id, event.shiftKey ? 'range' : 'toggle');
-	}
-
 	function inspect(observation: GalleryObservation): void {
 		onfocus(observation.id);
 		oninspect(observation.id);
@@ -188,8 +178,7 @@
 				{@const size = displaySize(observation)}
 				{@const normalized = normalizeSize(observation)}
 				<div class:original-tile={mode === 'original'} class:normalize-tile={mode === 'normalize'} class="tile-shell" style={mode === 'original' ? `width:${size.width + 2}px; height:${size.height + 2}px` : mode === 'normalize' ? `width:${normalized.width + 2}px` : undefined}>
-					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} imageStageHeight={mode === 'normalize' ? normalized.height : undefined} annotationLabel={showAnnotations ? observation.current_annotation?.label_name : undefined} annotationStatus={showAnnotations ? observation.current_annotation?.status : undefined} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onselect={(event) => activateTile(observation, event)} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
-					<input class="select-box" aria-label={`Select ROI ${observation.id}`} type="checkbox" tabindex={keyboardTarget === observation.id ? 0 : -1} checked={selectedIds.has(observation.id)} onclick={(event) => explicitSelection(observation, event)} />
+					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} imageStageHeight={mode === 'normalize' ? normalized.height : undefined} annotationLabel={showAnnotations ? observation.current_annotation?.label_name : undefined} annotationStatus={showAnnotations ? observation.current_annotation?.status : undefined} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onfocus={() => onfocus(observation.id)} onselect={(event) => onselect(observation.id, event.shiftKey ? 'range' : 'toggle')} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
 					{#if (mode === 'original' && size.fallback) || (mode === 'normalize' && normalized.fallback)}<span class="dimension-fallback">dimensions unavailable</span>{/if}
 				</div>
 			{/each}
@@ -222,7 +211,6 @@
 	.tile-shell.original-tile :global(.image-stage) { aspect-ratio: auto; height: 100%; }
 	.tile-shell.original-tile :global(img) { image-rendering: auto; }
 	.tile-shell.normalize-tile :global(.image-stage) { height: var(--normalized-height); aspect-ratio: auto; }
-	.select-box { position: absolute; z-index: 2; top: .45rem; left: .45rem; min-height: 0; width: 1rem; height: 1rem; margin: 0; padding: 0; opacity: .92; }
 	.dimension-fallback { position: absolute; left: .25rem; bottom: .2rem; padding: .08rem .2rem; background: var(--wb-surface-raised); color: var(--wb-text-secondary); font-size: .67rem; }
 	@media (max-width: 650px) { .tools { align-items: flex-start; } }
 </style>

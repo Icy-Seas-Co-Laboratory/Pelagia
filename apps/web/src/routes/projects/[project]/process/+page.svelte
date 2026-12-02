@@ -113,13 +113,22 @@
 	}
 
 	function toggleAsset(assetId: string): void {
-		if (!scope) return;
+		if (!scope || !mayWrite) return;
 		if (basket.includes(assetId)) basket = basket.filter((id) => id !== assetId);
 		else if (basket.length < 16) basket = [...basket, assetId];
 		saveBasket(scope, basket);
 	}
 
-	function selectAsset(assetId: string): void {
+	function assetRowAction(event: MouseEvent, assetId: string): void {
+		if (event.target instanceof Element && event.target.closest('a')) return;
+		if (event.type === 'dblclick') toggleAsset(assetId);
+		else focusedAssetId = assetId;
+	}
+
+	function assetKey(event: KeyboardEvent, assetId: string): void {
+		if (event.key !== ' ' || !mayWrite) return;
+		event.preventDefault();
+		if (event.repeat) return;
 		focusedAssetId = assetId;
 		toggleAsset(assetId);
 	}
@@ -380,12 +389,13 @@
 				{:else}
 					<div class="asset-table">
 						<table aria-label="Project assets">
-							<thead><tr><th scope="col">Select</th><th scope="col">Filename</th><th scope="col">Kind</th><th scope="col">Size</th><th scope="col">Preferred refinement</th></tr></thead>
+							<thead><tr><th scope="col">Filename</th><th scope="col">Kind</th><th scope="col">Size</th><th scope="col">Preferred refinement</th></tr></thead>
 							<tbody>
 								{#each assets as asset (asset.id)}
-									<tr class:chosen={basket.includes(asset.id)}>
-										<td><input type="checkbox" checked={basket.includes(asset.id)} disabled={!mayWrite || (!basket.includes(asset.id) && basket.length >= 16)} onchange={() => selectAsset(asset.id)} aria-label={`Select ${asset.filename}`} /></td>
-										<td><button class="asset-name" type="button" title={asset.id} onclick={() => focusedAssetId = asset.id}>{asset.filename}</button></td><td>{asset.kind}</td><td>{formatBytes(asset.size_bytes)}</td>
+									<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (the filename button provides keyboard access) -->
+									<tr class:chosen={basket.includes(asset.id)} class:focused={focusedAssetId === asset.id}
+										onclick={(event) => assetRowAction(event, asset.id)} ondblclick={(event) => assetRowAction(event, asset.id)}>
+										<td><button class="asset-name" type="button" title={asset.id} aria-pressed={mayWrite ? basket.includes(asset.id) : undefined} onkeydown={(event) => assetKey(event, asset.id)}>{asset.filename}</button></td><td>{asset.kind}</td><td>{formatBytes(asset.size_bytes)}</td>
 									<td>{#if asset.preferred_generation_id}<a href={`/projects/${encodeURIComponent(project.project_key)}/review?generation=${encodeURIComponent(asset.preferred_generation_id)}`}>View preferred</a>{:else}<span class="state">None</span>{/if}</td>
 									</tr>
 								{/each}
@@ -507,6 +517,8 @@
 	.asset-table { overflow-x: auto; }
 	table { width: 100%; border-collapse: collapse; font-size: .86rem; }
 	th, td { border-block: 1px solid var(--wb-divider, #d9e3e6); padding: .45rem .55rem; text-align: left; }
+	tbody tr { cursor: pointer; touch-action: manipulation; }
+	.focused > td:first-child { box-shadow: inset 3px 0 0 var(--wb-accent); }
 	th { background: var(--wb-surface-subtle, #f7fafb); }
 	.chosen > td { background: var(--wb-accent-soft, #e4f2f5); }
 	.assets > button, .run-status > p { margin-top: .55rem; }

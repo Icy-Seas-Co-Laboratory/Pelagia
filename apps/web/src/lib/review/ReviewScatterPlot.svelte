@@ -171,7 +171,6 @@
 	function pointerStart(event: PointerEvent): void {
 		const start = coordinate(event);
 		if (event.button !== 0 || !start || !inside(start)) return;
-		svg?.setPointerCapture(event.pointerId);
 		drag = { id: event.pointerId, start, end: start, bounds };
 	}
 
@@ -180,6 +179,9 @@
 		if (!end) return;
 		if (!drag) { hovered = inside(end) ? hit(end)?.observation_id ?? null : null; return; }
 		if (drag.id !== event.pointerId) return;
+		// Capture after a drag starts so ordinary clicks keep their native click count.
+		if (event.buttons && svg && !svg.hasPointerCapture(event.pointerId)
+			&& Math.hypot(drag.start.x - end.x, drag.start.y - end.y) >= 5) svg.setPointerCapture(event.pointerId);
 		drag.end = { x: Math.max(plot.left, Math.min(plot.right, end.x)), y: Math.max(plot.top, Math.min(plot.bottom, end.y)) };
 		if (tool === 'pan') {
 			const original = drag.bounds;
@@ -196,10 +198,7 @@
 		const short = Math.hypot(drag.start.x - end.x, drag.start.y - end.y) < 5;
 		if (short && inside(end)) {
 			const point = hit(end);
-			if (point) {
-				onfocus(point.observation_id);
-				if (event.shiftKey || event.ctrlKey || event.metaKey) onselect(point.observation_id);
-			}
+			if (point) onfocus(point.observation_id);
 		} else if (tool === 'brush') {
 			pointerMove(event);
 			const area = brushArea;
@@ -286,7 +285,7 @@
 			</div>
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex (keyboard navigation for the focusable plot surface) -->
 			<div class="plot-stage" bind:this={stage} role="group" tabindex="0" aria-label="Plot points. Use Left and Right to focus a point, Space to select, Enter to inspect." onkeydown={keyPlot}>
-				<svg bind:this={svg} viewBox={`0 0 ${chartWidth} ${chartHeight}`} aria-hidden="true" class:pan={tool === 'pan'} onpointerdown={pointerStart} onpointermove={pointerMove} onpointerup={pointerEnd} onpointercancel={() => drag = null} onpointerleave={() => hovered = null} ondblclick={(event) => { const position = coordinate(event); const point = position && hit(position); if (point) oninspect(point.observation_id); }}>
+				<svg bind:this={svg} viewBox={`0 0 ${chartWidth} ${chartHeight}`} aria-hidden="true" class:pan={tool === 'pan'} onpointerdown={pointerStart} onpointermove={pointerMove} onpointerup={pointerEnd} onpointercancel={() => drag = null} onpointerleave={() => hovered = null} ondblclick={(event) => { const position = coordinate(event); const point = position && hit(position); if (point) onselect(point.observation_id); }}>
 					<clipPath id="review-scatter-bounds"><rect x={plot.left} y={plot.top} {width} {height} /></clipPath>
 					<rect class="grid-frame" x={plot.left} y={plot.top} {width} {height} />
 					{#each ticks as tick (tick)}
@@ -349,6 +348,8 @@
 	.plot-stage { width: 100%; min-height: 15rem; padding: 0 .55rem; }
 	.plot-stage:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: -2px; }
 	svg { width: 100%; display: block; max-height: 53vh; min-height: 15rem; cursor: crosshair; touch-action: none; }
+	/* The hover ring can appear between clicks. Keep the SVG as their common target. */
+	svg > * { pointer-events: none; }
 	svg.pan { cursor: grab; }
 	svg.pan:active { cursor: grabbing; }
 	.grid-frame { fill: var(--wb-bg); stroke: var(--wb-divider-strong); }

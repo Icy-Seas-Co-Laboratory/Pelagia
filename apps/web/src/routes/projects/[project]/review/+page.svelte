@@ -708,8 +708,8 @@
 								focusedId={selectedObservationId} {selectedIds} inverted={workspace.invertImages}
 								onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
 						{:else}
-						<ReviewRegistry {observations} {selectedIds} focusedId={selectedObservationId} {mayAnnotate}
-							onfocus={focusObservation} ontoggle={(id, event) => changeSelection(id, event.shiftKey ? 'range' : 'toggle')}
+					<ReviewRegistry {observations} {selectedIds} focusedId={selectedObservationId} {mayAnnotate} client={workspace.client} signal={workspace.signal} inverted={workspace.invertImages}
+						onfocus={focusObservation} onselect={changeSelection}
 							onopen={openImageViewer} onannotate={openAnnotation} />
 						{/if}
 					</div>

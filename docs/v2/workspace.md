@@ -81,8 +81,9 @@ acquisition and asset records. Frame extraction remains a separate operation.
 
 ### Process assets and inspect runs
 
-The asset table lists name, type, size, and any preferred generation. Select
-up to 16 assets for the run basket. The basket stays available across mode
+The asset table lists name, type, size, and any preferred generation. Click a
+row to inspect the asset. Double-click it or press Space on its filename to add
+or remove it from the run basket. The basket holds up to 16 assets and stays available across mode
 changes in the same project. Remove individual entries or clear the basket.
 Choose **Complete missing work**, **Reuse completed generations**, **Reprocess
 selected assets**, or **Create an experiment**. Compatible generations can be
@@ -125,7 +126,7 @@ Use Up and Down to move focus, Shift with an arrow to extend selection, and
 Enter to open the viewer.
 
 **Registry** opens with an image gallery and current human labels. **List**
-shows the actor and date for each current label. The left rail shows the
+shows a small ROI image and the actor and date for each current label. The left rail shows the
 project label hierarchy and filters the full scope by annotation state or an
 exact label. **Use** stages a label in the classification tray. Choose a label
 by name or concept ID, assign it to the focused observation, or configure 1–9
@@ -143,15 +144,16 @@ or reset it to 100%. Drag either divider or use its arrow keys to resize it, wit
 Home and End for the limits. Widths persist in the browser. On narrow screens
 the filter rail and inspector open as drawers.
 
-Click a tile to focus it, use its checkbox, Space, or Ctrl/Command-click to
-toggle selection, or Shift-select to extend a range in the current order.
+Click a tile, row, or plot point to focus it for inspection. Double-click or
+press Space to toggle selection. Use Shift with an arrow to extend selection
+across ordered tiles or Table rows.
 Gallery and Table share focus and selection. Focus drives the inspector. Its
 ROI and Mask tabs show the current crop, and provenance exposes the source
 record IDs and producing generation. Editors and managers can record a human
 label with notes and inspect its history. Managers can verify referenced
 payloads for a completed generation.
 
-Double-click a tile, press Enter on it, or use **Open image viewer** to inspect
+Press Enter on a focused observation or use **Open image viewer** to inspect
 the original-size PNG. Use the wheel to zoom around the pointer and drag to pan.
 `0` fits the crop, `1` shows one source pixel per CSS pixel, and `M` toggles
 line measurement. Arrow keys step through loaded results. Fit or 1:1 stays

@@ -43,7 +43,11 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	// Use client-side navigation so the in-memory authenticated workspace is
 	// retained. A hard browser navigation intentionally starts a fresh session.
 	const source = page.getByRole('row').filter({ hasText: 'microscopy-validation-frame.png' });
-	await source.getByRole('checkbox').check();
+	const assetButton = source.getByRole('button', { name: 'microscopy-validation-frame.png', exact: true });
+	await assetButton.click();
+	await expect(page.getByRole('region', { name: 'Run basket' }).getByRole('listitem')).toHaveCount(0);
+	await expect(page.getByRole('complementary').getByText('microscopy-validation-frame.png', { exact: true })).toBeVisible();
+	await assetButton.dblclick();
 	await setTheme(page, 'dark');
 	await capture(page, 'process-dark-1440x900-basket');
 	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
@@ -55,7 +59,7 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await expect(page.getByRole('heading', { name: 'Verified preview' })).toBeVisible();
 	await capture(page, 'import-dark-1440x900');
 	await nav.getByRole('link', { name: 'Process' }).click();
-	await expect(source.getByRole('checkbox')).toBeChecked();
+	await expect(assetButton).toHaveAttribute('aria-pressed', 'true');
 	await source.getByRole('link', { name: 'View preferred' }).click();
 	await expect(page.getByRole('heading', { name: 'Retained ROIs' })).toBeVisible();
 	await expect(page.getByRole('region', { name: 'ROI gallery', exact: true })).toBeVisible();
@@ -157,9 +161,15 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	const selectedTile = await tiles.nth(1).getAttribute('aria-label');
 	if (!selectedTile) throw new Error('Focused gallery tile did not expose an accessible ROI label.');
 	const selectedId = selectedTile.replace(/^ROI\s+/, '');
-	await page.getByLabel(`Select ROI ${selectedId}`).check();
+	await tiles.nth(1).click();
+	await expect(tiles.nth(1)).toHaveAttribute('aria-pressed', 'false');
+	await expect(page.getByRole('img', { name: `ROI preview for observation ${selectedId}` })).toBeVisible();
+	await tiles.nth(1).dblclick();
+	await expect(tiles.nth(1)).toHaveAttribute('aria-pressed', 'true');
+	await expect(viewer).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'ROI gallery', exact: true }).getByRole('checkbox')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Table', exact: true }).click();
-	await expect(page.getByRole('table', { name: 'Observation table' }).getByLabel(`Select ROI ${selectedId}`)).toBeChecked();
+	await expect(page.getByRole('table', { name: 'Observation table' }).getByRole('button', { name: `ROI ${selectedId}`, exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await page.getByRole('button', { name: 'Gallery', exact: true }).click();
 
 	// Resizable rails are real separators and retain their changed geometry.
@@ -307,6 +317,32 @@ test('scientific Review workbench links scatter, Registry and annotation', async
 	const points = plot.locator('[data-plot-point]');
 	await expect(points).toHaveCount(240);
 	await expect(plot.getByText('240 points', { exact: true })).toBeVisible();
+	await expect.poll(() => stage.evaluate((element) => {
+		const svg = element.querySelector('svg')!;
+		return svg.viewBox.baseVal.width === Math.max(300, element.clientWidth - 18);
+	})).toBe(true);
+	// The fixture includes overlapping markers. Use an isolated point for an exact pointer target.
+	const targetPoint = await points.evaluateAll((nodes) => {
+		const centers = nodes.map((node) => {
+			const bounds = node.getBoundingClientRect();
+			return { id: node.getAttribute('data-plot-point'), x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+		});
+		const separated = centers.map((point) => {
+			const distances = centers.filter((other) => other.id !== point.id)
+				.map((other) => Math.hypot(point.x - other.x, point.y - other.y));
+			return { ...point, separation: Math.min(...distances) };
+		});
+		return separated.sort((left, right) => right.separation - left.separation)[0];
+	});
+	await page.mouse.click(targetPoint.x, targetPoint.y);
+	await expect(page.getByRole('img', { name: `ROI preview for observation ${targetPoint.id}` })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toHaveCount(0);
+	const focusedPoint = await plot.locator(`[data-plot-point="${targetPoint.id}"]`).boundingBox();
+	if (!focusedPoint) throw new Error('The focused point has no screen position.');
+	await page.mouse.dblclick(focusedPoint.x + focusedPoint.width / 2, focusedPoint.y + focusedPoint.height / 2);
+	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toContainText('1 selected');
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await page.getByRole('button', { name: 'Clear observation selection' }).click();
 	await plot.getByLabel('X axis', { exact: true }).selectOption('bbox_width_px');
 	await plot.getByLabel('Y axis', { exact: true }).selectOption('mean_gray_value');
 	await plot.getByLabel('Plot color').selectOption('cluster');
@@ -350,6 +386,19 @@ test('scientific Review workbench links scatter, Registry and annotation', async
 	const registry = page.getByRole('table', { name: 'Observation registry' });
 	await expect(registry.getByText('Diatom validation sample', { exact: false }).first()).toBeVisible();
 	const unannotated = registry.getByRole('row').filter({ hasText: 'No human label' }).first();
+	const registryPreview = unannotated.getByRole('button', { name: /^ROI / });
+	await expect.poll(() => registryPreview.locator('img').evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+	const registryId = (await registryPreview.getAttribute('aria-label'))!.slice(4);
+	await unannotated.getByRole('cell').filter({ hasText: 'No human label' }).click();
+	await expect(page.getByRole('img', { name: `ROI preview for observation ${registryId}` })).toBeVisible();
+	await expect(registryPreview).toHaveAttribute('aria-pressed', 'false');
+	await registryPreview.dblclick();
+	await expect(registryPreview).toHaveAttribute('aria-pressed', 'true');
+	await expect(viewer).toHaveCount(0);
+	await capture(page, 'review-registry-thumbnail-list-dark-1280x800');
+	await registryPreview.dblclick();
+	await expect(registryPreview).toHaveAttribute('aria-pressed', 'false');
+	await expect(registry.getByRole('checkbox')).toHaveCount(0);
 	await unannotated.getByRole('button', { name: 'Annotate' }).click();
 	const annotation = page.getByRole('region', { name: 'Human annotation' });
 	await expect(annotation.getByRole('heading', { name: 'Human annotation' })).toBeFocused();
@@ -371,7 +420,7 @@ test('scientific Review workbench links scatter, Registry and annotation', async
 	const filtered = await filtering;
 	expect(filtered.status()).toBe(200);
 	expect((await filtered.json()).observations.map((item: { current_annotation: { label_name: string } }) => item.current_annotation.label_name).sort()).toEqual(['Diatom validation sample', 'Second fixture label']);
-	await expect(registry.getByRole('row').filter({ has: page.getByRole('checkbox') })).toHaveCount(2);
+	await expect(registry.getByRole('row').filter({ has: page.getByRole('button', { name: /^ROI / }) })).toHaveCount(2);
 	await capture(page, 'review-registry-dark-1280x800');
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await setTheme(page, 'light');
@@ -409,10 +458,18 @@ test('scientific Review workbench scales table thumbnails and classifies from Re
 	await setTheme(page, 'dark');
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await capture(page, 'review-table-dark-1280x800');
+	const sourceCell = table.locator('tbody tr').first().locator('td').nth(1);
+	await sourceCell.click();
+	await expect(previews.first()).toHaveAttribute('aria-pressed', 'false');
+	await sourceCell.dblclick();
+	await expect(previews.first()).toHaveAttribute('aria-pressed', 'true');
+	await sourceCell.dblclick();
+	await expect(previews.first()).toHaveAttribute('aria-pressed', 'false');
+	await expect(table.getByRole('checkbox')).toHaveCount(0);
 	await previews.first().focus();
 	await page.keyboard.press('Shift+ArrowDown');
 	await expect(previews.nth(1)).toBeFocused();
-	await expect(table.getByRole('checkbox', { checked: true })).toHaveCount(2);
+	await expect(table.getByRole('button', { pressed: true })).toHaveCount(2);
 	await page.keyboard.press('Enter');
 	const viewer = page.getByRole('dialog', { name: /^Scientific image viewer for / });
 	await expect(viewer).toBeVisible();

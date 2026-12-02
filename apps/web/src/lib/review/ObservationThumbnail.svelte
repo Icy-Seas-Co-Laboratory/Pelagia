@@ -22,6 +22,7 @@
 		inverted = false,
 		compact = false,
 		requestOriginal = false,
+		onfocus,
 		onselect,
 		oninspect,
 		onnavigate,
@@ -45,6 +46,7 @@
 		compact?: boolean;
 		/** Only set in original-pixel packing; stays bounded to visible tiles. */
 		requestOriginal?: boolean;
+		onfocus: () => void;
 		onselect: (event: MouseEvent) => void;
 		oninspect?: () => void;
 		onnavigate: (event: KeyboardEvent) => void;
@@ -114,8 +116,8 @@
 	}
 
 	function activate(event: MouseEvent): void {
+		onfocus();
 		if (failed) retry(event);
-		else onselect(event);
 	}
 
 	function keydown(event: KeyboardEvent): void {
@@ -131,7 +133,7 @@
 	}
 </script>
 
-<button bind:this={host} id={domId} style:--source-width={imageWidth ?? 1} style:--source-height={imageHeight ?? 1} style:--normalized-height={imageStageHeight ? `${imageStageHeight}px` : undefined} class:selected class:focused class:compact class:normalized={imageStageHeight !== undefined} type="button" tabindex={tabbable ? 0 : -1} aria-pressed={selected} aria-label={failed ? `Retry ROI ${observationId} preview` : `ROI ${observationId}${annotationLabel ? `, human label ${annotationLabel}` : ''}`} onclick={activate} onkeydown={keydown} ondblclick={() => oninspect?.()}>
+<button bind:this={host} id={domId} style:--source-width={imageWidth ?? 1} style:--source-height={imageHeight ?? 1} style:--normalized-height={imageStageHeight ? `${imageStageHeight}px` : undefined} class:selected class:focused class:compact class:normalized={imageStageHeight !== undefined} type="button" tabindex={tabbable ? 0 : -1} aria-pressed={selected} aria-label={failed ? `Retry ROI ${observationId} preview` : `ROI ${observationId}${annotationLabel ? `, human label ${annotationLabel}` : ''}`} onclick={activate} onkeydown={keydown} ondblclick={onselect}>
 	<span class="image-stage">
 		{#if imageUrl}
 			<img src={imageUrl} alt={`ROI ${observationId}`} decoding="async" style:filter={inverted ? 'invert(1)' : undefined} />
@@ -155,8 +157,9 @@
 <style>
 	button { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--wb-divider-strong); border-radius: var(--wb-radius-control); background: var(--wb-surface); color: var(--wb-text); cursor: pointer; padding: 0; text-align: left; }
 	button:hover { border-color: var(--wb-accent, #5dc7d9); }
-	button.selected { border-color: var(--wb-accent, #5dc7d9); box-shadow: 0 0 0 2px var(--wb-accent-soft, rgb(93 199 217 / .3)); }
-	button.focused { outline: 2px solid var(--wb-text, #e6eff3); outline-offset: 2px; }
+	button { touch-action: manipulation; }
+	button.selected { border-color: var(--wb-accent, #5dc7d9); box-shadow: 0 0 0 2px var(--wb-accent, #5dc7d9); }
+	button.focused { outline: 2px solid var(--wb-text, #e6eff3); outline-offset: 3px; }
 	button:focus-visible { outline: 3px solid var(--wb-accent, #5dc7d9); outline-offset: 2px; }
 	button.compact { border-radius: 3px; }
 	.image-stage { position: relative; display: block; width: 100%; flex: none; aspect-ratio: 1; background: var(--wb-stage); }
