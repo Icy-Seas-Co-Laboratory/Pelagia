@@ -11,6 +11,28 @@ configuration.
 
 ## Local development
 
+With PostgreSQL running and the Python environment, `skerry`, Node.js, and
+npm installed, the repository launcher starts the v2 development stack:
+
+```bash
+./scripts/pelagia_v2_dev_stack.sh start
+```
+
+The browser workspace is available at `http://127.0.0.1:5173`. The launcher
+uses the existing local backend settings, starts one CPU worker with the
+`versioned_roi_refinement` stage, and installs or refreshes Node dependencies
+from `package-lock.json` when needed. It keeps its PID files and logs under
+`.pelagia/run/v2`. Use `stop`, `restart`, or `status` with the same command.
+The API defaults to port `8000`. Set `PELAGIA_API_PORT` or `PELAGIA_WEB_PORT`
+to select different local ports.
+Stop another Pelagia stack before reusing its API or storage ports.
+
+The launcher initializes storage using the existing development stack's
+PostgreSQL and Skerry configuration. The [getting-started guide](../getting-started.md)
+covers configuring those services and creating your first login and project.
+
+When an API is already running, start only the web workspace with:
+
 ```bash
 npm ci
 PELAGIA_DEV_API=http://127.0.0.1:8000 npm run dev -w @pelagia/web

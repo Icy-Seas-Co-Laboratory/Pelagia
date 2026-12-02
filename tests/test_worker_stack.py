@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 STACK_SCRIPT = ROOT_DIR / "scripts" / "pelagia_stack_from_toml.sh"
+V2_DEV_STACK_SCRIPT = ROOT_DIR / "scripts" / "pelagia_v2_dev_stack.sh"
 
 
 def _venv_path(tmp_path: Path, name: str) -> Path:
@@ -167,3 +168,59 @@ capabilities = ["preprocess"]
     assert result.returncode != 0
     assert f"TCP port {port} is already in use" in result.stderr
     assert not (tmp_path / "run" / "pids" / "api.pid").exists()
+
+
+def test_v2_dev_stack_refuses_an_occupied_web_port_before_starting_backend(tmp_path):
+    cpu_venv = _venv_path(tmp_path, "cpu")
+    run_dir = tmp_path / "run"
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as web_listener:
+        web_listener.bind(("127.0.0.1", 0))
+        web_listener.listen()
+        web_port = web_listener.getsockname()[1]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as api_socket:
+            api_socket.bind(("127.0.0.1", 0))
+            api_port = api_socket.getsockname()[1]
+        result = subprocess.run(
+            [str(V2_DEV_STACK_SCRIPT)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+            env={
+                **os.environ,
+                "PELAGIA_CPU_VENV": str(cpu_venv),
+                "PELAGIA_RUN_DIR": str(run_dir),
+                "PELAGIA_API_HOST": "127.0.0.1",
+                "PELAGIA_API_PORT": str(api_port),
+                "PELAGIA_WEB_PORT": str(web_port),
+            },
+        )
+
+    assert result.returncode != 0
+    assert f"cannot start Pelagia web: TCP port {web_port} is already in use" in result.stderr
+    assert not list((run_dir / "pids").glob("*.pid"))
+
+
+def test_v2_dev_stack_stop_does_not_request_shutdown_without_a_worker_pid(tmp_path):
+    cpu_venv = tmp_path / "cpu"
+    python_path = cpu_venv / "bin" / "python"
+    python_path.parent.mkdir(parents=True)
+    python_path.write_text('#!/bin/sh\necho "unexpected worker shutdown" >&2\nexit 1\n')
+    python_path.chmod(0o755)
+    run_dir = tmp_path / "run"
+    subprocess.run(
+        [str(V2_DEV_STACK_SCRIPT), "stop"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+        env={
+            **os.environ,
+            "PELAGIA_CPU_VENV": str(cpu_venv),
+            "PELAGIA_RUN_DIR": str(run_dir),
+            "PELAGIA_WORKER_STAGES": "versioned_roi_refinement",
+        },
+    )
+    assert not list((run_dir / "logs").glob("*.shutdown.log"))

@@ -21,6 +21,7 @@ SKERRY_HOT_ROOT="${SKERRY_HOT_ROOT:-$ROOT_DIR/data/skerry-hot}"
 PELAGIA_API_HOST="${PELAGIA_API_HOST:-127.0.0.1}"
 PELAGIA_API_PORT="${PELAGIA_API_PORT:-8000}"
 PELAGIA_WORKER_STAGES="${PELAGIA_WORKER_STAGES:-extract_frames,interchange_create,telemetry_import,background_frames,preprocess_frames,segment}"
+PELAGIA_WORKER_ID_PREFIX="${PELAGIA_WORKER_ID_PREFIX:-pelagia}"
 PELAGIA_WORKER_COUNT="${PELAGIA_WORKER_COUNT:-1}"
 PELAGIA_WORKER_COUNTS="${PELAGIA_WORKER_COUNTS:-}"
 PELAGIA_IDLE_SLEEP_SECONDS="${PELAGIA_IDLE_SLEEP_SECONDS:-2.0}"
@@ -28,6 +29,8 @@ PELAGIA_REQUEUE_INTERVAL_SECONDS="${PELAGIA_REQUEUE_INTERVAL_SECONDS:-30.0}"
 PELAGIA_INIT_ON_START="${PELAGIA_INIT_ON_START:-auto}"
 PELAGIA_INIT_STATEMENT_TIMEOUT_MS="${PELAGIA_INIT_STATEMENT_TIMEOUT_MS:-0}"
 PELAGIA_CPU_VENV="${PELAGIA_CPU_VENV:-$ROOT_DIR/.venv}"
+PELAGIA_START_V2_WEB="${PELAGIA_START_V2_WEB:-0}"
+PELAGIA_WEB_PORT="${PELAGIA_WEB_PORT:-5173}"
 
 mkdir -p "$PID_DIR" "$LOG_DIR"
 
@@ -156,7 +159,7 @@ worker_count_for_stage() {
 worker_name_for_stage() {
     local stage="$1"
     local index="$2"
-    echo "pelagia-${stage//_/-}-$index"
+    echo "$PELAGIA_WORKER_ID_PREFIX-${stage//_/-}-$index"
 }
 
 storage_is_ready() {
@@ -242,10 +245,58 @@ initialize_system() {
     echo "initialized storage log=$log_file"
 }
 
+prepare_web() {
+    if is_running "$PID_DIR/web.pid"; then
+        return
+    fi
+    if [[ "$PELAGIA_WEB_PORT" == "$PELAGIA_API_PORT" ]]; then
+        echo "Pelagia web and API need different ports (set PELAGIA_WEB_PORT or PELAGIA_API_PORT)" >&2
+        return 2
+    fi
+    pelagia_require_available_tcp_port 127.0.0.1 "$PELAGIA_WEB_PORT" "Pelagia web" "$CPU_PYTHON"
+    local program
+    for program in node npm curl; do
+        if ! command -v "$program" >/dev/null 2>&1; then
+            echo "Pelagia web requires $program on PATH" >&2
+            return 2
+        fi
+    done
+    if [[ ! -x node_modules/.bin/vite || ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+        npm ci --include=dev
+    fi
+}
+
+start_web() {
+    local web_url="http://127.0.0.1:$PELAGIA_WEB_PORT"
+    local api_url="${PELAGIA_DEV_API:-http://127.0.0.1:$PELAGIA_API_PORT}"
+    # Launch Vite directly so the PID file tracks the server rather than npm.
+    (
+        cd "$ROOT_DIR/apps/web"
+        start_process web env "PELAGIA_DEV_API=$api_url" "$ROOT_DIR/node_modules/.bin/vite" \
+            dev --host 127.0.0.1 --port "$PELAGIA_WEB_PORT" --strictPort
+    )
+    for _ in {1..60}; do
+        if ! is_running "$PID_DIR/web.pid" || ! is_running "$PID_DIR/api.pid"; then
+            break
+        fi
+        if curl --noproxy 127.0.0.1 --fail --silent --max-time 1 "$web_url/" >/dev/null &&
+            curl --noproxy 127.0.0.1 --fail --silent --max-time 1 "$web_url/api/health/postgres" >/dev/null; then
+            echo "web url=$web_url"
+            return
+        fi
+        sleep 0.5
+    done
+    echo "Pelagia web or its API proxy did not become ready. See $LOG_DIR/web.log and $LOG_DIR/api.log" >&2
+    return 1
+}
+
 start_stack() {
     cleanup_stale_pid_files
     if ! is_running "$PID_DIR/api.pid"; then
         pelagia_require_available_tcp_port "$PELAGIA_API_HOST" "$PELAGIA_API_PORT" "Pelagia API" "$CPU_PYTHON"
+    fi
+    if [[ "$PELAGIA_START_V2_WEB" == 1 ]]; then
+        prepare_web
     fi
     start_skerry_stores
     initialize_system
@@ -302,9 +353,15 @@ start_stack() {
     echo "api url=http://$PELAGIA_API_HOST:$PELAGIA_API_PORT"
     echo "logs=$LOG_DIR"
     echo "pids=$PID_DIR"
+    if [[ "$PELAGIA_START_V2_WEB" == 1 ]]; then
+        start_web
+    fi
 }
 
 stop_stack() {
+    if [[ "$PELAGIA_START_V2_WEB" == 1 ]]; then
+        stop_pid_file web
+    fi
     IFS=',' read -r -a stages <<<"$PELAGIA_WORKER_STAGES"
     for raw_stage in "${stages[@]}"; do
         stage="$(echo "$raw_stage" | xargs)"
@@ -314,6 +371,9 @@ stop_stack() {
         worker_count="$(worker_count_for_stage "$stage")"
         for ((worker_index = 1; worker_index <= worker_count; worker_index++)); do
             worker_id="$(worker_name_for_stage "$stage" "$worker_index")"
+            if [[ "$PELAGIA_START_V2_WEB" == 1 ]] && ! is_running "$PID_DIR/$worker_id.pid"; then
+                continue
+            fi
             "$CPU_PYTHON" -m Pelagia.cli.app worker_shutdown "$worker_id" \
                 --database-dsn "$PELAGIA_DATABASE_DSN" \
                 --schema "$PELAGIA_DATABASE_SCHEMA" \

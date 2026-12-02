@@ -47,7 +47,7 @@ Install the CPU backend with [uv](https://docs.astral.sh/uv/), configure Postgre
 
 The optional [PelagiaView](https://github.com/Icy-Seas-Co-Laboratory/PelagiaView) UI runs from its sibling checkout with `npm install` and `npm run dev -- --port 5173`. The [Docker deployment guide](deploy/docker/README.md) covers a combined host.
 
-The in-repository [v2 web workspace](docs/v2/workspace.md) is available for local use with the versioned refinement pipeline. Its [deployment overlay](docs/v2/deployment.md) is opt-in.
+The in-repository [v2 web workspace](docs/v2/workspace.md) is available for local use with the versioned refinement pipeline. From a prepared checkout, `./scripts/pelagia_v2_dev_stack.sh start` starts the v2 API, SkerryKV, refinement worker, and browser workspace together. Its [deployment overlay](docs/v2/deployment.md) is opt-in.
 
 ## Core capabilities
 
