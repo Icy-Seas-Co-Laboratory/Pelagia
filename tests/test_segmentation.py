@@ -35,7 +35,10 @@ from Pelagia.processing.detection_recording import (
     choose_roi_encoding,
     component_major_axis_orientation,
 )
-from Pelagia.processing.mask_augmentation import augment_mask
+from Pelagia.processing.mask_augmentation import (
+    augment_mask,
+    normalize_mask_augmentation_layers,
+)
 from Pelagia.processing.roi_assembly import assemble_candidate_rois
 from Pelagia.processing.roi_filter import filter_candidate_rois, should_store_roi_payload
 
@@ -87,8 +90,8 @@ def test_roi_storage_tier_uses_padded_image_pixel_count_not_bytes_or_channels():
     ) == "jpg"
 
 
-def test_default_roi_storage_tier_switches_at_1000_padded_pixels():
-    assert choose_roi_encoding(np.zeros((25, 39), dtype=np.uint8)) == "zstd"
+def test_default_roi_storage_is_uniform_across_padded_pixel_cutoff():
+    assert choose_roi_encoding(np.zeros((25, 39), dtype=np.uint8)) == "jpg"
     assert choose_roi_encoding(np.zeros((25, 40), dtype=np.uint8)) == "jpg"
 
 
@@ -147,6 +150,17 @@ def test_threshold_otsu_caps_value_at_thresholding_maximum():
 
     expected = np.where(data > 100, 255, 0).astype(np.uint8)
     np.testing.assert_array_equal(thresholded, expected)
+
+
+def test_otsu_cap_below_observed_range_selects_every_pixel_but_255_uses_otsu_split():
+    """Document cap semantics for bright normalized light-field imagery."""
+    data = np.linspace(106, 253, 256 * 256, dtype=np.uint8).reshape(256, 256)
+
+    capped = threshold_otsu(data, thresholding_maximum_value=100)
+    uncapped = threshold_otsu(data, thresholding_maximum_value=255)
+
+    assert np.count_nonzero(capped) == capped.size
+    assert 0 < np.count_nonzero(uncapped) < uncapped.size
 
 
 def test_threshold_manual_uses_explicit_threshold_without_thresholding_cap():
@@ -255,6 +269,62 @@ def test_mask_augmentation_assembly_and_filtering_are_discrete_steps():
     assert filtered[0].bbox_y == 1
     assert filtered[0].bbox_w == 4
     assert filtered[0].bbox_h == 4
+
+
+def test_mask_augmentation_layers_preserve_order_duplicates_and_disabled_layers():
+    mask = np.zeros((9, 9), dtype=np.uint8)
+    mask[4, 4] = 255
+    dilate = {
+        "operation": "dilate", "enabled": True,
+        "parameters": {"kernel_w": 3, "kernel_h": 3, "iterations": 1},
+    }
+    erode = {
+        "operation": "erode", "enabled": True,
+        "parameters": {"kernel_w": 3, "kernel_h": 3, "iterations": 1},
+    }
+
+    dilate_then_erode = augment_mask(mask, layers=[
+        {"id": "d1", **dilate}, {"id": "e1", **erode},
+    ])
+    erode_then_dilate = augment_mask(mask, layers=[
+        {"id": "e1", **erode}, {"id": "d1", **dilate},
+    ])
+    duplicated = augment_mask(mask, layers=[
+        {"id": "d1", **dilate}, {"id": "d2", **dilate},
+    ])
+    disabled = augment_mask(mask, layers=[
+        {"id": "d1", **dilate}, {"id": "d2", **{**dilate, "enabled": False}},
+    ])
+
+    assert np.count_nonzero(dilate_then_erode) == 1
+    assert np.count_nonzero(erode_then_dilate) == 0
+    assert np.count_nonzero(duplicated) == 25
+    assert np.count_nonzero(disabled) == 9
+
+
+def test_mask_augmentation_layer_validation_is_strict_and_canonical():
+    normalized = normalize_mask_augmentation_layers([{
+        "id": "layer:1", "operation": "open", "enabled": False, "parameters": {},
+    }])
+    assert normalized[0]["parameters"] == {
+        "kernel_w": 3, "kernel_h": 3, "iterations": 1,
+    }
+
+    with pytest.raises(ValueError, match="duplicate id"):
+        normalize_mask_augmentation_layers([
+            {"id": "same", "operation": "fill_holes", "enabled": True, "parameters": {}},
+            {"id": "same", "operation": "clear_border", "enabled": True, "parameters": {}},
+        ])
+    with pytest.raises(ValueError, match="iterations must be an integer >= 1"):
+        normalize_mask_augmentation_layers([{
+            "id": "disabled-but-validated", "operation": "dilate", "enabled": False,
+            "parameters": {"iterations": 0},
+        }])
+    with pytest.raises(ValueError, match="parameters must be empty"):
+        normalize_mask_augmentation_layers([{
+            "id": "fill", "operation": "fill_holes", "enabled": True,
+            "parameters": {"iterations": 1},
+        }])
 
 
 def test_recording_can_store_masks_without_small_roi_image_payloads():
@@ -1114,7 +1184,7 @@ def test_live_detection_candidate_wrapper_returns_transient_detection_records(mo
     )
 
     assert len(detections) == 1
-    assert detections[0].roi_encoding == "zstd"
+    assert detections[0].roi_encoding == "jpg"
     assert detections[0].mask_encoding == "zstd"
     assert live_segment_wrapper(
         FRAME_ID,
@@ -1127,7 +1197,7 @@ def test_live_detection_candidate_wrapper_returns_transient_detection_records(mo
         store_roi_payload_min_width=0,
         store_roi_payload_min_height=0,
         store_roi_payload_min_width_plus_height=0,
-    )[0].roi_encoding == "zstd"
+    )[0].roi_encoding == "jpg"
 
 
 def test_segment_frame_stores_padded_roi_context_and_mask():

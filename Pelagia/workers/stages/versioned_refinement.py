@@ -10,11 +10,16 @@ from typing import Any
 import numpy as np
 
 from ...domain import DetectionRecord, PipelineStage
+from ...processing.array_records import ArrayBackedDetectionRecord
+from ...services.scientific_array_io import StoredArray, read_array
 from ...processing.detection_refinement import RoiRefinementOptions, identity_refine_detections
 from ...services.context import AppContext
 from ...services.refinement_runs import VERSIONED_REFINEMENT_FROZEN_SETTINGS
 from ...storage.postgres import RefinementPublicationLeaseLost
-from ...storage.refinement_generations import RefinementGenerationRepository
+from ...storage.refinement_generations import (
+    PreparedRefinementOutput,
+    RefinementGenerationRepository,
+)
 from ..progress import JobLeaseLost, JobProgressReporter
 
 
@@ -28,6 +33,8 @@ FROZEN_IDENTITY_OPTIONS = RoiRefinementOptions(
 FROZEN_REFERENCE_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MAX_FROZEN_ARRAY_BYTES = 64 * 1024 * 1024
 MAX_FROZEN_DECODED_BYTES = 64 * 1024 * 1024
+MAX_FROZEN_BATCH_DECODED_BYTES = 16 * 1024 * 1024
+MAX_FROZEN_BATCH_INPUTS = 128
 _FROZEN_ARRAY_ENCODINGS = {
     "raw": "raw_ndarray_c_order",
     "zstd": "zstd_ndarray_c_order",
@@ -50,25 +57,6 @@ def _hot_store(context: AppContext) -> Any:
             "Versioned ROI refinement requires a content-addressed hot store with get_store and put_store."
         )
     return store
-
-
-def _load_frozen_payload(store: Any, payload_ref: object, *, field: str, candidate_id: str) -> bytes | None:
-    if payload_ref is None:
-        return None
-    reference = str(payload_ref)
-    if not FROZEN_REFERENCE_PATTERN.fullmatch(reference):
-        raise ValueError(f"Frozen {field} reference is not a SHA-256 content address for candidate {candidate_id}.")
-    payload = bytes(store.get_store(reference))
-    # Stores need not expose their hashing algorithm. Re-storing immutable
-    # bytes is idempotent, and an identical returned key verifies that this
-    # adapter addresses the retrieved content by the frozen reference.
-    verified_reference = str(store.put_store(payload))
-    if verified_reference != reference:
-        raise RuntimeError(
-            f"Frozen {field} reference verification failed for candidate {candidate_id}: "
-            f"expected {reference!r}, store returned {verified_reference!r}."
-        )
-    return payload
 
 
 def _expected_array_bytes(record: Mapping[str, Any], *, field: str, candidate_id: str) -> tuple[int, str]:
@@ -98,35 +86,10 @@ def _expected_array_bytes(record: Mapping[str, Any], *, field: str, candidate_id
     return expected, str(encoding)
 
 
-def _verify_array_payload(
-    payload: bytes | None,
-    *,
-    encoding: str,
-    expected_bytes: int,
-    field: str,
-    candidate_id: str,
-) -> None:
-    if payload is None or len(payload) > MAX_FROZEN_ARRAY_BYTES:
-        raise ValueError(f"Frozen {field} payload exceeds the storage limit for candidate {candidate_id}.")
-    if encoding == "raw":
-        actual_bytes = len(payload)
-    else:
-        try:
-            import zstandard as zstd
-        except ImportError as exc:
-            raise RuntimeError("zstandard is required to verify frozen zstd ROI inputs.") from exc
-        actual_bytes = zstd.frame_content_size(payload)
-    if actual_bytes != expected_bytes:
-        raise ValueError(
-            f"Frozen {field} payload length does not match declared metadata for candidate {candidate_id}."
-        )
-
-
 def _detection_from_input(
     row: Mapping[str, Any],
     *,
     store: Any,
-    decoded_bytes: int,
 ) -> tuple[str, DetectionRecord, int]:
     candidate_id = _required_identifier(row.get("candidate_id"), field="candidate_id")
     frame_id = _required_identifier(row.get("frame_id"), field="frame_id")
@@ -143,33 +106,85 @@ def _detection_from_input(
     record["roi_payload_ref"] = str(roi_ref)
     roi_bytes, roi_encoding = _expected_array_bytes(record, field="roi", candidate_id=candidate_id)
     mask_bytes, mask_encoding = _expected_array_bytes(record, field="mask", candidate_id=candidate_id)
-    if decoded_bytes + roi_bytes + mask_bytes > MAX_FROZEN_DECODED_BYTES:
-        raise ValueError("Frozen ROI generation exceeds the decoded-byte limit.")
-    record["roi_payload"] = _load_frozen_payload(
-        store,
-        roi_ref,
-        field="ROI",
-        candidate_id=candidate_id,
-    )
+    if roi_bytes + mask_bytes > MAX_FROZEN_DECODED_BYTES:
+        raise ValueError(
+            f"Frozen candidate {candidate_id} exceeds the per-input decoded-byte limit."
+        )
     mask_ref = row.get("mask_payload_ref")
     if mask_ref is None:
         raise ValueError(f"Frozen mask reference is missing for candidate {candidate_id}.")
-    record["mask_payload_ref"] = None if mask_ref is None else str(mask_ref)
-    record["mask_payload"] = _load_frozen_payload(
-        store,
-        mask_ref,
-        field="mask",
-        candidate_id=candidate_id,
+    arrays = {}
+    for field, reference, expected, encoding in (
+        ("roi", str(roi_ref), roi_bytes, roi_encoding),
+        ("mask", str(mask_ref), mask_bytes, mask_encoding),
+    ):
+        if not FROZEN_REFERENCE_PATTERN.fullmatch(reference):
+            raise ValueError(f"Frozen {field} reference is not a SHA-256 content address for candidate {candidate_id}.")
+        descriptor = StoredArray(
+            payload_ref=reference, encoding=encoding, format=record[f"{field}_format"],
+            dtype=record[f"{field}_dtype"], shape=tuple(record[f"{field}_shape"]),
+            byte_count=expected, sha256=reference,
+        )
+        arrays[field] = read_array(
+            store, descriptor, max_decoded_bytes=MAX_FROZEN_ARRAY_BYTES,
+            max_payload_bytes=MAX_FROZEN_ARRAY_BYTES,
+        )
+        record[f"{field}_payload"] = None
+        record[f"{field}_payload_ref"] = reference
+    detection = ArrayBackedDetectionRecord.from_row(record)
+    detection.transient_roi = arrays["roi"]
+    detection.transient_mask = arrays["mask"]
+    return candidate_id, detection, roi_bytes + mask_bytes
+
+
+
+def _input_decoded_bytes(row: Mapping[str, Any]) -> int:
+    candidate_id = _required_identifier(row.get("candidate_id"), field="candidate_id")
+    record = row.get("record")
+    if not isinstance(record, Mapping):
+        raise ValueError(f"Frozen input record is missing for candidate {candidate_id}.")
+    roi_bytes, _ = _expected_array_bytes(record, field="roi", candidate_id=candidate_id)
+    mask_bytes, _ = _expected_array_bytes(record, field="mask", candidate_id=candidate_id)
+    total = roi_bytes + mask_bytes
+    if total > MAX_FROZEN_DECODED_BYTES:
+        raise ValueError(
+            f"Frozen candidate {candidate_id} exceeds the per-input decoded-byte limit."
+        )
+    return total
+
+
+def _prepare_batch(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    store: Any,
+    generation_repository: RefinementGenerationRepository,
+    progress: JobProgressReporter,
+) -> list[PreparedRefinementOutput]:
+    """Refine and payload-address one batch without retaining its array bytes."""
+    inputs: list[tuple[str, DetectionRecord]] = []
+    for row in rows:
+        progress.checkpoint()
+        candidate_id, detection, _input_bytes = _detection_from_input(row, store=store)
+        inputs.append((candidate_id, detection))
+
+    refined = identity_refine_detections(
+        (detection for _, detection in inputs),
+        options=FROZEN_IDENTITY_OPTIONS,
     )
-    _verify_array_payload(
-        record["roi_payload"], encoding=roi_encoding, expected_bytes=roi_bytes,
-        field="ROI", candidate_id=candidate_id,
+    if len(refined) != len(inputs):
+        raise RuntimeError("Identity refinement did not return one result for every frozen input.")
+    outputs = tuple(
+        (
+            candidate_id,
+            result.as_detection_record(
+                encoding=FROZEN_ROI_ENCODING,
+                mask_encoding=FROZEN_MASK_ENCODING,
+            ),
+        )
+        for (candidate_id, _), result in zip(inputs, refined, strict=True)
     )
-    _verify_array_payload(
-        record["mask_payload"], encoding=mask_encoding, expected_bytes=mask_bytes,
-        field="mask", candidate_id=candidate_id,
-    )
-    return candidate_id, DetectionRecord.from_row(record), roi_bytes + mask_bytes
+    progress.checkpoint()
+    return generation_repository.prepare_outputs(outputs)
 
 
 def _publication_lease_lost(progress: JobProgressReporter, exc: RefinementPublicationLeaseLost) -> None:
@@ -202,58 +217,62 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
         total=len(input_rows),
         total_known=True,
     )
-    progress.start("Loading frozen ROI generation inputs")
+    progress.start("Processing frozen ROI generation inputs in bounded batches")
     store = _hot_store(context)
-    inputs: list[tuple[str, DetectionRecord]] = []
-    decoded_bytes = 0
-    for index, row in enumerate(input_rows, start=1):
-        progress.checkpoint()
-        candidate_id, detection, input_bytes = _detection_from_input(
-            row,
+    prepared_outputs: list[PreparedRefinementOutput] = []
+    batch: list[Mapping[str, Any]] = []
+    batch_decoded_bytes = 0
+
+    def flush_batch() -> None:
+        nonlocal batch, batch_decoded_bytes
+        if not batch:
+            return
+        prepared_outputs.extend(_prepare_batch(
+            batch,
             store=store,
-            decoded_bytes=decoded_bytes,
+            generation_repository=generation_repository,
+            progress=progress,
+        ))
+        progress.update(
+            len(prepared_outputs),
+            current={"phase": "staging_outputs", "batch_size": len(batch)},
         )
-        decoded_bytes += input_bytes
-        inputs.append((candidate_id, detection))
-        progress.update(index, current={"phase": "loading_inputs", "candidate_id": candidate_id})
+        batch = []
+        batch_decoded_bytes = 0
+
+    for row in input_rows:
+        input_bytes = _input_decoded_bytes(row)
+        if batch and (
+            len(batch) >= MAX_FROZEN_BATCH_INPUTS
+            or batch_decoded_bytes + input_bytes > MAX_FROZEN_BATCH_DECODED_BYTES
+        ):
+            flush_batch()
+        batch.append(row)
+        batch_decoded_bytes += input_bytes
+        if batch_decoded_bytes >= MAX_FROZEN_BATCH_DECODED_BYTES:
+            flush_batch()
+    flush_batch()
 
     progress.checkpoint()
-    refined = identity_refine_detections(
-        (detection for _, detection in inputs),
-        options=FROZEN_IDENTITY_OPTIONS,
-    )
-    if len(refined) != len(inputs):
-        raise RuntimeError("Identity refinement did not return one result for every frozen input.")
-    outputs: Sequence[tuple[str, DetectionRecord]] = tuple(
-        (
-            candidate_id,
-            result.as_detection_record(
-                encoding=FROZEN_ROI_ENCODING,
-                mask_encoding=FROZEN_MASK_ENCODING,
-            ),
-        )
-        for (candidate_id, _), result in zip(inputs, refined, strict=True)
-    )
-    progress.checkpoint()
     try:
-        committed_ids = generation_repository.publish(
+        committed_ids = generation_repository.publish_prepared(
             generation_id=generation_id,
             project_id=project_id,
             job_id=job_id,
-            outputs=outputs,
+            outputs=prepared_outputs,
             **progress.claim_identity,
         )
     except RefinementPublicationLeaseLost as exc:
         _publication_lease_lost(progress, exc)
     progress.finish(
-        completed=len(inputs),
+        completed=len(input_rows),
         secondary={"generation_id": generation_id, "committed_count": len(committed_ids)},
         message="Published versioned ROI refinement generation",
     )
     return {
         "generation_id": generation_id,
-        "input_count": len(inputs),
-        "refined_count": len(outputs),
+        "input_count": len(input_rows),
+        "refined_count": len(prepared_outputs),
         "committed_ids": [str(value) for value in committed_ids],
         "roi_encoding": FROZEN_ROI_ENCODING,
         "mask_encoding": FROZEN_MASK_ENCODING,

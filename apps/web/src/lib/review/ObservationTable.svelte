@@ -1,7 +1,10 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { selectionRange } from '#lib/workbench/selection';
+	import { onMount, untrack } from 'svelte';
 	import type { PelagiaClient } from '@pelagia/api-client';
 	import TableRowPreview from './TableRowPreview.svelte';
+	import TableControls from '../workbench/TableControls.svelte';
+	import type { TableColumn, TableSettings } from '../workbench/tablePreferences';
 
 	export type TableObservation = {
 		id: string;
@@ -11,6 +14,12 @@
 		area: number | null;
 		image_width?: number | null;
 		image_height?: number | null;
+	current_annotation?: {
+		label_name?: string | null;
+		status?: string | null;
+		actor_username?: string | null;
+		created_at?: string | null;
+	} | null;
 	};
 
 	let {
@@ -20,9 +29,12 @@
 		selectedIds,
 		focusedId = null,
 		inverted = false,
+		workflow = 'review',
+		mayAnnotate = false,
 		onfocus,
 		onselect,
 		oninspect,
+		onannotate,
 	}: {
 		observations: TableObservation[];
 		client: PelagiaClient | null;
@@ -30,16 +42,63 @@
 		selectedIds: ReadonlySet<string>;
 		focusedId?: string | null;
 		inverted?: boolean;
+		workflow?: 'review' | 'registry';
+		mayAnnotate?: boolean;
 		onfocus: (id: string) => void;
 		onselect: (id: string, action: 'toggle' | 'range', anchorId?: string) => void;
 		oninspect: (id: string) => void;
+		onannotate?: (id: string) => void;
 	} = $props();
 
 	let scale = $state(1);
 	let preferenceReady = $state(false);
-	const size = $derived(Math.round(scale * 56));
+	let tableSettings = $state<TableSettings>({
+		columns: untrack(() => workflow === 'registry' ? ['preview', 'id', 'source', 'annotation', 'actions'] : ['preview', 'source', 'method', 'area']),
+		sort: 'recorded', direction: 'asc',
+	});
+	let selectionAnchor = $state<string | null>(null);
+	const reviewColumns: TableColumn[] = [
+		{ id: 'preview', label: 'ROI preview', required: true },
+		{ id: 'source', label: 'Source' },
+		{ id: 'method', label: 'Method' },
+		{ id: 'area', label: 'Area (px²)' },
+		{ id: 'id', label: 'Observation ID' },
+	];
+	const registryColumns: TableColumn[] = [
+		{ id: 'preview', label: 'ROI preview', required: true },
+		{ id: 'id', label: 'Observation', required: true },
+		{ id: 'source', label: 'Source and crop' },
+		{ id: 'annotation', label: 'Human annotation' },
+		{ id: 'actions', label: 'Actions' },
+		{ id: 'method', label: 'Method' },
+		{ id: 'area', label: 'Area (px²)' },
+	];
+	const tableColumns = $derived(workflow === 'registry' ? registryColumns : reviewColumns);
+	const sortOptions = [
+		{ id: 'recorded', label: 'Query order' },
+		{ id: 'source', label: 'Source' },
+		{ id: 'method', label: 'Method' },
+		{ id: 'area', label: 'Area (px²)' },
+		{ id: 'annotation', label: 'Human annotation' },
+	];
+	const size = $derived(Math.round(scale * (workflow === 'registry' ? 48 : 56)));
 	const scalePercent = $derived(Math.round(scale * 100));
-	const keyboardTarget = $derived(focusedId && observations.some((row) => row.id === focusedId) ? focusedId : observations[0]?.id);
+	const sortedObservations = $derived.by(() => {
+		if (tableSettings.sort === 'recorded') return tableSettings.direction === 'asc' ? observations : [...observations].reverse();
+		const factor = tableSettings.direction === 'asc' ? 1 : -1;
+		return [...observations].sort((left, right) => {
+			const value = (row: TableObservation): string | number | null => tableSettings.sort === 'area'
+				? row.area : tableSettings.sort === 'source' ? row.asset_filename : tableSettings.sort === 'annotation'
+					? row.current_annotation?.label_name ?? null : row.refinement_method;
+			const a = value(left);
+			const b = value(right);
+			if (a === null) return b === null ? left.id.localeCompare(right.id) : 1;
+			if (b === null) return -1;
+			const compared = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
+			return compared ? compared * factor : left.id.localeCompare(right.id) * factor;
+		});
+	});
+	const keyboardTarget = $derived(focusedId && sortedObservations.some((row) => row.id === focusedId) ? focusedId : sortedObservations[0]?.id);
 
 	onMount(() => {
 		try {
@@ -55,6 +114,44 @@
 		catch { /* Keep the session value. */ }
 	});
 
+	function select(rowId: string, action: 'toggle' | 'range', anchorId?: string): void {
+		if (action !== 'range') {
+			selectionAnchor = rowId;
+			onselect(rowId, action, anchorId);
+			return;
+		}
+		const anchor = selectionAnchor ?? anchorId;
+		if (!anchor) {
+			selectionAnchor = rowId;
+			onselect(rowId, 'range', rowId);
+			return;
+		}
+		selectionAnchor = anchor;
+		const start = sortedObservations.findIndex((item) => item.id === anchor);
+		const end = sortedObservations.findIndex((item) => item.id === rowId);
+		if (start < 0 || end < 0) {
+			selectionAnchor = rowId;
+			onselect(rowId, 'range', rowId);
+			return;
+		}
+		for (const item of selectionRange(sortedObservations, (item) => item.id, anchor, rowId)) {
+			if (!selectedIds.has(item.id)) onselect(item.id, 'toggle');
+		}
+	}
+
+	function rowClick(rowId: string, event: MouseEvent): void {
+		onfocus(rowId);
+		if (event.shiftKey) {
+			if (event.detail === 1) select(rowId, 'range');
+			return;
+		}
+		selectionAnchor = rowId;
+	}
+
+	function setSort(sort: string): void {
+		tableSettings = { ...tableSettings, sort, direction: tableSettings.sort === sort && tableSettings.direction === 'asc' ? 'desc' : 'asc' };
+	}
+
 	function keydown(row: TableObservation, event: KeyboardEvent): void {
 		if (event.key === 'Enter') {
 			event.preventDefault();
@@ -65,47 +162,73 @@
 		if (event.key === ' ') {
 			event.preventDefault();
 			onfocus(row.id);
-			onselect(row.id, event.shiftKey ? 'range' : 'toggle');
+			select(row.id, event.shiftKey ? 'range' : 'toggle');
 			return;
 		}
-		const index = observations.findIndex((item) => item.id === row.id);
+		const index = sortedObservations.findIndex((item) => item.id === row.id);
 		if (index < 0) return;
 		const next = event.key === 'ArrowUp' ? index - 1 : event.key === 'ArrowDown' ? index + 1 : null;
 		if (next === null) return;
 		event.preventDefault();
-		const target = observations[Math.max(0, Math.min(observations.length - 1, next))];
-		if (event.shiftKey) onselect(target.id, 'range', row.id);
+		const target = sortedObservations[Math.max(0, Math.min(sortedObservations.length - 1, next))];
+		if (event.shiftKey) select(target.id, 'range', row.id);
+		else selectionAnchor = target.id;
 		onfocus(target.id);
 		document.getElementById(rowDomId(target.id))?.focus();
 	}
 
 	function rowDomId(id: string): string { return `observation-table-row-${id}`; }
+	function rowId(id: string): string { return workflow === 'registry' ? `registry-row-${id}` : `observation-table-record-${id}`; }
+	function observationTitle(observation: TableObservation): string { return `ROI ${observation.roi_index ?? observation.id.slice(-8)}`; }
+	function dimensions(observation: TableObservation): string | null {
+		return observation.image_width && observation.image_height ? `${observation.image_width} × ${observation.image_height} px` : null;
+	}
+	function annotationText(observation: TableObservation): string {
+		const annotation = observation.current_annotation;
+		if (!annotation?.label_name) return 'No human label';
+		return annotation.status ? `${annotation.label_name} · ${annotation.status}` : annotation.label_name;
+	}
 </script>
 
-<section class="observation-table" aria-label="Observation table" style:--preview-size={`${size}px`}>
+<section class:registry-workflow={workflow === 'registry'} class="observation-table" aria-label={workflow === 'registry' ? 'Observation registry' : 'Observation table'} style:--preview-size={`${size}px`}>
+	{#if workflow === 'registry'}<header class="registry-header"><h3>Annotation registry</h3></header>{/if}
 	<div class="table-tools">
 		<label for="table-thumbnail-scale">Thumbnail scale
 			<input id="table-thumbnail-scale" aria-label="Table thumbnail scale" type="range" min=".5" max="2" step=".1" bind:value={scale} />
 			<output for="table-thumbnail-scale">{scalePercent}%</output>
 		</label>
 		<button type="button" aria-label="Reset table thumbnail scale" disabled={scale === 1} onclick={() => scale = 1}>Reset</button>
+		<TableControls columns={tableColumns} preferenceKey={workflow === 'registry' ? 'review.registry-table' : 'review.observation-table'} bind:settings={tableSettings} {sortOptions} scopeLabel="Sort loaded observations" />
 	</div>
 	<div class="table-wrap">
-		<table aria-label="Observation table">
-			<thead><tr><th scope="col">ROI preview</th><th scope="col">Source</th><th scope="col">Method</th><th scope="col">Area (px²)</th></tr></thead>
+		<table aria-label={workflow === 'registry' ? 'Observation registry' : 'Observation table'}>
+			<thead><tr>{#each tableSettings.columns as column (column)}
+				{#if column === 'preview'}<th scope="col">ROI preview</th>
+				{:else if column === 'source'}<th scope="col" aria-sort={tableSettings.sort === 'source' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><button class="sort-header" type="button" onclick={() => setSort('source')}>Source</button></th>
+				{:else if column === 'method'}<th scope="col" aria-sort={tableSettings.sort === 'method' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><button class="sort-header" type="button" onclick={() => setSort('method')}>Method</button></th>
+				{:else if column === 'area'}<th class="area" scope="col" aria-sort={tableSettings.sort === 'area' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><button class="sort-header" type="button" onclick={() => setSort('area')}>Area (px²)</button></th>
+				{:else if column === 'id'}<th scope="col">{workflow === 'registry' ? 'Observation' : 'Observation ID'}</th>
+				{:else if column === 'annotation'}<th scope="col" aria-sort={tableSettings.sort === 'annotation' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><button class="sort-header" type="button" onclick={() => setSort('annotation')}>Human annotation</button></th>
+				{:else if column === 'actions'}<th scope="col" aria-label="Actions"></th>{/if}
+			{/each}</tr></thead>
 			<tbody>
-				{#each observations as observation (observation.id)}
+				{#each sortedObservations as observation (observation.id)}
 					<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (the preview button provides keyboard access) -->
-					<tr class:focused={observation.id === focusedId} class:selected={selectedIds.has(observation.id)} onclick={() => onfocus(observation.id)} ondblclick={(event) => onselect(observation.id, event.shiftKey ? 'range' : 'toggle')}>
-						<td class="preview-cell">
-							<button id={rowDomId(observation.id)} class="preview-button" type="button" tabindex={keyboardTarget === observation.id ? 0 : -1}
-								aria-pressed={selectedIds.has(observation.id)} aria-label={`ROI ${observation.id}`} title={`ROI ${observation.roi_index ?? observation.id}`} onkeydown={(event) => keydown(observation, event)}>
-								<TableRowPreview observationId={observation.id} {client} {signal} {inverted} {size} />
-							</button>
-						</td>
-						<td title={observation.asset_filename}>{observation.asset_filename}</td>
-						<td>{observation.refinement_method}</td>
-						<td data-area={observation.area ?? undefined}>{observation.area?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? '—'}</td>
+					<tr id={rowId(observation.id)} class:focused={observation.id === focusedId} class:selected={selectedIds.has(observation.id)} onclick={(event) => rowClick(observation.id, event)} ondblclick={(event) => { if (!event.shiftKey) select(observation.id, 'toggle'); }}>
+						{#each tableSettings.columns as column (column)}
+							{#if column === 'preview'}<td class="preview-cell">
+								<button id={rowDomId(observation.id)} class="preview-button" type="button" tabindex={keyboardTarget === observation.id ? 0 : -1}
+									aria-pressed={selectedIds.has(observation.id)} aria-label={`ROI ${observation.id}`} title={observationTitle(observation)} onkeydown={(event) => keydown(observation, event)}>
+									<TableRowPreview observationId={observation.id} {client} {signal} {inverted} {size} />
+								</button>
+							</td>
+							{:else if column === 'source'}<td class:registry-source={workflow === 'registry'} title={observation.asset_filename}>{#if workflow === 'registry'}<strong>{observation.asset_filename}</strong><span>{dimensions(observation) ?? 'Crop dimensions unavailable'}{#if observation.area !== null} · {observation.area.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²{/if} · {observation.refinement_method}</span>{:else}{observation.asset_filename}{/if}</td>
+							{:else if column === 'method'}<td>{observation.refinement_method}</td>
+							{:else if column === 'area'}<td class="area" data-area={observation.area ?? undefined}>{observation.area?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? '—'}</td>
+							{:else if column === 'id'}<td class="identifier">{#if workflow === 'registry'}<strong>{observationTitle(observation)}</strong>{/if}<code title={observation.id}>{observation.id}</code></td>
+							{:else if column === 'annotation'}<td class="annotation"><strong class:empty={!observation.current_annotation?.label_name}>{annotationText(observation)}</strong>{#if observation.current_annotation?.actor_username}<span>{observation.current_annotation.actor_username}{#if observation.current_annotation.created_at} · {new Date(observation.current_annotation.created_at).toLocaleString()}{/if}</span>{/if}</td>
+							{:else if column === 'actions'}<td class="actions">{#if mayAnnotate && onannotate}<button class="primary-action" type="button" onclick={(event) => { event.stopPropagation(); onannotate?.(observation.id); }} ondblclick={(event) => event.stopPropagation()}>Annotate</button>{:else}<button type="button" onclick={(event) => { event.stopPropagation(); oninspect(observation.id); }} ondblclick={(event) => event.stopPropagation()}>Inspect</button>{/if}</td>{/if}
+						{/each}
 					</tr>
 				{/each}
 			</tbody>
@@ -124,10 +247,22 @@
 	table { width: 100%; min-width: max(19rem, calc(var(--preview-size) + 13rem)); border-collapse: collapse; font-size: var(--wb-font-small); }
 	th { position: sticky; top: 0; z-index: 1; background: var(--wb-surface-raised); color: var(--wb-text-secondary); font-size: var(--wb-font-caption); text-align: left; }
 	th, td { padding: .35rem .5rem; border-bottom: 1px solid var(--wb-divider); vertical-align: middle; }
-	th:first-child, td:first-child { width: max(5.5rem, calc(var(--preview-size) + .9rem)); }
-	td:nth-child(2), td:nth-child(3) { overflow-wrap: anywhere; }
-	td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
-	th:last-child { text-align: right; }
+	.preview-cell { width: max(5.5rem, calc(var(--preview-size) + .9rem)); }
+	td { overflow-wrap: anywhere; }
+	.area { text-align: right; font-variant-numeric: tabular-nums; }
+	.sort-header { min-height: 0; padding: 0; border: 0; color: inherit; background: transparent; font: inherit; font-weight: 700; text-align: inherit; }
+	.sort-header:hover { color: var(--wb-accent-strong); }
+	.identifier { max-width: 14rem; font-size: .85em; overflow-wrap: anywhere; }
+	.identifier strong, .identifier code, .registry-source strong, .registry-source span, .annotation strong, .annotation span { display: block; }
+	.identifier code, .registry-source span, .annotation span { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }
+	.registry-source strong, .annotation strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--wb-font-caption); }
+	.annotation strong.empty { color: var(--wb-text-secondary); font-weight: 500; }
+	.actions { white-space: nowrap; }
+	.actions button { min-height: var(--wb-control-compact); padding: .2rem .45rem; }
+	.actions .primary-action { border-color: var(--wb-accent); color: var(--wb-accent-strong); background: var(--wb-accent-soft); }
+	.registry-header { padding: .45rem .7rem; border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface); }
+	.registry-header h3 { margin: 0; font-size: var(--wb-font-heading); }
+	.registry-workflow table { min-width: max(38rem, calc(var(--preview-size) + 32rem)); }
 	tbody tr { cursor: pointer; touch-action: manipulation; }
 	tbody tr:hover { background: var(--wb-surface-subtle); }
 	tr.selected { background: var(--wb-accent-soft); }

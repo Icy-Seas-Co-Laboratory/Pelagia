@@ -233,6 +233,45 @@ def analyze_video_asset(
     )
 
 
+def analyze_image_asset(
+    path: Path,
+    *,
+    collections: Any = None,
+    compute_checksum: bool = False,
+    metadata: dict[str, Any] | None = None,
+) -> AnalyzedAsset:
+    """Analyze one still image without expanding its containing folder."""
+    resolved = path.expanduser().resolve()
+    if not resolved.is_file() or not is_supported_image_file(resolved):
+        raise ValueError(f"Path is not a supported image file: {resolved}")
+    stat = resolved.stat()
+    checksum, checksum_status = _checksum(resolved, compute_checksum=compute_checksum)
+    width, height, warning = _image_dimensions(resolved)
+    warnings = [] if warning is None else [warning]
+    asset_metadata = {
+        **dict(metadata or {}),
+        "analysis_endpoint": "POST /ingestion/analyze",
+        "source_type": AssetKind.IMAGE.value,
+        "checksum_status": checksum_status,
+        "source_frame_count": 1,
+        "width": width,
+        "height": height,
+    }
+    return AnalyzedAsset(
+        asset_id=str(uuid.uuid4()),
+        filename=resolved.name,
+        path=str(resolved),
+        kind=AssetKind.IMAGE.value,
+        size_bytes=stat.st_size,
+        checksum=checksum,
+        checksum_status=checksum_status,
+        collections=normalize_collections(collections),
+        media_count=1,
+        metadata={key: value for key, value in asset_metadata.items() if value is not None},
+        warnings=warnings,
+    )
+
+
 def analyze_image_sequence_asset(
     path: Path,
     *,

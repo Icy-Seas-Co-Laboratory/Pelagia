@@ -16,6 +16,7 @@ from pathlib import Path
 import socket
 import subprocess
 from threading import Event
+import time
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
@@ -23,16 +24,20 @@ import numpy as np
 import pytest
 import uvicorn
 
-from Pelagia.api.routes import auth, exports, health, jobs, v2
+from Pelagia.api.routes import assets, live, segmentation, roi_refinement, auth, collections, exports, health, jobs, system, v2
 from Pelagia.domain import AssetKind, DetectionRecord, FrameRecord, PipelineStage, PlannedRun, RawAssetManifest, RunManifest
 from Pelagia.processing.frame_codec import encode_array_payload
 from Pelagia.services.context import AppContext
 from Pelagia.services.refinement_runs import RefinementRunService
+from Pelagia.services.processing_queue import ProcessingSubmissionService
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
 from Pelagia.storage.observation_annotations import ObservationAnnotationRepository
 from Pelagia.storage.refinement_profile import RefinementProfileRepository
 from test_postgres import postgres_repo  # noqa: F401 -- isolated PostgreSQL schema
 from test_refinement_generations import _worker
+from scientific_fixture_support import worker_context_with_test_kvstore, write_tiny_mjpeg_video
+from Pelagia.workers.worker import Worker
+from Pelagia.workers.registry import default_handler_registry
 
 
 pytestmark = pytest.mark.skipif(
@@ -64,7 +69,7 @@ def _microscopy_source() -> np.ndarray:
 
 def _seed_review_generation(
     repository, count: int = 36, *, project=None,
-    filename: str = "microscopy-validation-frame.png", mirror: bool = False,
+    filename: str = "microscopy-validation-frame.png", mirror: bool = False, annotate: bool = True,
 ) -> tuple[str, str]:
     """Create one preferred generation of source-pixel, non-square ROIs."""
     image = _microscopy_source()
@@ -125,7 +130,7 @@ def _seed_review_generation(
     )
     assert _worker(repository).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
     [generation] = RefinementGenerationRepository(repository).list_for_run(refinement_run, project_id=project_id)
-    if not mirror:
+    if not mirror and annotate:
         first_observation = RefinementGenerationRepository(repository).list_outputs(generation["id"], project_id=project_id)[0]
         parent = repository.create_curation_label(project_id=project_id, name="Microscopy fixture labels")
         label = repository.create_curation_label(
@@ -156,6 +161,26 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
     image = _microscopy_source()
     assert cv2.imwrite(str(source / "frame-0001.png"), image)
     assert cv2.imwrite(str(source / "frame-0002.png"), np.ascontiguousarray(image[:, ::-1]))
+    second_sequence = source.parent / "nested" / "sequence-b"
+    second_sequence.mkdir(parents=True)
+    assert cv2.imwrite(str(second_sequence / "frame-0001.png"), image)
+    assert cv2.imwrite(str(source.parent / "standalone.png"), image[:320, :480])
+    (source.parent / "notes.txt").write_text("Import browser validation fixture, not an imaging source.\n")
+    write_tiny_mjpeg_video(source.parent / "preparation-video.avi")
+    # Match the reported Explorer source geometry without processing a long
+    # scientific movie. Five frames exercise centered and clipped windows.
+    correction_video = cv2.VideoWriter(
+        str(source.parent / "correction-window.avi"),
+        cv2.VideoWriter_fourcc(*"MJPG"), 5, (2048, 2048),
+    )
+    assert correction_video.isOpened()
+    try:
+        correction_image = cv2.resize(image, (2048, 2048))
+        for offset in range(5):
+            frame = np.roll(correction_image, offset * 11, axis=1)
+            correction_video.write(cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR))
+    finally:
+        correction_video.release()
     repository.config.file_browser.root_path_import_dir = source.parent
     user = repository.create_user("review-visual-admin", password="fixture-password", is_admin=True)
     project_key, generation_id = _seed_review_generation(repository)
@@ -169,11 +194,113 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
     off_page = RefinementGenerationRepository(repository).list_outputs(
         second_generation, project_id=project["id"], limit=250,
     )[-1]["id"]
+    extra_assets = int(os.getenv("PELAGIA_REVIEW_EXTRA_ASSETS", "0"))
+    for index in range(extra_assets):
+        _seed_review_generation(
+            repository, 600, project=project,
+            filename=f"microscopy-scale-{index + 1}.png", mirror=bool(index % 2), annotate=False,
+        )
     repository.add_project_member(str(user["id"]), str(project["id"]), role="admin")
 
+    for username, role in (("review-visual-viewer", "viewer"), ("review-visual-manager", "manager")):
+        scoped_user = repository.create_user(username, password="fixture-password")
+        repository.add_project_member(str(scoped_user["id"]), str(project["id"]), role=role)
+
     app = FastAPI()
-    app.state.context = AppContext(config=repository.config, repository=repository)
-    for router in (auth.router, auth.projects_router, exports.router, health.router, jobs.router, v2.router):
+    context = worker_context_with_test_kvstore(repository, str(project["id"]), tmp_path)
+    app.state.context = context
+    oracle_asset_id = None
+    if os.getenv("PELAGIA_REVIEW_ORACLE") == "1":
+        # Exercise the real Pelagia Explorer routes while keeping the external
+        # GPU/ML boundary deterministic and CPU-free in this isolated fixture.
+        from test_explorer_oracle_evidence import FINGERPRINT, _FakeOracle
+
+        class BrowserOracleFixture(_FakeOracle):
+            def list_models(self):
+                return [
+                    *super().list_models(),
+                    {
+                        "artifact_id": "bad-contract",
+                        "fingerprint_sha256": FINGERPRINT,
+                        "name": "Unsupported contract fixture",
+                        "task": "classification",
+                        "status": "complete",
+                    },
+                ]
+
+            def get_model(self, model_ref):
+                detail = super().get_model(model_ref)
+                if model_ref == "bad-contract":
+                    detail["capabilities"]["request_task"] = "mask_refinement"
+                return detail
+
+            def predict_batch(self, *args, **kwargs):
+                # Leave enough time for the browser to change configurations
+                # and prove that a late remote reply is never committed.
+                time.sleep(0.5)
+                return super().predict_batch(*args, **kwargs)
+
+        context.oracle = BrowserOracleFixture()
+        oracle_path = source.parent / "standalone.png"
+        oracle_asset_id, oracle_run_id = str(uuid4()), str(uuid4())
+        repository.register_planned_run(PlannedRun(
+            manifest=RunManifest(
+                run_id=oracle_run_id, run_key=f"oracle-browser-{uuid4().hex}",
+                instrument="oracle-browser-fixture", source_path=str(oracle_path),
+                source_type=AssetKind.IMAGE.value, created_at=datetime.now(timezone.utc),
+                assets=[RawAssetManifest(
+                    asset_id=oracle_asset_id, filename="oracle-evidence-source.png",
+                    path=str(oracle_path), kind=AssetKind.IMAGE,
+                    size_bytes=oracle_path.stat().st_size,
+                    checksum=f"sha256:{sha256(oracle_path.read_bytes()).hexdigest()}",
+                    metadata={
+                        "source_scan_mode": "area_scan",
+                        "source_foreground_polarity": "bright",
+                    },
+                )],
+            ), jobs=[],
+        ), project_id=str(project["id"]))
+    correction_asset_id = None
+    if os.getenv("PELAGIA_REVIEW_CONTEXT_CORRECTION") == "1":
+        # A real source and retained raw frame exercise correction of frozen
+        # facts without manufacturing a production result or mutating a demo.
+        correction_image = np.full((64, 96), 220, dtype=np.uint8)
+        correction_image[20:40, 30:50] = 20
+        correction_path = source.parent / "polarity-correction-light-field.png"
+        assert cv2.imwrite(str(correction_path), correction_image)
+        correction_asset_id, correction_run_id = str(uuid4()), str(uuid4())
+        repository.register_planned_run(PlannedRun(
+            manifest=RunManifest(
+                run_id=correction_run_id, run_key=f"polarity-fixture-{uuid4().hex}",
+                instrument="context-correction-fixture", source_path=str(correction_path),
+                source_type=AssetKind.IMAGE.value, created_at=datetime.now(timezone.utc),
+                assets=[RawAssetManifest(
+                    asset_id=correction_asset_id, filename=correction_path.name,
+                    path=str(correction_path), kind=AssetKind.IMAGE,
+                    size_bytes=correction_path.stat().st_size,
+                    checksum=f"sha256:{sha256(correction_path.read_bytes()).hexdigest()}",
+                    metadata={"source_scan_mode": "area_scan", "source_foreground_polarity": "bright"},
+                )],
+            ), jobs=[],
+        ), project_id=str(project["id"]))
+        payload, encoding, payload_format = encode_array_payload(correction_image, encoding="zstd")
+        reference = context.kvstore.put_store(payload)
+        repository.replace_frames(correction_run_id, [FrameRecord(
+            asset_id=correction_asset_id, frame_index=0, width=96, height=64, preview_thumbhash=b"polarity-fixture",
+            kvstore_hash=reference, payload_ref=reference, payload_encoding=encoding,
+            payload_format=payload_format, payload_dtype="uint8", payload_shape=[64, 96],
+            metadata={"source_foreground_polarity": "bright"},
+        )])
+    repository.config.queue.min_available_memory_fraction = 0
+    preparation_worker = Worker(context, default_handler_registry(), worker_id="browser-source-preparation")
+    stop_preparation_worker = Event()
+    def drain_preparation_jobs():
+        while not stop_preparation_worker.is_set():
+            ProcessingSubmissionService(context).dispatch(limit=1)
+            preparation_worker.run_once(stages=[PipelineStage.EXTRACT_FRAMES, PipelineStage.SEGMENT, PipelineStage.VERSIONED_ROI_REFINEMENT])
+            stop_preparation_worker.wait(0.1)
+
+    for router in (assets.router, live.router, segmentation.router, roi_refinement.router, system.preprocessing_router, auth.router, auth.projects_router, auth.users_router, collections.router, exports.router, health.router, jobs.router, system.router, v2.router):
         app.include_router(router)
     root = Path(os.getenv("PELAGIA_REVIEW_WEB_ROOT", Path(__file__).resolve().parents[1])).resolve()
     artifacts = Path(os.getenv("PELAGIA_REVIEW_SCREENSHOTS", str(root / "tmp/review-visual/artifacts"))).resolve()
@@ -186,8 +313,13 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
         "PELAGIA_REVIEW_PROJECT_KEY": project_key,
         "PELAGIA_REVIEW_GENERATION_ID": generation_id,
         "PELAGIA_REVIEW_OFF_PAGE_ID": str(off_page),
+        "PELAGIA_REVIEW_POPULATION": str(240 + 600 * extra_assets),
     })
-    with socket.socket() as api_socket, ThreadPoolExecutor(max_workers=1) as executor:
+    if correction_asset_id:
+        env["PELAGIA_REVIEW_CONTEXT_CORRECTION_ASSET"] = correction_asset_id
+    if oracle_asset_id:
+        env["PELAGIA_REVIEW_ORACLE_ASSET"] = oracle_asset_id
+    with socket.socket() as api_socket, ThreadPoolExecutor(max_workers=2) as executor:
         api_socket.bind(("127.0.0.1", 0))
         env["PELAGIA_BETA_API_URL"] = f"http://127.0.0.1:{api_socket.getsockname()[1]}"
         with socket.socket() as web_socket:
@@ -195,11 +327,17 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
             env["PELAGIA_BETA_WEB_URL"] = f"http://127.0.0.1:{web_socket.getsockname()[1]}"
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
         api_task = executor.submit(server.run, sockets=[api_socket])
+        preparation_task = executor.submit(drain_preparation_jobs)
         try:
             subprocess.run(
-                ["npm", "run", "test:beta", "-w", "@pelagia/web", "--", "--grep", "scientific Review workbench"],
+                ["npm", "run", "test:beta", "-w", "@pelagia/web", "--", "--grep",
+                 os.getenv("PELAGIA_REVIEW_TEST_GREP", "scientific Review workbench")],
                 cwd=root, env=env, check=True, timeout=180,
             )
         finally:
+            stop_preparation_worker.set()
             server.should_exit = True
-            api_task.result(timeout=10)
+            try:
+                preparation_task.result(timeout=20)
+            finally:
+                api_task.result(timeout=10)

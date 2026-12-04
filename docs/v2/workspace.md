@@ -63,40 +63,251 @@ server administrator. The workspace opens Process by default or returns to a
 valid link in the selected project. [Sign-in and project guide](ui/first-session.md)
 
 The header switches between Import, Process, Review, and Export and between
-projects available to your account. Choose System, Light, or Dark and toggle
-image inversion for display. The footer shows the current project, API base,
-and active and queued job counts. It refreshes while the tab is visible.
+projects available to your account. Account **Preferences** contains System, Light
+or Dark theme, display image inversion, and Small/Medium/Large text size. The pinned rail footer shows connection and job
+state and refreshes while the tab is visible; redundant page-level status strips
+are removed.
 Log out to clear the saved session. An expired or revoked session returns to
 sign-in. If the API is temporarily unavailable during reload, use **Retry session**.
 
-### Import a source
+The user badge shows initials without repeating the username. Open it for
+**Preferences** (local theme, image inversion and text size). These controls do
+not appear in sidebar footers. Medium preserves the existing text scale; the
+choice persists on this browser and does not change scientific pixels. If
+authorized as a global administrator or active-project administrator/manager,
+the badge also exposes **Administration**. Global administrators can review all
+projects and people; project managers remain limited to the active project and
+viewer/editor roles. New-project creation keeps identity fields primary; open
+**Advanced** for scientific metadata and deployment-allowed storage codecs,
+qualities, and ROI-area threshold. These values are validated and persisted as
+the project's canonical storage configuration.
+
+### Import files and folders
 
 Open a configured server location, browse its folders and files, or enter a
-server path. Let Pelagia detect the source type or choose Video or Image
-sequence. **Preview source** reports the filename, type, size, item count, and
-checksum. **Confirm registration** rechecks the checksum and creates the
-acquisition and asset records. Frame extraction remains a separate operation.
+server path. Click a row to focus it; click it again, double-click an unfocused
+row, or press Space to toggle its sticky selection. A selected row can be
+clicked to remove it. Ctrl/Cmd-click toggles immediately, and Shift-click or
+Shift-arrow extends a range in the displayed order. Use **Open** or Enter to
+browse a folder without changing membership. Selections remain when browsing
+other folders and changing modes within the authenticated workspace. They clear
+on a new login/project session and are not durable import jobs.
+
+Folder disclosures expand children inline, retaining their parent and siblings.
+**Add**, double-click, Space and Shift-range selection use the common sticky
+selection model. Expanding a folder changes browsing only. The lower **Import
+selection summary** reports selected paths/assets and contains **Preview
+selected**; it does not duplicate the source list.
+
+Preview replaces the center pane with the live discovery/verification list.
+**Include subfolders** discovers recursive populations and deduplicates overlaps;
+individual image files remain individual assets and image folders become one
+sequence per containing directory. Set required scan type and source polarity,
+line-scan axis where applicable, and collection tags in bulk or override a
+particular source. Editing facts invalidates that source's verification until it
+is previewed again. **Register ready sources** registers only verified, complete
+sources and retains per-source outcomes. Lost-response retries retain their
+request IDs. **Stop remaining** stops subsequent browser requests; a registration
+already in progress may have committed and is safe to retry.
+
+**Columns** shows/hides and reorders table columns; reset restores defaults.
+Import supports Name, Type, Size, Modified and Path. Click a sortable header or
+use the sort controls. Browser preferences persist independently of selection.
+Import sorts the scanned, authorized folder listing on the server before its
+response limit. A truncated listing is labeled; **Select shown** selects only
+displayed entries. Select the folder itself to discover its contents.
+
+Process and Review use the same column controls. Their additional local sorts
+are explicitly scoped to loaded assets/observations, while Review's filter-rail
+sort remains the authoritative server query order. Range selection follows the
+visible table order and keeps exact selected IDs.
+
+### Import source properties
+
+Use **Source context** in the registration pane for both the focused source and
+all sources in the selected recursive batch. **Collections** accepts comma-
+delimited names and suggests existing project tags. Empty means the existing
+`none` collection. **Scan type** records Area scan or Line scan; Line scan also
+requires an x/y image-geometry axis. **Source polarity** records dark foreground
+on light background or bright foreground on dark background. **Unspecified**
+means unrecorded, rather than inferred.
+
+Preview shows the normalized properties that will be registered. Changing
+properties requires preview again; registered records are not relabeled by
+reimporting unchanged bytes. Mixed acquisition populations use per-source
+context overrides in the central preview list. Working selection/properties
+survive mode navigation in the current authenticated workspace, not browser
+reloads.
+
+Import records source facts without image corrections. Background/flatfield
+methods and their axis/window settings belong to Processing; the generalized
+v2 pipeline and parameter UI remain incomplete. Display-only **Invert images**
+is independent of the recorded source polarity.
 
 ### Process assets and inspect runs
 
 The asset table lists name, type, size, and any preferred generation. Click a
-row to inspect the asset. Double-click it or press Space on its filename to add
-or remove it from the run basket. The basket holds up to 16 assets and stays available across mode
-changes in the same project. Remove individual entries or clear the basket.
-Choose **Complete missing work**, **Reuse completed generations**, **Reprocess
-selected assets**, or **Create an experiment**. Compatible generations can be
-reused under the first two policies. Reprocessing and experiments can create
-alternative generations for the same asset.
+row to inspect it; use the shared selection interactions to add explicit assets
+or select the complete filtered population. Selection is not capped in the
+browser. Large populations are represented by durable server-side scope and
+processed in resource-bounded pages with backpressure.
 
-**Build run** previews which assets will queue, reuse an existing result, or
-be blocked. Confirm the plan to submit it. If the inputs or eligibility change,
-refresh the preview before confirming again. The current pipeline starts with
-retained segmentation candidates and runs versioned identity refinement.
+Choose an explicit named processing preset and immutable revision. The resolve
+panel shows its configuration hash, hard scan-mode/polarity compatibility
+issues, project storage codecs as read-only context, and stages that are not yet
+modeled. Source facts are edited in Import, not in a processing preset.
 
-Run status distinguishes published scientific outputs from the job's state.
-Authorized users can pause, resume, cancel, or retry eligible work. Managers
-can make a successful generation preferred in Production. Open a generation
-from its run to review the exact result. Earlier generations retain their IDs.
+Assets and **Presets** are data lists within this same Process center pane.
+Both offer Thumbnails, List and Filmstrip. Asset images show the original first
+frame; presets use name thumbnails and a schematic of their major settings.
+Focused items have a light tint; sticky processing selections have a distinct
+outline. The inspector shows first-frame geometry and available acquisition
+metadata. Unknown scan rate, color mode or duration remains unavailable.
+
+**Apply preset to selected assets** previews and confirms a durable population
+operation. The server freezes the exact revision, project storage policy and
+membership, then schedules bounded asset work through the existing leased
+segment worker. Each asset is decoded forward once with a rolling correction
+window; shared in-memory functions produce preprocessing, segmentation and
+supported CPU refinement outputs. Source checksum verification is explicit;
+source facts, correction windows, actual decoded input hashes, preset settings
+and output codecs are retained. Existing source frames are never overwritten.
+
+Use **Open recorded products** in run status to inspect paged completed-frame
+products and ROI images. These immutable checkpoints are currently separate
+from Review's preferred ROI-generation projection. Completion does not imply
+Review/dataset/export parity for these products. Mask-artifact preprocessing and
+unsupported Oracle refinement recipes remain blocked explicitly. Production ML
+evidence is not part of this preset schema; Explorer's manual evidence is RAM-only.
+Cancellation may retain already completed checkpoints and materialized source
+frames; it never publishes a partial frame product set. Unreferenced staged
+blobs can remain after cancellation or failure and need reference-aware cleanup.
+The worker bounds correction/result arrays, but large candidate populations and
+full-movie throughput still require realistic workload validation.
+
+### Correcting frozen acquisition facts
+
+For an unprocessed registration, **Import → Edit registration** edits its source
+context directly. Once processing or frozen intent exists, use **Correct
+acquisition facts** in that dialog. Supply a reason and the corrected facts;
+collections are retained. The server verifies the original source checksum and
+creates a linked, zero-job successor registration, then archives the predecessor
+in the same transaction. Frames, jobs, observations, annotations and frozen
+references remain attached to the original UUID. Superseded history cannot be
+restored through ordinary Restore. Use **Open in Explorer** for the corrected
+registration. This action changes scientific registration facts; it does not
+rewrite original files or reprocess existing records.
+
+### Presets and Explorer
+
+Open **Presets** from the Process rail to create a project preset or append an
+immutable revision. Preprocessing correction intent is required. Optional scan
+mode and foreground-polarity constraints default to any source, but declared
+mismatches block production application. Explorer instead warns on declared
+compatibility mismatches without changing acquisition facts. The editor uses `/v2/preset-options`, the same
+server-owned parameter definitions used by interactive and production execution.
+The current modeled stages are preprocessing, segmentation and ROI refinement;
+production extraction/background recipe management and classification remain open.
+Explorer generates temporary mean backgrounds and flatfield profiles from
+the correction window around the selected registered source frame.
+
+Open **Explorer** from Process or Presets and select a registered image, image
+sequence or video. Source inspection requires no preset or processed frame.
+Explorer uses a minimal **Pelagia Explorer** header with a return to presets
+and the user badge; the project selector and bottom application status bar are
+hidden. Source access and saved records still use the authorized project.
+Choose a complete draft or load an exact preset revision. Use the stage
+navigator and product selector to inspect preprocessing, segmentation and CPU
+refinement outputs. Numeric input changes trigger debounced previews automatically.
+Cancel stops in-flight work; Retry preview appears only after failure/cancellation. Automatic-update
+preferences are not part of the workbench.
+
+Supported stages call the same production functions over arrays. Scoped RAM
+sessions retain source/upstream work; cancellation can evict a worker's cache,
+which is reported on recomputation. Last-good evidence keeps its own source,
+settings and geometry while a replacement is pending, cancelled or failed.
+The scientific order is ingestion, raw background/flatfield correction, conditional
+inversion, thresholding, mask augmentation, then ROI assembly/filtering. Light-field
+(light background/dark objects) is inverted **after** correction; dark-field
+(dark background/bright objects) is already standardized. Source bytes remain
+unchanged. Persisted `source_foreground_polarity` names the objects: `dark` means
+light-field/invert, while `bright` means dark-field/keep. Registration and preset
+compatibility controls show acquisition terms rather than these ambiguous raw
+values. Binary threshold/augmented/refined masks always show white foreground;
+account display inversion applies to derived intensity images; original source
+frames and binary masks ignore that preference.
+Choose **Correction mode**, enter its numeric limits, then set **Correction
+window**. The window follows the current frame of the selected registered
+source: 1 uses that frame; 3 averages the previous, current and next frames.
+At source boundaries the window shifts to keep the requested frame count.
+For example, width 5 at frame 1 uses frames 1–5; the last frame uses the last
+five frames. A source shorter than the requested window is rejected explicitly.
+Even widths include one extra following frame in the interior. Backgrounds average
+pixelwise; flatfielding averages line-scan intensity using the production axis.
+No correction-frame picker, sample binding or direction selector is required.
+
+The window size is a processing setting saved with the preset. The server uses
+ingestion's shared mean finalizers in RAM, recording the actual source frames,
+axis and generated-array hash in the preview provenance. Navigating frames
+recalculates the corresponding window automatically. Legacy saved experiments
+with explicit support references remain readable; entering a window replaces
+that prototype binding. Missing mask/Oracle bindings continue to fail explicitly.
+
+For **Segmentation**, **Preview product** offers the preprocessed frame with
+candidate bounding boxes, a binary threshold image, a transparent red threshold
+overlay, and the augmented binary mask. These display choices use the same
+accepted result without another processing request. Box coordinates and mask
+pixels remain aligned through cropping, zooming and resizing. Candidate ROI
+inspection remains a separate gallery choice.
+
+**Mask augmentation layers** starts empty in new presets/configurations. Choose
+an operation and **Add layer**; layers run in the displayed top-to-bottom order.
+Toggle a layer, move it earlier/later or remove it. Click its name to open only
+that operation's parameters in an anchored popover; Escape closes it. Repeated
+operations have independent parameters. Disabled layers retain settings but do
+not alter the mask. Invalid parameters block preview/save, including when the
+layer is disabled or another stage is visible. Legacy presets are translated
+without dropping their recorded operations; historical stored revisions are not
+rewritten. Presets and Explorer share this editor and the production algorithms.
+
+Use the persistent **Source asset** picker to choose an asset and frame. The
+single **Presets** list selects and names working configurations in place, with
+Save preset, Lock/Unlock, Clone and Remove on the active row. Saving records
+server-side processing settings and locks the matching configuration after
+success. Clone before editing a locked reference. Develop and Compare are the
+only workspace modes; Overview, Inspector, experiment/sample controls and
+Preview state panels have been intentionally removed. Historical experiment
+records remain readable through the compatibility APIs.
+
+Candidate/refined products provide paged image/mask inspection using the shared
+viewer. Full frames support wheel zoom, drag pan, Fit and 1:1. Compare links an
+exact rectangle in source-image coordinates across full-frame panes, including
+unequal crops and panel sizes; letterboxing preserves image proportions. Saving
+presets never retains preview arrays or submits production work. Saved input
+expectations detect source changes before replay; refreshing an input binding
+remains explicit.
+
+Compare automatically updates all checked configurations on the currently bound
+source frame, stage and product without selecting or unlocking them. Outdated
+or missing results run sequentially through the bounded Explorer worker/session;
+current results are reused. Locks protect settings and do not prevent previewing
+new data. There are no manual Preview now or Preview compared controls.
+
+Pending state, failures and retry actions belong to the relevant panel. Cancel
+stops the actual running configuration and the remaining comparison queue.
+Changing source, stage, product or queued recipes retires obsolete work; late
+responses cannot replace a result with a different identity. A failed/cancelled
+run waits for Retry preview or a new scientific-input/settings change.
+Retry after cancelling a comparison queue resumes its still-needed cancelled
+configurations; a single failed configuration retries independently.
+
+The current delivery is the foundation/live-Develop milestone. Scientific
+correspondence, multi-frame evaluation, advanced evidence,
+retained products and real Process handoff remain in the
+[implementation roadmap](explorer-implementation-plan.md).
+
+See [ADR 0005](decisions/0005-in-memory-scientific-execution.md) for the execution
+contract and the separate durable-worker integration gate.
 
 ### Review observations
 
@@ -198,3 +409,343 @@ design baseline and remaining parity work.
    legacy migration fixtures.
 5. Validate scale, archival recovery, and the deployment and rollback paths
    before a default cutover.
+
+## Shared left rail
+
+The workspace keeps the four-mode header navigation and adds a shared desktop
+left rail. Import provides scoped roots/navigation and source filters. Process
+provides project asset search, kind filters and Presets/Explorer entry. Review retains its authoritative
+filter rail. Export provides product/history navigation and loaded-history
+status. Administration provides desktop section navigation. The rail uses the
+existing resizable/collapsible `WorkbenchPanes` behavior and becomes mobile
+responsive. Rails continue to the bottom frame; the Process lower basket belongs
+to the center asset pane rather than spanning either rail. Focused desktop and
+narrow browser interaction acceptance has passed.
+
+The authoritative sidebar contract is [the sidebar specification](sidebar-specification.md).
+Its stable anatomy is Browse, Scope, Filters, adaptable scientific content, and
+a persistent footer. Rail controls define the server-side population shown in
+the central workspace; they are not merely navigation. Current Import/Process
+controls are transitional until complete entity coverage, collections/profiles,
+facets, counts, and hierarchies are available. Export history status is only a
+loaded-result convenience until a server-side history filter exists.
+
+
+### Sidebar query-surface implementation update
+
+The [owner specification](sidebar-specification.md) is authoritative. All four
+scientific modes share the rail structure and pinned system-status footer,
+with independent scrolling, resize/collapse and narrow drawers. Queue state
+reuses the existing layout poll rather than adding a request per rail.
+
+Process now queries the entire project or Production-preferred asset population
+with server search/kind filters, exact matching counts and kind facets. Page,
+count and facets use one repeatable-read snapshot. Selection and focused metadata
+remain separate from the visible page; filters are restored per authenticated
+client. The first loaded-row filter implementation was replaced. Export's local
+history status filter was removed until a complete server query exists; its
+fifty-record history boundary remains explicit. Import uses filesystem source
+navigation/scope and retains source editing in the inspector and selection in
+the tray. Review retains its existing server-side scientific query and tools.
+Administration uses desktop left section navigation.
+
+The broader entity, scope, taxonomy/evidence/hierarchy and all-mode restoration
+inventory remains incomplete. This update does not claim full acceptance of the
+owner's sidebar specification. Browser captures under `tmp/left-rail-visual/`
+cover light/dark desktop rails, narrow drawers and selection preservation during
+server filtering.
+
+## Fresh-video preparation and tiling boundary
+
+Import preview may inspect sources without guessing scan mode or polarity;
+new v2 registration requires both facts and a line-scan axis where applicable.
+Exact legacy-default replay remains compatible. New inputs are ingested as full frames. Multi-frame tiling is
+retired for new requests and legacy queued requests with `n_tile>1` fail
+clearly; historical tiled records remain readable. For fresh video, guard the
+source hash and freeze options, then queue extraction, background/preprocess,
+and segmentation. Refresh refinement afterward; preparation does not
+automatically refine or promote a generation. Preparation uses decoded-byte/frame-count segmentation batches. Refinement
+uses complete snapshot paging with per-input byte/manifest budgets and bounded decoded batches;
+broader asynchronous large-population execution remains incomplete.
+
+
+### Refinement input codec boundary
+
+Source preparation creates lossless Zstandard ROI/mask intermediates for the
+versioned refinement input contract, retaining payloads for every candidate
+regardless of the configured small/large ROI codec and payload-retention policy. Each candidate and segmentation result records
+the intermediate policy version and the configured policy in provenance. Project
+settings and historical candidates are not rewritten. Deployments that disable
+Zstandard reject new preparation before queuing. This does not add arbitrary
+codec support to refinement or establish full pipeline/preset parity.
+
+
+### Full-frame preparation validation — 2026-12-02
+
+The isolated PostgreSQL repository suite after bounded refinement execution,
+including both live-browser fixture families, passed 1,088 tests with one
+unavailable JPEG XS codec skip in 155.60 seconds. The final preparation-readiness
+gate passed 26 focused refinement/API/preparation cases, and the preparation
+browser flow passed again in 12.02 seconds. Earlier preparation/refinement/worker
+regressions passed 68 tests; typed-payload verification passed two cases. The browser uses real extraction, segmentation
+and refinement workers with an isolated three-frame AVI, and explicitly injects
+only a labeled count-warning fixture to verify acknowledgement. Light/dark
+screens and the 390-pixel drawer were inspected under `tmp/full-frame-visual/`.
+Client/web checks, OpenAPI contract checks and the production build passed.
+These results do not establish full scientific feature parity or production
+readiness. Large exports, broader entity workspaces, Explorer and generalized
+processing preset/stage versioning remain outstanding.
+
+
+### Bounded refinement execution
+
+The current independent identity algorithm processes normal batches of at most
+128 candidates and a 16 MiB decoded-input target; a larger admissible input runs
+alone, up to 64 MiB per ROI/mask pair. Encoded input admission is also per input,
+not per generation. Frozen metadata remains bounded by the 16 MiB manifest
+budget. Raw v1 output bytes are verified and staged per batch, retaining only
+payload references, byte counts and scientific records before final publication.
+The final lease-fenced transaction requires exactly one matching output for
+every frozen input. Late staging failures, omitted outputs and stale leases
+cannot expose a partial generation. Unreferenced staged-blob cleanup remains
+outstanding. This batching relies on the frozen independent identity algorithm;
+future algorithms with cross-candidate dependencies need separate validation.
+
+
+V2-prepared assets cannot freeze a refinement generation while preparation
+has active/pending work or a current-root failure. The readiness decision uses
+the existing preparation planner in the same repeatable-read snapshot; completed
+work unlocks refinement. Legacy candidate-only workflows remain compatible.
+
+
+## Owner direction: recipe workers and uniform codec policies
+
+[ADR 0003](decisions/0003-generalized-worker-and-codec-policy.md) records the
+approved direction: generalized recipe workers reuse existing durable work-unit
+machinery, retain bounded intermediates in memory between operations, and keep
+stage provenance/persistence independent of worker boundaries. Default frames
+and ROIs to JPG, binary masks to Zstandard; PNG image storage is a user choice.
+JPG processing equivalence is an explicit application assumption. Retiring
+size-dependent codecs, shared-format refinement, removal of forced lossless/raw
+image policies, and the worker migration are **outstanding**, not implemented or
+tested by this decision. Earlier prototype behavior above is superseded as a
+design direction. Small codec/workflow checks precede further large-file runs;
+scientific/storage policy changes require discussion with the owner.
+
+
+## Shift-click range selection
+
+Implemented and browser-tested single Shift-click additive range selection in
+Import sources, Process assets, Review gallery/table and the shared Registry
+list. Plain focus establishes the anchor; ranges follow displayed/sorted loaded
+rows, include both endpoints, and preserve selections outside the range and
+across mode changes. Missing/filtered anchors start at the target without
+removing an existing selection. Existing Space/double-click and keyboard range
+controls remain supported. Process retains its existing sixteen-asset basket
+budget and rejects an over-capacity range explicitly without partial additions.
+
+The live Review browser suite passed in 46.71 seconds, including the new
+cross-workspace range scenario and prior sorting/keyboard/selection checks.
+Web type checks and production build passed. Light Process and dark sorted
+Review table captures were inspected under `tmp/shift-click-visual/`. These
+checks cover existing selectable renderers; future entity/filmstrip/hierarchy
+renderers must follow the same UI-standard rule. Nonselectable administrative
+and export-history records gain no bulk actions from this change. Cross-page
+ranges beyond loaded results remain distinct from server-side all-matching
+scientific selections.
+
+
+## Registered assets and scalable Process selection
+
+| Capability | Status | Acceptance / remaining gate |
+|---|---|---|
+| Shared selection/table controls | implemented, tested | SelectionActions, range helpers and existing TableControls reused by scientific lists |
+| Import registered-assets landing | implemented, tested | Server-paged search, configurable table, sticky Shift ranges, source-browse subview retained |
+| Registration edits | implemented, tested | Collections editable, including legacy missing facts; complete source facts editable only before scientific work |
+| Remove/archive/restore | implemented, tested | Pristine standalone registrations removed; historical/processed/referenced assets archived; audit/history retained; source files untouched |
+| Archive scope | implemented, tested | Active/archived asset queries plus default Review/analysis scope; exact and frozen historical references remain readable |
+| Process selection cardinality | implemented, tested | Removed browser 16-asset cap and persistence truncation; large explicit and matching scopes use durable population submissions |
+| Frozen population planning | implemented, tested | Existing submission director freezes DB membership, pages child preparation/versioned runs, records blockers and supports cancellation/recovery |
+| Population scale acceptance | incomplete | 33 explicit and 1,000 matching members tested; million-count UI uses a mock to check bounded request format, not throughput |
+| Million-asset workload benchmark | outstanding | Requires resource measurements, storage/time estimates and owner check-in before a large run |
+
+Internal page/job budgets remain resource controls, not user selection limits.
+Compatibility small-run endpoints retain their bounded request contract. This
+milestone does not complete codec-policy correction, generalized recipe workers,
+Explorer, full entity parity, or large-export lifecycle work. Screenshots for
+registered-asset light/dark/narrow views are retained in
+`tmp/asset-management-visual/`; browser tests exercise isolated scientific data.
+
+
+Final acceptance evidence: the broad isolated PostgreSQL run passed 1,100 tests
+with one unavailable JPEG XS skip; its two Import navigation failures were
+corrected and the complete Review browser fixture then passed in 52.94 seconds.
+The final registered-asset Shift/sticky/edit/archive/restore and narrow-dialog
+check passed again in 7.19 seconds. The population and existing incremental
+submission suites passed 32 focused cases after adding backpressure: 80 frozen
+members generated only 32 active jobs while workers were paused, then resumed
+as capacity became available. Normal planning pages are at most 16 assets;
+the 32-member in-flight window is independent of selection cardinality. Typed
+web/client, contract and production-build checks passed. No million-asset
+execution benchmark or generalized recipe-worker migration is claimed.
+
+## Preset and Explorer checkpoint — 2026-12-02
+
+The durable preset model and bounded Explorer behavior are governed by
+[ADR 0004](decisions/0004-processing-preset-revisions.md). Preset persistence,
+CAS conflicts, project isolation, normalized revision round-trip and hard source
+compatibility were exercised in focused backend tests. Three focused browser
+scenarios re-passed in **8.92 seconds** after the final correction-control fix.
+Exact uint8/uint16 source-display safeguards passed three targeted tests; raw
+preview preserved zero frame records.
+
+Explorer source selection is independent of processing: any active registered
+image, image sequence or video may provide a selected original source frame.
+The workbench searches and pages registered assets, and requests that frame
+directly rather than reading a derived frame record.
+
+The live development stack restarted under the idle guard, applied migration
+`0049`, and served the four preset/Explorer endpoint families through both the
+API and web proxy while preserving the existing camera asset registration. The
+broad isolated run passed **1,109 tests** with one unavailable JPEG XS skip in
+**158.68 seconds**. Contracts, client/web checks completed with zero errors and
+warnings, and the production build passed. This evidence covers management,
+resolution and raw read-only preview only; Apply, full algorithm preview and
+the complete generation/Review projection remain incomplete. The registered-source
+preset executor described above now publishes immutable recipe checkpoints.
+
+## Registered-source Explorer interaction — 2026-12-02
+
+Explorer can open any active registered image, video or image sequence without
+requiring processing or a preset. Its Source pane searches and pages registered
+assets, preserves a selected item across filtering, and maps the displayed
+one-based frame number to an exact zero-based source frame. It always uses the
+read-only original-source endpoint; selecting another source/frame preserves
+the unsaved recipe draft.
+
+The real 480×320 microscopy source passed a focused browser flow in **8.02
+seconds**, with reviewed light 1440, dark 1280 and narrow 390 captures. Six
+focused backend source-preview tests and a separate mocked search/paging UI
+interaction passed. These focused checks are separate from the earlier broad
+suite and do not establish processing execution or algorithm-preview parity.
+
+## Memory preview lifecycle — 2026-12-02
+
+Use **Run memory preview** to evaluate the current source frame and preset draft.
+**View** switches between the returned source, preprocessing and mask stages.
+ROI boxes use the returned source origin; the inspector distinguishes registered
+source polarity from processed polarity and shows the actual scientific
+measurements and timings. **Cancel preview**, a source/frame change or a
+parameter change discards an obsolete request/result. **Save as new revision**
+is the only operation here that writes a preset; previewing does not publish
+scientific products or schedule durable work.
+
+Operational budgets are documented in the
+[API contract](api-contract.md#in-memory-recipe-preview). Exceeding one produces
+an explicit refusal rather than changing image resolution, truncating scientific
+results or selecting a different algorithm. Correction/mask/Oracle bindings
+and nonzero-origin cropped frame-expansion refinement require further adapter
+work. Production application and the durable worker migration remain separate.
+
+Validation for the memory-preview checkpoint: the broad isolated run passed
+1,132 checks and skipped one unavailable JPEG XS codec test. Its shared-fixture
+browser setup failure was corrected by copying the existing still to a separate
+fixture source; the complete combined Review browser acceptance then passed in
+49.03 seconds. Real PostgreSQL/API guards and scientific-record/blob nonmutation
+passed focused tests. Contracts, client/web checks and build passed; actual
+microscopy stage overlays were reviewed in light/dark layouts, with narrow
+viewport coverage. This remains a bounded CPU-preview acceptance, not full
+Explorer parity or production-worker readiness.
+
+## Durable array processing developer checkpoint — 2026-12-02
+
+Explorer remains sandboxed in RAM. The same operations now also have an internal
+durable frame-recipe adapter: `plan_frame_recipe` freezes settings, input/context
+and project codecs; an existing SEGMENT job containing `memory_recipe_units`
+executes and publishes immutable checkpoint products. `read_recipe_product`
+resolves those products within their project. `migrate_frame_recipe_input`
+explicitly fills missing legacy typed metadata without re-encoding source data.
+
+Existing API/CLI calls retain their public entry points through compatibility
+adapters. Packaged frame and ROI image defaults are JPG, masks zstd; existing
+explicit project codecs and historical jobs are preserved. This does not enable
+the still-incomplete preset-consuming Build Run or preferred-observation
+publication. See [ADR 0007](decisions/0007-durable-array-io-and-compatibility.md)
+for the library contract, example and acceptance boundaries.
+
+### Manual thresholds and Otsu ceilings
+
+A manual threshold of 100 is distinct from **Maximum Threshold**, which caps
+computed Otsu thresholds. As approved, new v2 preset settings default that Otsu
+ceiling to 255; manual threshold remains 100. Existing explicit ceilings, saved
+presets and deployment configuration are preserved. Neither value is a substitute
+for the required background/flatfield correction and source-polarity handling.
+
+### Explorer outlines and restored drafts
+
+The segmentation frame shows solid red detection bounds and solid dark yellow
+crop bounds, including recorded padding and edge clipping. The legend identifies
+both; all detection outlines draw above the crop outlines. Both use accepted
+result geometry, including the preprocessing crop origin, so editing padding
+does not silently change an older snapshot's overlay.
+
+Explorer upgrades restored browser drafts and reopened definitions that still
+contain legacy augmentation fields. Explicit layer arrays, including an empty
+array, remain authoritative; legacy-only recipes translate to the ordered stack.
+This changes the editable draft, not a historical server revision. New mixed
+schema API submissions still fail validation.
+
+If a source no longer matches an experiment's saved binding, the alert exposes
+**Refresh input binding** directly above the workbench. Refresh explicitly reads
+the current registered source and replaces the focused binding only after a
+successful read. Failed reads retain the prior binding. Samples and saved
+experiment revisions remain unchanged until their own explicit edit/save.
+
+### ROI and refinement inspection
+
+Candidate and refined ROI galleries show one scientific crop per tile. The
+refinement stage opens the ROI gallery by default. **Changes from candidate**
+overlays green added pixels and red removed pixels on the image; unchanged
+pixels remain visible. The baseline is the primary candidate seed, including
+when overlap reconciliation consumed other candidates. Pixel counts are exact
+foreground set differences, rather than contour-area measurements. The overlay
+selector also offers candidate mask, refined mask and image-only views without
+running processing again. Image inversion affects the intensity image only.
+
+Inspecting an ROI opens the shared image viewer with the same aligned overlay,
+candidate identity, change counts and recorded split/merge details. RGBA change
+overlays retain their colors and transparency; they can be downloaded separately
+or included in an annotated image. They are not binary selection masks.
+
+Recorded residual split parents/children and candidates consumed by overlap
+reconciliation appear on the corresponding tiles and in inspection details.
+Connected-component counts within one ROI are displayed separately: they do not
+establish a lineage relationship. Population totals expose original candidates,
+returned refinements, synthetic split candidates and recorded consumed inputs.
+Candidates lacking both a returned result and recorded consumption are listed
+explicitly. Optional images/overlays can be unavailable under rendering budgets;
+that does not remove measurements or lineage records.
+
+### Name and lock a finished preset
+
+Select or rename a preset directly in the **Presets** list. Enter or leaving the
+name field commits the local name; Escape restores its prior value. Names are
+metadata and remain editable while scientific settings are locked. **Save preset**
+on that row saves the named server recipe and locks its settings after success.
+Saving an unchanged name appends an immutable revision to its existing preset
+with a current-revision check; changing the name creates a distinct preset.
+Failure preserves the draft. Lock/Unlock and Clone operate in the same list.
+
+The asset/frame picker is always visible within the open controls rail and has
+no search or collapsible source section. Develop and Compare are the only view
+modes. The separate inspector, preview-state card, experiment/sample workflow
+and Overview tab have been retired. Previously saved experiment records and
+compatibility APIs remain intact; the current UI does not create those records.
+
+All full-frame images support wheel/button zoom and drag pan. Compared frames
+share one exact source-coordinate rectangle, including across unequal crop
+origins, panel sizes and resizing. Letterboxing and clipping preserve that view
+without stretching pixels or inventing crop coverage. ROI populations remain
+independent. Original source frames ignore the global display-inversion
+preference; processed intensity images retain it and scientific mask colors stay
+unchanged.

@@ -47,6 +47,17 @@ if typer is not None:
             return int(stat_size_bytes)
         return 0
 
+    def _require_full_frame_ingest(n_tile: Optional[int]) -> int:
+        """Keep legacy config values from enabling retired input-frame tiling."""
+        if n_tile is None:
+            return 1
+        if int(n_tile) != 1:
+            raise typer.BadParameter(
+                "must be 1; input-frame tiling has been retired.",
+                param_hint="--n-tile",
+            )
+        return 1
+
     def _interchange_shard_payloads(path: Path, payload: dict) -> list[dict]:
         from pelagia_interchange import Dataset
 
@@ -467,9 +478,8 @@ if typer is not None:
             project_key=project_key,
             compute_checksum=True,
         )
-        ingest_defaults = context.config.processing.video_ingest
         preprocessing_defaults = context.config.processing.preprocessing
-        resolved_n_tile = ingest_defaults.n_tile if n_tile is None else n_tile
+        resolved_n_tile = _require_full_frame_ingest(n_tile)
         resolved_adaptive_background_subtraction = (
             preprocessing_defaults.adaptive_background_subtraction
             if adaptive_background_subtraction is None
@@ -1394,10 +1404,9 @@ if typer is not None:
         resolved = input_path.expanduser().resolve()
         is_interchange = is_interchange_dataset(resolved)
         context = _context_from_options(kvstore_root, database_dsn, schema)
-        ingest_defaults = context.config.processing.video_ingest
         preprocessing_defaults = context.config.processing.preprocessing
         roi_recording_defaults = context.config.processing.roi_recording
-        resolved_n_tile = ingest_defaults.n_tile if n_tile is None else n_tile
+        resolved_n_tile = _require_full_frame_ingest(n_tile)
         resolved_adaptive_background_subtraction = (
             preprocessing_defaults.adaptive_background_subtraction
             if adaptive_background_subtraction is None
@@ -1512,10 +1521,9 @@ if typer is not None:
             raise RuntimeError("A PostgresRepository is required to queue ingestion.")
         project_id = _project_id_from_key(context, project_key)
 
-        ingest_defaults = context.config.processing.video_ingest
         preprocessing_defaults = context.config.processing.preprocessing
         roi_recording_defaults = context.config.processing.roi_recording
-        resolved_n_tile = ingest_defaults.n_tile if n_tile is None else n_tile
+        resolved_n_tile = _require_full_frame_ingest(n_tile)
         resolved_adaptive_background_subtraction = (
             preprocessing_defaults.adaptive_background_subtraction
             if adaptive_background_subtraction is None

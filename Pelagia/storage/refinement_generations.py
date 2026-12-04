@@ -8,7 +8,7 @@ the resulting scientific products under its durable job lease.
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Sequence
 from uuid import UUID
 
@@ -18,6 +18,16 @@ from .postgres import PostgresRepository
 
 
 VERSIONED_REFINEMENT_STAGE = "versioned_roi_refinement"
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRefinementOutput:
+    """Payload-addressed output retained without its potentially large bytes."""
+
+    candidate_id: UUID
+    record: DetectionRecord
+    roi_payload_bytes: int | None
+    mask_payload_bytes: int | None
 
 
 def _uuid(value: UUID | str, *, name: str) -> UUID:
@@ -137,7 +147,66 @@ class RefinementGenerationRepository:
             if expected["completed_at"] is not None:
                 return self._published_ids(cursor, generation, project, identities)
 
-        stored_outputs = self._store_payloads(normalized)
+        prepared = self.prepare_outputs(normalized)
+        return self.publish_prepared(
+            generation_id=generation,
+            project_id=project,
+            job_id=job,
+            worker_id=worker_id,
+            lease_token=lease,
+            outputs=prepared,
+        )
+
+    def prepare_outputs(
+        self,
+        outputs: Sequence[tuple[UUID | str, DetectionRecord]],
+    ) -> list[PreparedRefinementOutput]:
+        """Store and verify one bounded output batch, then release its bytes."""
+        normalized = [(_uuid(candidate_id, name="candidate_id"), output) for candidate_id, output in outputs]
+        sizes = [
+            (
+                None if output.roi_payload is None else len(output.roi_payload),
+                None if output.mask_payload is None else len(output.mask_payload),
+            )
+            for _, output in normalized
+        ]
+        stored = self._store_payloads(normalized)
+        return [
+            PreparedRefinementOutput(
+                candidate_id=candidate_id,
+                record=replace(output, roi_payload=None, mask_payload=None),
+                roi_payload_bytes=roi_bytes,
+                mask_payload_bytes=mask_bytes,
+            )
+            for (candidate_id, output), (roi_bytes, mask_bytes) in zip(stored, sizes, strict=True)
+        ]
+
+    def publish_prepared(
+        self,
+        *,
+        generation_id: UUID | str,
+        project_id: UUID | str,
+        job_id: UUID | str,
+        worker_id: str,
+        lease_token: UUID | str,
+        outputs: Sequence[PreparedRefinementOutput],
+    ) -> list[UUID]:
+        """Atomically publish a complete set of already payload-addressed rows."""
+        generation = _uuid(generation_id, name="generation_id")
+        project = _uuid(project_id, name="project_id")
+        job = _uuid(job_id, name="job_id")
+        lease = _uuid(lease_token, name="lease_token")
+        normalized = [
+            replace(output, candidate_id=_uuid(output.candidate_id, name="candidate_id"))
+            for output in outputs
+        ]
+        if any(output.record.roi_payload is not None or output.record.mask_payload is not None for output in normalized):
+            raise ValueError("Prepared refinement outputs must not retain payload bytes.")
+        identities = [
+            (output.candidate_id, int(output.record.roi_index)) for output in normalized
+        ]
+        if len(set(identities)) != len(identities):
+            raise ValueError("Each output candidate and ROI index must be unique.")
 
         with self.repository.connect() as connection:
             with connection.cursor() as cursor:
@@ -167,16 +236,27 @@ class RefinementGenerationRepository:
                     (generation, project),
                 )
                 inputs = {row["candidate_id"]: row for row in cursor.fetchall()}
-                unknown = set(candidate_id for candidate_id, _ in normalized) - set(inputs)
-                if unknown:
-                    raise ValueError("Output references a candidate outside the frozen generation inputs.")
-                for candidate_id, output in stored_outputs:
+                output_candidates = {output.candidate_id for output in normalized}
+                if output_candidates != set(inputs) or len(normalized) != len(inputs):
+                    raise ValueError(
+                        "Identity refinement publication requires exactly one output for every frozen input."
+                    )
+                for prepared in normalized:
+                    candidate_id, output = prepared.candidate_id, prepared.record
                     input_record = dict(inputs[candidate_id]["record"])
                     if str(input_record["frame_id"]) != str(output.frame_id) or str(input_record["run_id"]) != str(output.run_id):
                         raise ValueError("Output frame or acquisition run differs from the frozen input.")
+                    if int(input_record["roi_index"]) != int(output.roi_index):
+                        raise ValueError("Output ROI index differs from the frozen identity input.")
+                for prepared in normalized:
+                    candidate_id, output = prepared.candidate_id, prepared.record
                     cursor.execute(
                         self._insert_sql(),
-                        self._output_parameters(generation, project, generation_row["asset_id"], candidate_id, output),
+                        self._output_parameters(
+                            generation, project, generation_row["asset_id"], candidate_id, output,
+                            roi_payload_bytes=prepared.roi_payload_bytes,
+                            mask_payload_bytes=prepared.mask_payload_bytes,
+                        ),
                     )
                 published = self._published_ids(cursor, generation, project, identities)
                 cursor.execute(
@@ -432,6 +512,11 @@ class RefinementGenerationRepository:
         source = f"{schema}.versioned_refined_rois AS rois"
         conditions = ["rois.project_id = %s"]
         params: list[Any] = [project]
+        # The unqualified Production workspace is an active-asset view. Exact
+        # asset, generation, and processing-run scopes are deliberate history
+        # lookups and must remain readable after an asset is archived.
+        if generation_id is None and run_id is None and asset_id is None:
+            conditions.append("NOT (asset.metadata ? 'asset_archive')")
         if asset_id is not None:
             conditions.append("rois.asset_id = %s")
             params.append(_uuid(asset_id, name="asset_id"))
@@ -586,6 +671,9 @@ class RefinementGenerationRepository:
         asset_id: UUID,
         candidate_id: UUID,
         output: DetectionRecord,
+        *,
+        roi_payload_bytes: int | None = None,
+        mask_payload_bytes: int | None = None,
     ) -> tuple[Any, ...]:
         return (
             project, generation, asset_id, candidate_id, output.run_id, output.frame_id,
@@ -596,8 +684,8 @@ class RefinementGenerationRepository:
             output.major_axis_orientation_degrees, output.major_axis_direction_degrees,
             output.min_gray_value, output.mean_gray_value,
             output.roi_payload_ref, output.mask_payload_ref,
-            None if output.roi_payload is None else len(output.roi_payload),
-            None if output.mask_payload is None else len(output.mask_payload),
+            roi_payload_bytes if output.roi_payload is None else len(output.roi_payload),
+            mask_payload_bytes if output.mask_payload is None else len(output.mask_payload),
             output.roi_encoding, output.roi_format, output.roi_dtype,
             json.dumps(json_ready(output.roi_shape)), output.mask_encoding,
             output.mask_format, output.mask_dtype, json.dumps(json_ready(output.mask_shape)),

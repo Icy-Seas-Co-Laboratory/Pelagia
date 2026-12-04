@@ -66,9 +66,12 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await expect(page).toHaveURL(`/projects/${project}/process`);
 
 	await nav.getByRole('link', { name: 'Import' }).click();
-	await page.getByRole('button', { name: 'import', exact: true }).click();
+	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+ await page.getByRole('button', { name: 'import', exact: true }).click();
 	await page.getByRole('button', { name: 'Use sequence' }).click();
 	await expect(page.getByLabel('Server path')).toHaveValue(process.env.PELAGIA_BETA_SOURCE_PATH!);
+	await page.getByLabel('Scan type', { exact: true }).selectOption('area_scan');
+	await page.getByLabel('Source polarity', { exact: true }).selectOption('bright');
 	await page.getByRole('button', { name: 'Preview source' }).click();
 	await expect(page.getByRole('heading', { name: 'Verified preview' })).toBeVisible();
 	await page.getByRole('button', { name: 'Confirm registration' }).click();
@@ -77,15 +80,9 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await nav.getByRole('link', { name: 'Process' }).click();
 	const unstaged = page.getByRole('button', { name: 'sequence', exact: true });
 	await unstaged.dblclick();
-	await page.getByRole('button', { name: 'Build run', exact: true }).click();
-	await expect(page.getByText('New jobs 0 · Reused 0 · Blocked 1')).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Confirm build' })).toBeDisabled();
-	await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-	await unstaged.dblclick();
-	await page.getByRole('button', { name: 'incremental.avi', exact: true }).dblclick();
-	await page.getByRole('button', { name: 'Build run', exact: true }).click();
-	await expect(page.getByText('New jobs 1 · Reused 0 · Blocked 0')).toBeVisible();
-	await page.getByRole('button', { name: 'Confirm build' }).click();
+	await expect(page.getByRole('button', { name: 'Apply preset to selected assets', exact: true })).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'Prepare source assets', exact: true })).toHaveCount(0);
+	await page.goto(`/projects/${process.env.PELAGIA_BETA_PROJECT_KEY}/process?run=${process.env.PELAGIA_BETA_COMPLETED_RUN_ID}`);
 	await expect(page.getByText('All generation metadata is complete and every job succeeded.')).toBeVisible();
 	await page.getByRole('button', { name: 'Make preferred' }).click();
 	await page.getByRole('button', { name: 'Set preference' }).click();
@@ -98,7 +95,7 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await expect(page.getByText('Preferred generation', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Table', exact: true }).click();
 	const observationTable = page.getByRole('table', { name: 'Observation table' });
-	const observationButton = observationTable.getByRole('button');
+	const observationButton = observationTable.getByRole('button', { name: /^ROI / });
 	await expect(observationTable.locator('tbody tr')).toHaveClass(/\bfocused\b/);
 	await expect(observationButton).toHaveAttribute('aria-pressed', 'false');
 	await page.getByRole('button', { name: 'Close inspector' }).click();
@@ -114,7 +111,10 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await expect(preview).toHaveJSProperty('naturalWidth', 2);
 	await page.getByRole('button', { name: 'Close inspector' }).click();
 	await page.getByRole('button', { name: 'Menu', exact: true }).click();
+	await page.getByRole('button', { name: 'User menu', exact: true }).click();
+	await page.getByRole('button', { name: 'Preferences', exact: true }).click();
 	await page.getByLabel('Color theme').selectOption('dark');
+	await page.getByRole('button', { name: 'Close preferences' }).click();
 	await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 	await expect(nav.getByRole('link', { name: 'Review' })).toBeVisible();
 	await page.setViewportSize({ width: 1280, height: 720 });
@@ -157,6 +157,7 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await page.reload();
 	await expect(page).toHaveURL('/projects/beta-empty/process');
 	await expect(page.getByText('This project has no available assets yet.')).toBeVisible();
+	await page.getByRole('button', { name: 'User menu', exact: true }).click();
 	await page.getByRole('button', { name: 'Log out' }).click();
 	await expect(page.getByRole('heading', { name: 'Sign in to Pelagia' })).toBeVisible();
 	await page.reload();

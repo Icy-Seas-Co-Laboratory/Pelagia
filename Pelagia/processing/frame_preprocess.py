@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import wraps
 from typing import Any
 
 import cv2
@@ -131,7 +132,7 @@ def invert_image_intensity(data: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(inverted.astype(image.dtype, copy=False))
 
 
-def preprocess_frame_for_segmentation(
+def preprocess_frame_in_memory(
     frame: FrameData,
     *,
     mask: np.ndarray | None = None,
@@ -151,7 +152,7 @@ def preprocess_frame_for_segmentation(
     Processing order follows Pelagia's candidate segmentation model:
     crop -> mask -> flatfield -> background correction -> optional inversion.
     """
-    data = frame.read()
+    data = frame.data
     if data is None:
         raise ValueError("Frame has no image data to preprocess.")
 
@@ -337,3 +338,45 @@ def preprocess_frame_for_segmentation(
         imageReadFlag=frame.imageReadFlag,
         cacheRead=frame.cacheRead,
     )
+
+
+@wraps(preprocess_frame_in_memory)
+def preprocess_frame_for_segmentation(
+    frame: FrameData,
+    *,
+    mask: np.ndarray | None = None,
+    apply_mask: bool | None = None,
+    crop_enabled: bool | None = None,
+    crop_x: int | None = None,
+    crop_y: int | None = None,
+    crop_w: int | None = None,
+    crop_h: int | None = None,
+    min_field_value: int | float | None = None,
+    max_field_value: int | float | None = None,
+    context: Any = None,
+) -> FrameData:
+    """Compatibility adapter that loads legacy frames before the pure kernel."""
+    if frame.data is None:
+        data = frame.read()
+        if data is None:
+            raise ValueError("Frame has no image data to preprocess.")
+        frame.update(data)
+    return preprocess_frame_in_memory(
+        frame,
+        mask=mask,
+        apply_mask=apply_mask,
+        crop_enabled=crop_enabled,
+        crop_x=crop_x,
+        crop_y=crop_y,
+        crop_w=crop_w,
+        crop_h=crop_h,
+        min_field_value=min_field_value,
+        max_field_value=max_field_value,
+        context=context,
+    )
+
+
+# ``wraps`` intentionally preserves the old callable's signature/docstring; retain
+# the compatibility symbol's name for logs and callers inspecting ``__name__``.
+preprocess_frame_for_segmentation.__name__ = "preprocess_frame_for_segmentation"
+preprocess_frame_for_segmentation.__qualname__ = "preprocess_frame_for_segmentation"

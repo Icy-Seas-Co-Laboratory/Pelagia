@@ -564,6 +564,12 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0043_refinement_generations",
             "0044_preferred_refinement",
             "0045_versioned_observation_annotations",
+            "0046_scientific_selections",
+            "0047_versioned_processing_populations",
+            "0048_active_asset_archive",
+            "0049_processing_preset_revisions",
+            "0050_explorer_experiment_revisions",
+            "0051_processing_recipe_products",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered
@@ -659,6 +665,14 @@ def test_packaged_migrations_are_discoverable_and_rendered():
     external_roi_schema = postgres.render_migration(migrations[33], "pelagia_unit")
     assert "roi_payload_ref text" in external_roi_schema
     assert "{schema}" not in external_roi_schema
+    archive_schema = postgres.render_migration(
+        next(migration for migration in migrations if migration["migration_id"] == "0048_active_asset_archive"),
+        "pelagia_unit",
+    )
+    assert "idx_pelagia_unit_raw_assets_active_project_keyset" in archive_schema
+    assert "idx_pelagia_unit_raw_assets_archived_project_keyset" in archive_schema
+    assert "metadata ? 'asset_archive'" in archive_schema
+    assert "{schema}" not in archive_schema
 
 
 @pytest.mark.parametrize(

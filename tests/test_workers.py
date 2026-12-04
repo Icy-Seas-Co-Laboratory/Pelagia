@@ -870,8 +870,11 @@ def test_embedding_handler_persists_embedding_product_without_cluster_evidence()
 
 def test_extract_frames_handler_ingests_registered_asset(monkeypatch):
     repo = FakeRepository()
+    repo.assets["asset-1"]["kind"] = "video"
     repo.assets["asset-1"]["metadata"] = {
         "analysis": "generated",
+        "source_scan_mode": "line_scan",
+        "source_foreground_polarity": "dark",
         "source": "asset",
         "line_scan_geometry": {"scan_axis": "y"},
     }
@@ -893,7 +896,7 @@ def test_extract_frames_handler_ingests_registered_asset(monkeypatch):
         "run_id": "run-1",
         "asset_id": "asset-1",
         "payload": {
-            "n_tile": 2,
+            "n_tile": 1,
             "metadata": {"source": "test"},
         },
     }
@@ -909,13 +912,16 @@ def test_extract_frames_handler_ingests_registered_asset(monkeypatch):
         "source_path": "/tmp/source.avi",
         "frame_count": 2,
         "frame_ids": [10, 11],
+        "reported_source_frame_count": None,
+        "decoded_source_frame_count": 2,
+        "warnings": [],
     }
     assert timings["schema_version"] == 1
     assert timings["unit_count"] == 2
 
     args, kwargs = calls[0]
     assert args == ("/tmp/source.avi",)
-    assert kwargs["n_tile"] == 2
+    assert kwargs["n_tile"] == 1
     assert kwargs["context"] is context
     assert kwargs["run_id"] == "run-1"
     assert kwargs["asset_id"] == "asset-1"
@@ -929,13 +935,33 @@ def test_extract_frames_handler_ingests_registered_asset(monkeypatch):
     assert kwargs["mask_path"] is None
     assert kwargs["metadata"]["source"] == "test"
     assert kwargs["metadata"]["analysis"] == "generated"
+    assert kwargs["metadata"]["source_scan_mode"] == "line_scan"
+    assert kwargs["metadata"]["source_foreground_polarity"] == "dark"
     assert kwargs["metadata"]["line_scan_geometry"] == {"scan_axis": "y"}
     assert kwargs["metadata"]["collections"] == ["test"]
     assert kwargs["metadata"]["worker_job_id"] == "job-1"
 
 
+def test_extract_frames_handler_rejects_stored_tiled_job():
+    repo = FakeRepository()
+    context = make_context(repo)
+
+    with pytest.raises(ValueError, match="Stored extract-frames job requests n_tile=2"):
+        extract_frames_handler(
+            {
+                "id": "job-legacy-tile",
+                "stage": PipelineStage.EXTRACT_FRAMES.value,
+                "run_id": "run-1",
+                "asset_id": "asset-1",
+                "payload": {"n_tile": 2},
+            },
+            context,
+        )
+
+
 def test_extract_frames_handler_reports_video_ingest_progress(monkeypatch):
     repo = FakeRepository()
+    repo.assets["asset-1"]["kind"] = "video"
     context = make_context(repo)
 
     def fake_ingest_video_file(*args, **kwargs):
@@ -986,12 +1012,18 @@ def test_extract_frames_handler_reports_video_ingest_progress(monkeypatch):
             "stage": PipelineStage.EXTRACT_FRAMES.value,
             "run_id": "run-1",
             "asset_id": "asset-1",
-            "payload": {"n_tile": 5},
+            "payload": {"n_tile": 1},
         },
         context,
     )
 
     assert result["frame_count"] == 5
+    assert result["reported_source_frame_count"] == 50
+    assert result["decoded_source_frame_count"] == 25
+    assert result["warnings"] == [
+        "Video container reported 50 source frames, but decoding produced 25; "
+        "the decoded frame population was preserved."
+    ]
     progress_payloads = [update["progress"] for update in repo.progress_updates]
     assert progress_payloads[0]["completed"] == 0
     assert any(payload["completed"] == 25 for payload in progress_payloads)
@@ -1040,7 +1072,7 @@ def test_extract_frames_handler_records_durable_segment_dispatch(monkeypatch):
         "frame_ids": [10],
             "padding": 4,
             "roi_encoding": "raw",
-            "small_roi_encoding": "zstd",
+            "small_roi_encoding": "jpg",
             "large_roi_encoding": "jpg",
             "large_roi_min_pixels": 1000,
             "roi_quality": 75,
@@ -1049,6 +1081,61 @@ def test_extract_frames_handler_records_durable_segment_dispatch(monkeypatch):
     }
     assert repo.successor_dispatches[0]["depends_on"] == ["job-1"]
     assert repo.successor_dispatches[0]["idempotency_key"] == "legacy-extract-segment:job-1"
+
+
+def test_preparation_extract_batches_segment_dispatch_by_decoded_bytes_with_stable_identity(monkeypatch):
+    repo = FakeRepository()
+    context = make_context(repo)
+    repo.assets["asset-1"]["kind"] = "video"
+    rows = [
+        {"id": f"frame-{index}", "payload_shape": [10, 10], "payload_dtype": "uint8"}
+        for index in range(3)
+    ]
+    monkeypatch.setattr(
+        "Pelagia.workers.handlers.ingest_module.ingest_video_file",
+        lambda *args, **kwargs: rows,
+    )
+    monkeypatch.setattr(
+        "Pelagia.services.processing_queue.SEGMENT_INPUT_BYTES_PER_JOB", 150,
+    )
+    monkeypatch.setattr(
+        "Pelagia.services.processing_queue.SEGMENT_FRAMES_PER_JOB", 100,
+    )
+    job = {
+        "id": "preparation-root",
+        "stage": PipelineStage.EXTRACT_FRAMES.value,
+        "run_id": "run-1",
+        "asset_id": "asset-1",
+        "_worker_id": "worker-1",
+        "_lease_token": "lease-1",
+        "payload": {
+            "n_tile": 1,
+            "enqueue_segment": True,
+            "preparation_pipeline": "full_frame_extract_segment_v1",
+            "segment_options": {"apply_preprocessing": True},
+        },
+    }
+
+    first = extract_frames_handler(job, context)
+    first_dispatches = list(repo.successor_dispatches)
+    repo.successor_dispatches.clear()
+    second = extract_frames_handler(job, context)
+    second_dispatches = list(repo.successor_dispatches)
+
+    assert first["segment_batch_count"] == second["segment_batch_count"] == 3
+    assert first["segment_batch_sizes"] == second["segment_batch_sizes"] == [1, 1, 1]
+    assert [dispatch["payload"]["frame_ids"] for dispatch in first_dispatches] == [
+        ["frame-0"], ["frame-1"], ["frame-2"],
+    ]
+    assert [dispatch["idempotency_key"] for dispatch in first_dispatches] == [
+        dispatch["idempotency_key"] for dispatch in second_dispatches
+    ]
+    assert len(set(dispatch["idempotency_key"] for dispatch in first_dispatches)) == 3
+    assert all(
+        dispatch["payload"]["preparation_pipeline"] == "full_frame_extract_segment_v1"
+        and dispatch["payload"]["apply_preprocessing"] is True
+        for dispatch in first_dispatches
+    )
 
 
 def test_extract_frames_handler_preserves_project_when_enqueuing_segment(monkeypatch):
@@ -1737,6 +1824,12 @@ def test_roi_detection_handler_segments_frames_and_stores_detections(monkeypatch
                 "min_area": 4,
                 "store_roi_payload_min_area": 10,
                 "always_store_mask": False,
+                "candidate_intermediate_policy": {
+                    "version": "versioned_refinement_intermediate.v1",
+                    "role": "versioned_refinement_input",
+                    "roi_encoding": "zstd",
+                    "mask_encoding": "zstd",
+                },
             },
         },
         context,
@@ -1763,6 +1856,11 @@ def test_roi_detection_handler_segments_frames_and_stores_detections(monkeypatch
     assert segmented[0][1]["store_roi_payload_min_area"] == 10
     assert segmented[0][1]["always_store_mask"] is False
     assert result["resolved_options"]["roi_assembly"]["roi_assembly_method"] == "contours"
+    assert result["candidate_intermediate_policy"]["role"] == "versioned_refinement_input"
+    assert (
+        repo.replaced_detections[0][2][0].metadata["candidate_intermediate_policy"]["version"]
+        == "versioned_refinement_intermediate.v1"
+    )
     assert repo.replaced_detections[0][0] == "run-1"
     assert repo.replaced_detections[0][1] == ["frame-1"]
 
@@ -2122,7 +2220,7 @@ def test_roi_refinement_handler_uses_project_size_policy():
 
     assert result["refined_count"] == 1
     assert result["resolved_options"]["encoding"] is None
-    assert repo.refined_detections[0][0][1].roi_encoding == "zstd"
+    assert repo.refined_detections[0][0][1].roi_encoding == "jpg"
 
 
 def test_roi_refinement_handler_skips_candidate_without_roi_crop(monkeypatch):

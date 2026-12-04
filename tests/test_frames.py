@@ -1443,107 +1443,13 @@ def test_interchange_shard_import_has_stable_indexes_after_missing_frame(tmp_pat
         ingest_interchange_dataset(package, context=ctx, expected_dataset_uuid="wrong")
 
 
-def test_interchange_import_tiles_consecutive_frames_with_provenance(tmp_path):
-    package = tmp_path / "tiled-interchange"
-    images = [np.full((2, 3), value, dtype=np.uint8) for value in (10, 20, 30)]
-    with DatasetBuilder(package, maximum_frame_count=2) as builder:
-        source = builder.register_source_file(original_filename="camera.avi", frame_count=3)
-        for number, image in enumerate(images):
-            ok, encoded = ingest_module.cv2.imencode(".png", image)
-            assert ok
-            builder.add_frame(
-                stream="camera", source_file=source, frame_id=number,
-                source_frame_number=number, encoded_bytes=encoded.tobytes(),
-                storage_format=StorageFormat("png"), width=3, height=2,
-            )
+@pytest.mark.parametrize("n_tile", [0, 2, 3])
+def test_interchange_import_rejects_retired_tiling(tmp_path, n_tile):
+    package = tmp_path / "interchange"
+    package.mkdir()
 
-    ctx = FakeContext()
-    stored_images = []
-    rows = ingest_interchange_dataset(
-        package, n_tile=2, context=ctx,
-        run_id="00000000-0000-0000-0000-000000000001",
-        asset_id="00000000-0000-0000-0000-000000000002",
-        frame_stored_callback=lambda _row, image: stored_images.append(image.copy()),
-    )
-
-    assert len(rows) == 2
-    np.testing.assert_array_equal(stored_images[0], np.vstack(images[:2]))
-    np.testing.assert_array_equal(stored_images[1], images[2])
-    first, second = ctx.repository.cursor_obj.params_history
-    assert [first[2], second[2]] == [1, 2]
-    assert first[4:6] == (3, 4)
-    first_metadata = json.loads(first[17])
-    assert (first_metadata["source_frame_start"], first_metadata["source_frame_end"]) == (0, 1)
-    assert [frame["frame_id"] for frame in first_metadata["interchange"]["tile_frames"]] == [0, 1]
-    assert first_metadata.get("encoded_payload_passthrough") is not True
-    assert second[4:6] == (3, 2)
-
-
-def test_interchange_tiling_stops_at_shard_boundaries_with_stable_indexes(tmp_path):
-    package = tmp_path / "tiled-shards"
-    images = [np.full((2, 3), value, dtype=np.uint8) for value in (10, 20, 30, 40)]
-    with DatasetBuilder(package, maximum_frame_count=2) as builder:
-        source = builder.register_source_file(original_filename="camera.avi", frame_count=4)
-        for number, image in enumerate(images):
-            ok, encoded = ingest_module.cv2.imencode(".png", image)
-            assert ok
-            builder.add_frame(
-                stream="camera", source_file=source, frame_id=number,
-                source_frame_number=number, encoded_bytes=encoded.tobytes(),
-                storage_format=StorageFormat("png"), width=3, height=2,
-            )
-    dataset = Dataset.open(package)
-    shard_ids = [shard["shard_uuid"] for shard in dataset.manifest.shards]
-    assert len(shard_ids) == 2
-
-    ctx = FakeContext()
-    stored_images = []
-    for shard_id in reversed(shard_ids):
-        ingest_interchange_dataset(
-            package, n_tile=3, context=ctx,
-            run_id="00000000-0000-0000-0000-000000000001",
-            asset_id="00000000-0000-0000-0000-000000000002",
-            shard_uuid=shard_id,
-            expected_dataset_uuid=dataset.manifest.dataset_uuid,
-            frame_stored_callback=lambda _row, image: stored_images.append(image.copy()),
-        )
-
-    assert [params[2] for params in ctx.repository.cursor_obj.params_history] == [3, 1]
-    np.testing.assert_array_equal(stored_images[0], np.vstack(images[2:]))
-    np.testing.assert_array_equal(stored_images[1], np.vstack(images[:2]))
-    tile_sources = [
-        [frame["frame_id"] for frame in json.loads(params[17])["interchange"]["tile_frames"]]
-        for params in ctx.repository.cursor_obj.params_history
-    ]
-    assert tile_sources == [[2, 3], [0, 1]]
-
-
-def test_interchange_tiling_does_not_join_distinct_source_files(tmp_path):
-    package = tmp_path / "two-source-interchange"
-    with DatasetBuilder(package) as builder:
-        for source_name, value in (("first.avi", 10), ("second.avi", 20)):
-            source = builder.register_source_file(original_filename=source_name, frame_count=1)
-            image = np.full((2, 3), value, dtype=np.uint8)
-            ok, encoded = ingest_module.cv2.imencode(".png", image)
-            assert ok
-            builder.add_frame(
-                stream="camera", source_file=source, frame_id=value,
-                source_frame_number=0, encoded_bytes=encoded.tobytes(),
-                storage_format=StorageFormat("png"), width=3, height=2,
-            )
-
-    ctx = FakeContext()
-    stored_images = []
-    rows = ingest_interchange_dataset(
-        package, n_tile=2, context=ctx,
-        run_id="00000000-0000-0000-0000-000000000001",
-        asset_id="00000000-0000-0000-0000-000000000002",
-        frame_stored_callback=lambda row, image: stored_images.append((row["interchange_source_file_id"], image.copy())),
-    )
-
-    assert len(rows) == 2
-    assert stored_images[0][0] != stored_images[1][0]
-    assert [image.shape for _, image in stored_images] == [(2, 3), (2, 3)]
+    with pytest.raises(ValueError, match="input-frame tiling has been retired"):
+        ingest_interchange_dataset(package, n_tile=n_tile, context=FakeContext())
 
 
 @pytest.mark.parametrize("codec,bit_depth", [("raw", 8), ("raw", 16), ("zstd", 8), ("zstd", 16)])
@@ -1617,7 +1523,7 @@ def test_interchange_ingest_uses_collection_metadata_for_missing_source_timestam
     )
 
 
-def test_retrieve_frame_reconstructs_frame_from_metadata_and_kvstore():
+def test_retrieve_frame_reconstructs_historical_tiled_frame_from_metadata_and_kvstore():
     ctx = FakeContext()
     data = np.arange(12, dtype=np.uint8).reshape(3, 4)
 
@@ -1801,28 +1707,18 @@ def test_ingest_video_file_writes_structured_log_events(monkeypatch):
     ctx = FakeContext()
     ctx.logger = FakeDatabaseLogger()
 
-    ingest_video_file(
-        "/tmp/Camera-00002-2025-11-10 02-21-32.482.mkv",
-        n_tile=2,
-        context=ctx,
-        run_id="00000000-0000-0000-0000-000000000001",
-        asset_id="00000000-0000-0000-0000-000000000002",
-        metadata={"kvstore_encoding": "raw"},
-    )
+    with pytest.raises(ValueError, match="input-frame tiling has been retired"):
+        ingest_video_file(
+            "/tmp/Camera-00002-2025-11-10 02-21-32.482.mkv",
+            n_tile=2,
+            context=ctx,
+            run_id="00000000-0000-0000-0000-000000000001",
+            asset_id="00000000-0000-0000-0000-000000000002",
+            metadata={"kvstore_encoding": "raw"},
+        )
 
     event_types = [event["event_type"] for event in ctx.logger.events]
-    assert event_types == [
-        "video_ingest.started",
-        "video_ingest.video_opened",
-        "video_ingest.tile_stored",
-        "video_ingest.completed",
-    ]
-    completed = ctx.logger.events[-1]
-    assert completed["duration_ms"] >= 0
-    assert completed["run_id"] == "00000000-0000-0000-0000-000000000001"
-    assert completed["asset_id"] == "00000000-0000-0000-0000-000000000002"
-    assert completed["payload"]["source_frame_count"] == 2
-    assert completed["payload"]["stored_tile_count"] == 1
+    assert event_types == []
 
 
 def test_ingest_video_file_emits_progress_callback(monkeypatch):
@@ -1857,11 +1753,14 @@ def test_ingest_video_file_emits_progress_callback(monkeypatch):
 
     monkeypatch.setattr(ingest_module.cv2, "VideoCapture", FakeVideoCapture)
     ctx = FakeContext()
+    # Existing local configuration may still contain the former default (4),
+    # but omitted requests must now resolve to one source frame per record.
+    ctx.config.processing.video_ingest.n_tile = 4
     updates = []
 
     ingest_video_file(
         "/tmp/Camera-00002-2025-11-10 02-21-32.482.mkv",
-        n_tile=2,
+        n_tile=None,
         context=ctx,
         run_id="00000000-0000-0000-0000-000000000001",
         asset_id="00000000-0000-0000-0000-000000000002",
@@ -1874,15 +1773,15 @@ def test_ingest_video_file_emits_progress_callback(monkeypatch):
         "video_opened",
         "tile_stored",
         "tile_stored",
+        "tile_stored",
         "completed",
     ]
     assert updates[1]["source_frame_count"] == 3
-    assert updates[1]["estimated_tile_count"] == 2
-    assert updates[2]["source_frames_read"] == 2
+    assert updates[1]["estimated_tile_count"] == 3
+    assert updates[2]["source_frames_read"] == 1
     assert updates[2]["stored_tile_count"] == 1
-    assert updates[3]["partial_tile"] is True
-    assert updates[3]["source_frames_read"] == 3
-    assert updates[-1]["stored_tile_count"] == 2
+    assert updates[4]["source_frames_read"] == 3
+    assert updates[-1]["stored_tile_count"] == 3
 
 
 def test_ingest_video_file_prefers_software_decode_when_configured(monkeypatch):

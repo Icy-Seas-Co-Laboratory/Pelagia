@@ -30,7 +30,7 @@ These are intentional defaults; do not reopen them without evidence of a materia
 
 - Use a modular monorepo in `Pelagia`; the new default web interface is an optional, independently deployable component. Keep existing Python import paths, CLI and headless operation. Keep Oracle Builder and SkerryKV as separate products.
 - Use SvelteKit, Svelte 5, TypeScript, npm, and the existing Python/uv ecosystem; avoid an unnecessary frontend framework change or heavy monorepo orchestrator.
-- Present a single persistent, project-scoped workspace with four top-level modes: Import, Process, Review, Export. Use addressable routes, not independently initialized pages or one giant component.
+- Present a single persistent, project-scoped workspace with four top-level modes: Import, Process, Review, Export, and contextual Explorer launched from Process/Presets. Use addressable routes, not independently initialized pages or one giant component. The owner-supplied [Explorer goal](docs/v2/explorer-goal.md) specifies the scientific workbench; the subsequent navigation decision keeps it contextual; its [implementation plan](docs/v2/explorer-implementation-plan.md) distinguishes that target from the current manual-preview foundation.
 - Use declarative, backend-defined pipelines and asset-level progression, with durable batched jobs underneath. Do not build a general-purpose workflow editor.
 - Distinguish acquisition runs from processing runs. Processing-run identifiers, product generations, and permanent record UUIDs are first-class provenance handles.
 - Retain all committed scientific products and alternative generations by default. Reprocessing does not delete or overwrite previous results. Scientific products remain addressable even if superseded.
@@ -261,6 +261,14 @@ For normal production runs, profile promotion occurs only after the target's req
 
 ### 4.4 Scheduler and durable execution
 
+The owner-approved [generalized worker and codec policy](docs/v2/decisions/0003-generalized-worker-and-codec-policy.md)
+sets the migration direction: versioned recipes can execute several scientific
+stages within one bounded worker unit, preserving durable stage records while
+passing intermediates in memory. JPG is the default for frames and ROIs,
+Zstandard for binary masks; users may choose PNG image storage. JPG processing
+equivalence is an explicit application assumption, not bitwise equality.
+Refinement must use shared codec support and honor resolved storage settings.
+
 Extend the existing processing submission/series and durable job machinery. First audit how it currently selects units, claims jobs, advances series, writes outputs, records progress and reconciles interrupted work. Preserve proven batching, lease recovery, idempotency and incremental planning behavior.
 
 - Advance each asset as its prerequisites complete; do not wait for a global stage barrier unless the scientific operation genuinely requires one. For very large assets, allow existing page/batch execution internally while maintaining a coherent generation boundary. Do not create millions of jobs at once merely to model every ROI.
@@ -367,13 +375,13 @@ Use bounded interactive queries for previews and large durable analysis jobs for
 
 ### 7.1 Layout and navigation
 
-Build a SvelteKit application using Svelte 5 and TypeScript. Preserve the established browser-to-HTTP boundary. Use an addressable, persistent shell with project-scoped routes (illustrative `/projects/:project/import`, `/process`, `/review`, `/export` within that project layout). Changing modes or renderer must not recreate the connection/session or duplicate the cache. Do not replace routing with one monolithic Svelte component. Modal/workbench routes may have meaningful URLs and browser-back behavior without destroying the underlying workspace.
+Build a SvelteKit application using Svelte 5 and TypeScript. Preserve the established browser-to-HTTP boundary. Use an addressable, persistent shell with project-scoped routes (illustrative `/projects/:project/import`, `/process`, `/explorer`, `/review`, `/export` within that project layout). Changing modes or renderer must not recreate the connection/session or duplicate the cache. Do not replace routing with one monolithic Svelte component. Modal/workbench routes may have meaningful URLs and browser-back behavior without destroying the underlying workspace.
 
 The layout must be consistent across modes where practical:
 
 ```text
 +--------------------------------------------------------------------------+
-| Pelagia | Import | Process | Review | Export | Project selector | Account |
+| Pelagia | Import | Process | Review | Export | Project | User             |
 +----------------+-----------------------------------------+---------------+
 | Entity type    | Main workspace                           | Inspector     |
 | Filters        | Gallery / Table / Filmstrip / Plot / Tree | Focus/details |
@@ -382,12 +390,11 @@ The layout must be consistent across modes where practical:
 |                +-----------------------------------------+               |
 |                | Contextual lower pane / basket / preview |               |
 | System status  |                                         |               |
-| Theme | Invert  |                                         |               |
 +----------------+-----------------------------------------+---------------+
 ```
 
 - Header: brand/home, four mode selectors, project dropdown, account/settings menu. Connection switching and administration accessible without creating another primary scientific mode.
-- Left sidebar: entity category, view-specific filters/facets, sort, grouping, saved views/options. Bottom: compact system status, theme switch (light/dark/system) and image invert preference. Status indicates disconnected/degraded/ready/busy/error with separate worker/queue details available; busy is not itself an error. Open a system status panel/workbench for jobs, workers, storage, logs and operations.
+- Left sidebar: entity category, view-specific filters/facets, sort, grouping, saved views/options. Bottom: compact system status. Theme (light/dark/system), image inversion and Small/Medium/Large text size are available only in account Preferences. Status indicates disconnected/degraded/ready/busy/error with separate worker/queue details available; busy is not itself an error. Open a system status panel/workbench for jobs, workers, storage, logs and operations.
 - Center: primary renderer with reusable toolbar, count/estimate, sort, selection and renderer controls. Virtualize large results. Use stable IDs and consistent visual selection/focus states.
 - Lower pane: mode-specific basket/filmstrip, options or preview; hide/collapse when not useful. In Process, the persistent basket lists selected targets and counts with Build Run action. Make clear when it is a proposed selection, not a running job queue.
 - Right inspector: collapsible, resizable, lazy detail loading for focused record, or summary for multiple selected records. Show source metadata, lineage, run/generation identifiers, availability, relevant metrics, evidence and annotations; provide copyable UUID and links to related records. Don't issue heavyweight inspector requests when closed.
@@ -421,6 +428,7 @@ apps/web/src/
     features/
       import/
       process/
+      explorer/
       review/
       export/
       presets/
@@ -445,6 +453,14 @@ Categories: assets, collections, acquisition runs, processing runs. Projects rem
 
 **Build Run** opens a task wizard with preset revision, target stages, start stage where relevant, stage options, run policy, input/output profile, priority, failure policy, and a server-computed preview. Show reuse/regeneration, blockers, annotations/history effects and cost estimates, then submit one idempotent request. The backend creates the durable plan, not the browser. Show accepted/planning/running/partial/terminal status and links to run details. Processing run inspection supports targeted assets, resolved settings, produced/reused generations, per-stage progress, failures, pause/resume/cancel/retry and explicit promotion of completed experiment outputs. Never confuse a proposed basket with actual scheduled work.
 
+#### Explorer
+
+A dedicated interactive scientific workbench with Develop, Compare and Overview presentations of one experiment state: configuration × stage/product × scientific input. Launch from Process/Presets and preserve existing work and return context; do not add a fifth header mode. Automatic preview scheduling is internal, without timing/enablement/pause controls in the workbench. Explore raw frames from supported registered assets without requiring prior extraction or processing. Resolve controls from the same complete parameter definitions and execute the same scientific functions as production, using bounded RAM artifacts and dependency-aware reuse. Keep selected diagnostic views and last-valid results while previews are pending, stale or failed; expensive sample evaluation is explicit and uses resource-aware durable jobs.
+
+Explorer warns on declared preset scan/polarity compatibility mismatches instead of blocking experimentation; production application remains strict. Required numerical inputs and artifact bindings still fail explicitly when unavailable. Acquisition facts are unchanged.
+
+Compare independent ROI populations before inferring correspondence. Preserve source coordinates, coverage, exact sample membership and support-input provenance; inferred correspondence is separate from recorded lineage and biological identity. Temporary previews, saved experiment definitions, retained scientific products, immutable preset revisions and submitted production runs have separate lifecycles and explicit actions. Use shared panes, viewers, galleries, plots and filmstrips rather than a second rendering system. Follow the detailed [Explorer goal](docs/v2/explorer-goal.md) and gated [implementation plan](docs/v2/explorer-implementation-plan.md); their target features are not evidence of current implementation or parity.
+
 #### Review
 
 One unified environment for exploring and interpreting observations, including former Curation and Registry functionality. Model entity type, renderer and tool as mostly independent dimensions, constrained by capabilities.
@@ -465,7 +481,7 @@ Use a consistent sequence **Selection -> Transformation -> Serialization -> Prev
 
 ### 7.4 Modal and workbench system
 
-Use compact dialogs for simple confirmations/edits; task wizards for ingestion, Build Run, presets and export configuration; full-screen or large resizable workbenches for Explorer, preset development, detailed image/ROI inspection, comparison, zoom/pan, masks, measurements and geometry editing. A modal must retain underlying workspace context, keyboard focus, escape/cancel behavior and explicit unsaved changes handling. A heavy workbench may use an addressable route rendered over the shell. Preview operations must be bounded, cancellable, isolated and must not mutate scientific products; saving a preset creates an immutable preset revision, applying edits creates new product/annotation revisions as applicable. Ensure correct pixel coordinates, calibration and source identity. Keep exact before/after comparison behavior including merged ROI source candidates.
+Use compact dialogs for simple confirmations/edits; task wizards for ingestion, Build Run, presets and export configuration; full-screen or large resizable workbenches for detailed image/ROI inspection, comparison, zoom/pan, masks, measurements and geometry editing. Explorer is a contextual addressable workbench with a minimal Pelagia Explorer header, return to presets and account menu, without the project selector, mode navigation or bottom application status bar. Source access and saved experiments remain project-authorized; contextual inspection tools may open over it without replacing experiment state. A modal must retain underlying workspace context, keyboard focus, escape/cancel behavior and explicit unsaved changes handling. A heavy contextual workbench may use an addressable route rendered over the shell. Preview operations must be bounded, cancellable, isolated and must not mutate scientific products; saving an experiment definition does not publish products, saving a preset creates an immutable preset revision, and applying edits creates new product/annotation revisions as applicable. Ensure correct pixel coordinates, calibration and source identity. Keep exact before/after comparison behavior including merged ROI source candidates.
 
 ---
 
@@ -584,7 +600,7 @@ Define state owners before implementing mode-specific screens. Use one connectio
 | Filters, sort, entity type, renderer | Mode/view state, safe URL or preference persistence |
 | Focus and immediate selection | View/workspace controller, UUID based |
 | Processing/export basket | Project-scoped workspace state, independently of filter |
-| Theme, inversion, panel layout | Preferences, persistent and non-scientific |
+| Theme, inversion, text size, panel layout | Preferences, persistent and non-scientific |
 | Jobs, system status, resource changes | One connection-scoped event/status service |
 | Dialog/wizard draft | Modal-local; explicit save/submit, cancel and reset |
 
@@ -663,7 +679,7 @@ Keep existing tests and add focused regression coverage before changing behavior
 ### 13.2 Required web scenarios
 
 - Server directory loads before login; health statuses are truthful; connect to same-origin and configured remote instances; expired auth/logout/switch isolates data and cancels obsolete fetches.
-- Persistent shell and project context remain mounted across four modes. Browser history/deep links and historical UUID links work. Theme/invert/layout preferences persist safely and never mutate scientific records.
+- Persistent shell and project context remain mounted across four modes and contextual Explorer. Explorer experiment state survives contextual launches and mode changes. Browser history/deep links and historical UUID links work. Theme/invert/layout preferences persist safely and never mutate scientific records.
 - Gallery, table, filmstrip, plot and inspector use shared query state. Selection and focus remain coherent across renderers/filters. Closed inspector does not fetch full records. All-matching selection is scalable and basket deduplicates groups/assets.
 - Import wizard registers and organizes assets, handles duplicates and reports actual import state. Build Run preview, edit/preset, submission, progress and recovery are accurate. Failed or partial jobs never show as successful. Experiment and profile promotion clear to user.
 - Review generated/imported observations in one model; annotations, evidence, review states and exact lineage visible. Select historical branches, compare them and warn on double-counting. Mask/geometry tools preserve coordinates, scale, revision history and originals. Scientific plots show units, missing data and sampling status.

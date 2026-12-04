@@ -2,10 +2,191 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import cv2
 import numpy as np
+
+
+MASK_AUGMENTATION_LAYER_OPERATIONS = (
+    "dilate", "erode", "open", "close", "fill_holes",
+    "remove_small_components", "clear_border",
+)
+_LAYER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,120}$")
+_MORPHOLOGY_OPERATIONS = frozenset({"dilate", "erode", "open", "close"})
+
+
+def normalize_mask_augmentation_layers(value: Any) -> list[dict[str, Any]]:
+    """Validate and canonicalize an ordered mask-augmentation recipe."""
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("mask_augmentation_layers must be an array.")
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    required = frozenset({"id", "operation", "enabled", "parameters"})
+    for index, raw_layer in enumerate(value):
+        path = f"mask_augmentation_layers[{index}]"
+        if not isinstance(raw_layer, Mapping):
+            raise ValueError(f"{path} must be an object.")
+        unknown = sorted(set(raw_layer) - required)
+        missing = sorted(required - set(raw_layer))
+        if unknown:
+            raise ValueError(f"{path} has unsupported field(s): {', '.join(unknown)}.")
+        if missing:
+            raise ValueError(f"{path} is missing field(s): {', '.join(missing)}.")
+
+        layer_id = raw_layer["id"]
+        if not isinstance(layer_id, str) or not _LAYER_ID_PATTERN.fullmatch(layer_id):
+            raise ValueError(
+                f"{path}.id must be 1-120 characters using letters, numbers, '.', '_', ':', or '-'."
+            )
+        if layer_id in seen_ids:
+            raise ValueError(f"mask_augmentation_layers contains duplicate id {layer_id!r}.")
+        seen_ids.add(layer_id)
+
+        operation = raw_layer["operation"]
+        if not isinstance(operation, str) or operation not in MASK_AUGMENTATION_LAYER_OPERATIONS:
+            raise ValueError(
+                f"{path}.operation must be one of: "
+                f"{', '.join(MASK_AUGMENTATION_LAYER_OPERATIONS)}."
+            )
+        enabled = raw_layer["enabled"]
+        if not isinstance(enabled, bool):
+            raise ValueError(f"{path}.enabled must be a boolean.")
+        parameters = raw_layer["parameters"]
+        if not isinstance(parameters, Mapping):
+            raise ValueError(f"{path}.parameters must be an object.")
+
+        if operation in _MORPHOLOGY_OPERATIONS:
+            canonical_parameters = _normalize_morphology_parameters(parameters, path=path)
+        elif operation == "remove_small_components":
+            canonical_parameters = _normalize_component_parameters(parameters, path=path)
+        else:
+            if parameters:
+                raise ValueError(f"{path}.parameters must be empty for {operation}.")
+            canonical_parameters = {}
+        normalized.append({
+            "id": layer_id,
+            "operation": operation,
+            "enabled": enabled,
+            "parameters": canonical_parameters,
+        })
+    return normalized
+
+
+def legacy_mask_augmentation_layers(values: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Translate resolved legacy mask controls without changing their pixels."""
+    steps = [
+        str(step).strip().replace("-", "_").lower()
+        for step in values.get("mask_augmentation_steps", [])
+        if str(step).strip()
+    ]
+    for flag, operation in (
+        ("fill_holes", "fill_holes"),
+        ("remove_small_components", "remove_small_components"),
+        ("clear_border", "clear_border"),
+    ):
+        if bool(values.get(flag)) and operation not in steps:
+            steps.append(operation)
+    enabled = bool(values.get("mask_augmentation_enabled", True))
+    layers: list[dict[str, Any]] = []
+    for step in steps:
+        if step in {"none", "identity"}:
+            continue
+        if step not in MASK_AUGMENTATION_LAYER_OPERATIONS:
+            raise ValueError(f"Unsupported legacy mask augmentation step {step!r}.")
+        if step in _MORPHOLOGY_OPERATIONS:
+            parameters: dict[str, int | float] = {
+                "kernel_w": int(values[f"{step}_kernel_w"]),
+                "kernel_h": int(values[f"{step}_kernel_h"]),
+                "iterations": int(values[f"{step}_iterations"]),
+            }
+        elif step == "remove_small_components":
+            parameters = {"min_component_area": float(values["min_component_area"])}
+        else:
+            parameters = {}
+        layers.append({
+            "id": f"legacy-{len(layers) + 1:03d}-{step}",
+            "operation": step,
+            "enabled": enabled,
+            "parameters": parameters,
+        })
+    return normalize_mask_augmentation_layers(layers)
+
+
+def mask_augmentation_layer_capability() -> dict[str, Any]:
+    """Describe the ordered layer setting for API-driven preset editors."""
+    kernel_fields = [
+        {"key": "kernel_w", "label": "Kernel width", "type": "integer", "default": 3, "min": 1, "step": 1},
+        {"key": "kernel_h", "label": "Kernel height", "type": "integer", "default": 3, "min": 1, "step": 1},
+        {"key": "iterations", "label": "Iterations", "type": "integer", "default": 1, "min": 1, "step": 1},
+    ]
+    labels = {
+        "dilate": "Dilate", "erode": "Erode", "open": "Open", "close": "Close",
+        "fill_holes": "Fill holes", "remove_small_components": "Remove small components",
+        "clear_border": "Clear border components",
+    }
+    return {
+        "key": "mask_augmentation_layers",
+        "label": "Mask augmentation layers",
+        "type": "ordered-layer-list",
+        "default": [],
+        "request_field_name": "mask_augmentation_layers",
+        "operations": [
+            {
+                "operation": operation,
+                "label": labels[operation],
+                "parameters": (
+                    [dict(field) for field in kernel_fields]
+                    if operation in _MORPHOLOGY_OPERATIONS
+                    else ([{
+                        "key": "min_component_area",
+                        "label": "Minimum component area",
+                        "type": "number",
+                        "default": 1,
+                        "min": 0,
+                        "step": 1,
+                    }] if operation == "remove_small_components" else [])
+                ),
+            }
+            for operation in MASK_AUGMENTATION_LAYER_OPERATIONS
+        ],
+    }
+
+
+def _normalize_morphology_parameters(
+    parameters: Mapping[str, Any], *, path: str,
+) -> dict[str, int]:
+    allowed = frozenset({"kernel_w", "kernel_h", "iterations"})
+    unknown = sorted(set(parameters) - allowed)
+    if unknown:
+        raise ValueError(f"{path}.parameters has unsupported field(s): {', '.join(unknown)}.")
+    result: dict[str, int] = {}
+    for key in ("kernel_w", "kernel_h", "iterations"):
+        value = parameters.get(key, 1 if key == "iterations" else 3)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{path}.parameters.{key} must be an integer >= 1.")
+        result[key] = value
+    return result
+
+
+def _normalize_component_parameters(
+    parameters: Mapping[str, Any], *, path: str,
+) -> dict[str, float]:
+    unknown = sorted(set(parameters) - {"min_component_area"})
+    if unknown:
+        raise ValueError(f"{path}.parameters has unsupported field(s): {', '.join(unknown)}.")
+    value = parameters.get("min_component_area", 1)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or float(value) < 0
+    ):
+        raise ValueError(f"{path}.parameters.min_component_area must be a finite number >= 0.")
+    return {"min_component_area": float(value)}
 
 
 def as_binary_mask(mask: np.ndarray) -> np.ndarray:
@@ -249,6 +430,7 @@ def clear_border_components(mask: np.ndarray) -> np.ndarray:
 def augment_mask(
     mask: np.ndarray,
     *,
+    layers: Sequence[Mapping[str, Any]] | None = None,
     enabled: bool = True,
     steps: Sequence[str] | None = None,
     dilate_kernel_size: tuple[int, int] = (3, 3),
@@ -266,6 +448,45 @@ def augment_mask(
 ) -> np.ndarray:
     """Apply a configured sequence of mask cleanup and morphology steps."""
     result = as_binary_mask(mask)
+    if layers is not None:
+        for layer in normalize_mask_augmentation_layers(layers):
+            if not layer["enabled"]:
+                continue
+            operation = layer["operation"]
+            parameters = layer["parameters"]
+            if operation == "dilate":
+                result = dilate_binary_mask(
+                    result,
+                    kernel_size=(parameters["kernel_w"], parameters["kernel_h"]),
+                    iterations=parameters["iterations"],
+                )
+            elif operation == "erode":
+                result = erode_binary_mask(
+                    result,
+                    kernel_size=(parameters["kernel_w"], parameters["kernel_h"]),
+                    iterations=parameters["iterations"],
+                )
+            elif operation == "open":
+                result = open_binary_mask(
+                    result,
+                    kernel_size=(parameters["kernel_w"], parameters["kernel_h"]),
+                    iterations=parameters["iterations"],
+                )
+            elif operation == "close":
+                result = close_binary_mask(
+                    result,
+                    kernel_size=(parameters["kernel_w"], parameters["kernel_h"]),
+                    iterations=parameters["iterations"],
+                )
+            elif operation == "fill_holes":
+                result = fill_mask_holes(result)
+            elif operation == "remove_small_components":
+                result = remove_small_mask_components(
+                    result, min_area=parameters["min_component_area"],
+                )
+            elif operation == "clear_border":
+                result = clear_border_components(result)
+        return as_binary_mask(result)
     if not enabled:
         return result
 

@@ -313,7 +313,7 @@ class RoiRecordingProcessingConfig:
     """Default candidate ROI recording parameters."""
 
     padding: int = 50
-    small_roi_encoding: str = "zstd"
+    small_roi_encoding: str = "jpg"
     large_roi_encoding: str = "jpg"
     large_roi_min_pixels: int = 1_000
     roi_quality: int = 75
@@ -343,9 +343,13 @@ class RoiRecordingProcessingConfig:
 
 @dataclass(slots=True)
 class VideoIngestProcessingConfig:
-    """Default video-to-frame extraction parameters."""
+    """Video-to-frame extraction settings.
 
-    n_tile: int = 4
+    ``n_tile`` remains only so older configuration files continue to parse.
+    New ingestion always stores one source frame per frame record.
+    """
+
+    n_tile: int = 1
     prefer_software_decode: bool = True
     opencv_threads: int = 1
     decoder_threads: int = 1

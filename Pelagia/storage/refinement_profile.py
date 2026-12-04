@@ -33,6 +33,7 @@ class RefinementProfileRepository:
             cursor.execute(
                 f"""SELECT asset.id, asset.run_id AS acquisition_run_id, asset.filename,
                            asset.kind::text, asset.collections, asset.size_bytes, captured.revision,
+                           asset.metadata AS media_metadata, asset.checksum,
                            captured.generation_id AS preferred_generation_id
                 FROM {schema}.raw_assets AS asset
                 {preference_join} LATERAL (
@@ -40,11 +41,96 @@ class RefinementProfileRepository:
                     WHERE project_id = asset.project_id AND asset_id = asset.id
                     ORDER BY revision DESC LIMIT 1
                 ) AS captured ON true
-                WHERE asset.project_id = %s {keyset}
+                WHERE asset.project_id = %s
+                  AND NOT (asset.metadata ? 'asset_archive') {keyset}
                 ORDER BY asset.id LIMIT %s""",
                 params,
             )
             return cursor.fetchall()
+
+    def query_assets(
+        self,
+        *,
+        project_id: UUID,
+        after_id: UUID | None,
+        limit: int,
+        preferred_only: bool = False,
+        search: str | None = None,
+        kind: str | None = None,
+        archived: bool = False,
+    ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+        """Return one bounded page plus exact count and bounded kind facets."""
+        if not 1 <= limit <= 251:
+            raise ValueError("Invalid asset page size.")
+        schema = self.repository.schema
+        preference_join = "JOIN" if preferred_only else "LEFT JOIN"
+        archive_clause = (
+            "asset.metadata ? 'asset_archive'"
+            if archived else "NOT (asset.metadata ? 'asset_archive')"
+        )
+        base_clauses = ["asset.project_id = %s", archive_clause]
+        base_params: list[Any] = [project_id]
+        normalized_search = (search or "").strip()
+        if normalized_search:
+            escaped = normalized_search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            base_clauses.append(
+                "(asset.filename ILIKE %s ESCAPE E'\\\\' "
+                "OR asset.id::text ILIKE %s ESCAPE E'\\\\' "
+                "OR asset.run_id::text ILIKE %s ESCAPE E'\\\\' "
+                "OR EXISTS (SELECT 1 FROM unnest(asset.collections) AS collection(value) "
+                "WHERE collection.value ILIKE %s ESCAPE E'\\\\'))"
+            )
+            base_params.extend([pattern, pattern, pattern, pattern])
+        matching_clauses = list(base_clauses)
+        matching_params = list(base_params)
+        if kind is not None:
+            matching_clauses.append(f"asset.kind = %s::{schema}.asset_kind")
+            matching_params.append(kind)
+        page_clauses = list(matching_clauses)
+        page_params = list(matching_params)
+        if after_id is not None:
+            page_clauses.append("asset.id > %s")
+            page_params.append(after_id)
+        lateral = f"""{preference_join} LATERAL (
+            SELECT revision, generation_id FROM {schema}.preferred_refinement_revisions
+            WHERE project_id = asset.project_id AND asset_id = asset.id
+            ORDER BY revision DESC LIMIT 1
+        ) AS captured ON true"""
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            # This remains a live query rather than a frozen population. Keep
+            # its page, exact count, and facets coherent at one DB snapshot.
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            cursor.execute(
+                f"""SELECT asset.id, asset.run_id AS acquisition_run_id, asset.filename,
+                           asset.kind::text, asset.collections, asset.size_bytes, captured.revision,
+                           asset.metadata AS media_metadata, asset.checksum,
+                           captured.generation_id AS preferred_generation_id
+                FROM {schema}.raw_assets AS asset
+                {lateral}
+                WHERE {' AND '.join(page_clauses)}
+                ORDER BY asset.id LIMIT %s""",
+                (*page_params, limit),
+            )
+            rows = cursor.fetchall()
+            cursor.execute(
+                f"""SELECT COUNT(*) AS count
+                FROM {schema}.raw_assets AS asset
+                {lateral}
+                WHERE {' AND '.join(matching_clauses)}""",
+                tuple(matching_params),
+            )
+            matching_count = int(cursor.fetchone()["count"])
+            cursor.execute(
+                f"""SELECT asset.kind::text AS kind, COUNT(*) AS count
+                FROM {schema}.raw_assets AS asset
+                {lateral}
+                WHERE {' AND '.join(base_clauses)}
+                GROUP BY asset.kind ORDER BY asset.kind::text""",
+                tuple(base_params),
+            )
+            facets = [{"kind": row["kind"], "count": int(row["count"])} for row in cursor.fetchall()]
+        return rows, matching_count, facets
 
     def _current(self, cursor, project_id: UUID, asset_id: UUID) -> dict[str, Any] | None:
         cursor.execute(

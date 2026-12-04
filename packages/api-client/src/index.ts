@@ -9,6 +9,22 @@ export class PelagiaApiError extends Error {
   }
 }
 
+function validationDetailMessage(detail: unknown): string | null {
+  if (!Array.isArray(detail)) return null;
+  const messages = detail.flatMap((issue) => {
+    if (!issue || typeof issue !== 'object') return [];
+    const { loc, msg } = issue as { loc?: unknown; msg?: unknown };
+    if (typeof msg !== 'string' || !msg) return [];
+    const location = Array.isArray(loc)
+      ? loc.filter((part): part is string | number => typeof part === 'string' || typeof part === 'number')
+      : [];
+    if (location[0] === 'body') location.shift();
+    const path = location.join('.');
+    return [path ? `${path}: ${msg}` : msg];
+  });
+  return messages.length ? messages.join('; ') : null;
+}
+
 export class PelagiaClient {
   private readonly base: string;
 
@@ -22,8 +38,11 @@ export class PelagiaClient {
     if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     const response = await this.transport(`${this.base}${path}`, { ...init, headers, redirect: 'error' });
     if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      const message = typeof body.detail === 'string' ? body.detail : `Request failed (${response.status}).`;
+      const body: unknown = await response.json().catch(() => ({}));
+      const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined;
+      const message = typeof detail === 'string'
+        ? detail
+        : validationDetailMessage(detail) ?? `Request failed (${response.status}).`;
       throw new PelagiaApiError(response.status, message);
     }
     return response;
@@ -77,6 +96,33 @@ export class PelagiaClient {
     return this.request('/v2/query/observations', { method: 'POST', body: JSON.stringify(query), signal });
   }
 
+  freezeObservations(input: Schema['FreezeObservationSelection'], signal?: AbortSignal): Promise<Schema['FrozenObservationSelection']> {
+    return this.request('/v2/selections/observations', { method: 'POST', body: JSON.stringify(input), signal });
+  }
+
+  frozenSelection(id: string, signal?: AbortSignal): Promise<Schema['FrozenObservationSelection']> {
+    return this.request(`/v2/selections/${encodeURIComponent(id)}`, { signal });
+  }
+
+  frozenSelections(afterId?: string, signal?: AbortSignal): Promise<Schema['FrozenObservationSelectionPage']> {
+    const suffix = afterId ? `?after_id=${encodeURIComponent(afterId)}` : '';
+    return this.request(`/v2/selections${suffix}`, { signal });
+  }
+
+  frozenSelectionItems(id: string, afterPosition?: number, signal?: AbortSignal): Promise<Schema['FrozenObservationSelectionItemPage']> {
+    const query = new URLSearchParams({ limit: '20' });
+    if (afterPosition !== undefined) query.set('after_position', String(afterPosition));
+    return this.request(`/v2/selections/${encodeURIComponent(id)}/items?${query}`, { signal });
+  }
+
+  frozenGeometrySummary(id: string, signal?: AbortSignal): Promise<Schema['FrozenSelectionGeometrySummary']> {
+    return this.request(`/v2/selections/${encodeURIComponent(id)}/geometry-summary`, { signal });
+  }
+
+  async frozenGeometryExport(id: string, signal?: AbortSignal): Promise<Blob> {
+    return (await this.response(`/v2/selections/${encodeURIComponent(id)}/geometry-export`, { signal })).blob();
+  }
+
   observationContext(id: string, signal?: AbortSignal): Promise<Schema['ObservationQueryItem']> {
     return this.request(`/v2/observations/${encodeURIComponent(id)}/context`, { signal });
   }
@@ -107,6 +153,15 @@ export class PelagiaClient {
       }
     }
     return response.blob();
+  }
+
+  /** A bounded PNG rendition of one stored source frame for Explorer. */
+  async recipeProductImage(checkpointId: string, productKey: string, signal?: AbortSignal): Promise<Blob> {
+    return (await this.response(`/v2/recipe-products/checkpoints/${encodeURIComponent(checkpointId)}/image?key=${encodeURIComponent(productKey)}`, { signal })).blob();
+  }
+
+  async framePreview(frameId: string, signal?: AbortSignal): Promise<Blob> {
+    return (await this.response(`/frame/original?frame_id=${encodeURIComponent(frameId)}&format=png&preview_max_dim=1024`, { signal })).blob();
   }
 
   productionPreference(assetId: string, signal?: AbortSignal): Promise<Schema['ProfilePreference']> {

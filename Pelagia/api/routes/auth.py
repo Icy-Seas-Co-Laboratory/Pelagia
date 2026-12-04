@@ -47,16 +47,7 @@ if APIRouter is not None:
         ttl_seconds: int | None = None
         metadata: dict[str, Any] = Field(default_factory=dict)
 
-    class CreateProjectRequest(ProjectKVStoreRequest):
-        pass
-
-    class UpdateProjectRequest(BaseModel):
-        project_name: str | None = None
-        description: str | None = None
-        is_active: bool | None = None
-        metadata: dict[str, Any] | None = None
-
-    class UpdateProjectStorageSettingsRequest(BaseModel):
+    class ProjectStorageSettingsRequest(BaseModel):
         frame_encoding: str | None = None
         frame_quality: int | None = None
         small_roi_encoding: str | None = None
@@ -64,6 +55,18 @@ if APIRouter is not None:
         large_roi_min_pixels: int | None = None
         roi_quality: int | None = None
         mask_encoding: str | None = None
+
+    class CreateProjectRequest(ProjectKVStoreRequest):
+        storage_settings: ProjectStorageSettingsRequest | None = None
+
+    class UpdateProjectRequest(BaseModel):
+        project_name: str | None = None
+        description: str | None = None
+        is_active: bool | None = None
+        metadata: dict[str, Any] | None = None
+
+    class UpdateProjectStorageSettingsRequest(ProjectStorageSettingsRequest):
+        pass
 
     class CreateUserRequest(BaseModel):
         username: str
@@ -232,17 +235,51 @@ if APIRouter is not None:
         repository = get_repository(request)
         if repository.get_project_by_key(body.project_key) is not None:
             raise HTTPException(status_code=409, detail=f"Project {body.project_key!r} already exists.")
+        storage_settings = getattr(body, "storage_settings", None)
         try:
+            settings = _validated_storage_settings(request, storage_settings)
             project = repository.create_project(
                 body.project_key,
                 project_name=body.project_name,
                 description=body.description,
                 is_active=body.is_active,
+                settings=settings or None,
                 metadata=body.metadata,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return project, {"cold": "skerrykv", "hot": "skerrykv"}
+
+    def _validated_storage_settings(
+        request: Request,
+        body: ProjectStorageSettingsRequest | None,
+    ) -> dict[str, Any]:
+        if body is None:
+            return {}
+        patch = storage_settings_payload(
+            frame_encoding=body.frame_encoding,
+            frame_quality=body.frame_quality,
+            small_roi_encoding=body.small_roi_encoding,
+            large_roi_encoding=body.large_roi_encoding,
+            large_roi_min_pixels=body.large_roi_min_pixels,
+            roi_quality=body.roi_quality,
+            mask_encoding=body.mask_encoding,
+        )
+        storage_patch = patch.get("storage", {})
+        frame_patch = storage_patch.get("frame", {})
+        roi_patch = storage_patch.get("roi", {})
+        requested = [
+            value
+            for value in (
+                frame_patch.get("encoding"),
+                roi_patch.get("small_encoding"),
+                roi_patch.get("large_encoding"),
+                roi_patch.get("mask_encoding"),
+            )
+            if value is not None
+        ]
+        validate_allowed_storage_encodings(get_context(request), *requested)
+        return patch
 
     @router.post("/login")
     def login(request: Request, body: LoginRequest) -> dict:
@@ -446,29 +483,7 @@ if APIRouter is not None:
             raise HTTPException(status_code=404, detail=f"Project {project_id!r} was not found.")
         _require_project_management(auth, repository, str(project["id"]))
         try:
-            patch = storage_settings_payload(
-                frame_encoding=body.frame_encoding,
-                frame_quality=body.frame_quality,
-                small_roi_encoding=body.small_roi_encoding,
-                large_roi_encoding=body.large_roi_encoding,
-                large_roi_min_pixels=body.large_roi_min_pixels,
-                roi_quality=body.roi_quality,
-                mask_encoding=body.mask_encoding,
-            )
-            storage_patch = patch.get("storage", {})
-            frame_patch = storage_patch.get("frame", {})
-            roi_patch = storage_patch.get("roi", {})
-            requested = [
-                value
-                for value in (
-                    frame_patch.get("encoding"),
-                    roi_patch.get("small_encoding"),
-                    roi_patch.get("large_encoding"),
-                    roi_patch.get("mask_encoding"),
-                )
-                if value is not None
-            ]
-            validate_allowed_storage_encodings(get_context(request), *requested)
+            patch = _validated_storage_settings(request, body)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if not patch:

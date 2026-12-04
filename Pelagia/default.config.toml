@@ -132,9 +132,9 @@ max_width_plus_height = null
 [processing.roi_recording]
 # Stored candidate ROI payload and mask behavior.
 padding = 50
-# ROI size uses padded crop width × height; channel count and dtype do not alter
-# the classification. Crops at or above the cutoff use the large-ROI policy.
-small_roi_encoding = "zstd"
+# Both image sizes default to JPG. The cutoff remains for existing projects
+# with explicitly different small/large policies; it uses padded crop pixels.
+small_roi_encoding = "jpg"
 large_roi_encoding = "jpg"
 large_roi_min_pixels = 1000
 # Lossy ROI quality for jpg and jxl payloads.
@@ -152,8 +152,9 @@ store_roi_payload_min_width_plus_height = 50
 [processing.video_ingest]
 # Video-to-frame extraction defaults. Frame storage preserves extracted pixels;
 # downstream processing steps own correction and segmentation transforms.
-# Number of source video frames stacked into one stored frame/tile.
-n_tile = 4
+# Input-frame tiling has been retired. This compatibility setting must remain 1;
+# every source frame is stored independently.
+n_tile = 1
 # Prefer CPU/software decode for reliability with codecs such as AV1 on systems
 # where hardware acceleration is unavailable or misreported.
 prefer_software_decode = true

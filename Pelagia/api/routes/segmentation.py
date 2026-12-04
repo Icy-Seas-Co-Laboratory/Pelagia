@@ -115,6 +115,7 @@ if APIRouter is not None:
         crop_h: int | None = None
         mask_augmentation_enabled: bool | None = None
         mask_augmentation_steps: list[MaskAugmentationStep] | None = None
+        mask_augmentation_layers: list[dict[str, Any]] | None = None
         roi_assembly_method: RoiAssemblyMethod | None = None
         roi_assembly_connectivity: int | None = None
         min_area: int | float | None = None

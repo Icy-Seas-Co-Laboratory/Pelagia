@@ -66,6 +66,47 @@ Pelagia separates runtime image data from persistent row models:
 
 This keeps the boundary clear: large source frames can remain cold and only be fetched when needed, while compact ROI-centered data stays available for analysis and curation.
 
+### In-memory scientific recipes
+
+`Pelagia.processing.memory_recipe.execute_in_memory_recipe` accepts a decoded
+array, an exact normalized processing-settings snapshot and acquisition
+metadata. It calls the production preprocessing, segmentation and refinement
+functions. `InMemoryRecipeResult` exposes source/preprocessed arrays, the exact
+threshold and augmented masks, array-backed candidates, refinement results,
+effective preprocessing, counts and timings. Segmentation captures its
+intermediates in one pass through `SegmentFrameIntermediates`.
+
+```python
+from Pelagia.processing.memory_recipe import execute_in_memory_recipe
+
+result = execute_in_memory_recipe(
+    source_array,
+    revision["settings"],
+    source_metadata=source_context,
+    max_candidates=500,
+    max_total_bytes=192 * 1024 * 1024,
+)
+processed_array = result.preprocessed
+candidate_mask = result.augmented_mask
+```
+
+Settings must already be normalized through the preset validator; the
+numerical contract receives no repository, object-store client or application
+context. Registered foreground polarity determines production inversion.
+Correction arrays, masks and external refinement backends require explicit
+inputs. The Explorer source adapter currently supplies none of those optional
+bindings, so requests needing them fail explicitly. Nonzero-origin cropped
+refinement with frame expansion is also refused rather than silently changing
+the requested operation.
+
+The HTTP Explorer adapter runs one recipe in a disposable, resource-bounded
+child process and serializes display views directly from the arrays. It does
+not use the legacy `/live` frame-copy/storage path. Transient candidate IDs and
+array-backed records are not durable products. A future worker adapter must
+bind real run/frame identities and publish configured stage outputs through
+the existing lease/fencing and storage boundaries. See
+[ADR 0005](v2/decisions/0005-in-memory-scientific-execution.md).
+
 ### Importing Pelagia interchange datasets
 
 The Ingestion page uses one Analyze and queue workflow for interchange
@@ -84,11 +125,9 @@ collection is supplied explicitly. Frame counts and a manifest-based package
 size estimate are available during assessment without scanning the image
 shards. The queued import creates one worker job per shard, so multiple extract
 workers can import shards concurrently. Each job reads only its assigned shard;
-the package remains one raw asset. Background and flatfield windows and
-multi-frame tiles close at shard boundaries, even when the same source file
-continues in the next shard. Tiling stacks consecutive compatible frames
-from the same source vertically within a shard; each tile records its member
-frame provenance.
+the package remains one raw asset. Each source frame is stored independently;
+input-frame tiling is retired. Background and flatfield windows close at shard
+boundaries, even when the same source file continues in the next shard.
 Full frame reads begin in the queued import jobs. The assessment does
 not establish package integrity; run interchange validation when that
 assurance is needed. Dataset metadata, source-file identities, stream
@@ -233,7 +272,7 @@ width. For example, width 4 and stride 4 combine four consecutive frames
 per flatfield profile; axis 0 averages their stacked columns and axis 1
 averages their stacked rows. A final incomplete window uses the available
 frames and records its contributing frame IDs. Windows count stored frames;
-when multi-frame tiling is enabled, a window of 4 spans four stored tiles.
+a window of 4 spans four source frames.
 
 Preprocessing no longer estimates correction fields. It automatically applies
 an ingestion-generated mean background when one is attached to the frame;
@@ -341,7 +380,7 @@ An installation can restrict the codecs advertised and accepted by the API:
 allowed_encodings = ["zstd", "png", "jpg"]
 
 [processing.roi_recording]
-small_roi_encoding = "zstd"
+small_roi_encoding = "jpg"
 large_roi_encoding = "jpg"
 large_roi_min_pixels = 1000
 roi_quality = 75

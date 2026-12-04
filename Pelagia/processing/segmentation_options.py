@@ -6,6 +6,7 @@ from dataclasses import asdict, is_dataclass
 from typing import Any
 
 from ..config import ProcessingConfig
+from .mask_augmentation import normalize_mask_augmentation_layers
 
 
 PIPELINE_STAGE_ORDER = [
@@ -42,6 +43,14 @@ MASK_AUGMENTATION_STEPS = [
     "remove_small_components",
     "clear_border",
 ]
+LEGACY_MASK_AUGMENTATION_FIELDS = frozenset({
+    "mask_augmentation_enabled", "mask_augmentation_steps",
+    "dilate_kernel_w", "dilate_kernel_h", "dilate_iterations",
+    "erode_kernel_w", "erode_kernel_h", "erode_iterations",
+    "open_kernel_w", "open_kernel_h", "open_iterations",
+    "close_kernel_w", "close_kernel_h", "close_iterations",
+    "fill_holes", "remove_small_components", "min_component_area", "clear_border",
+})
 ROI_ASSEMBLY_METHODS = ["connected_components", "contours"]
 ROI_ENCODINGS = ["zstd", "png", "jpg", "jxl", "jxs", "raw"]
 
@@ -52,6 +61,13 @@ def resolve_segmentation_options(
 ) -> dict[str, dict[str, Any]]:
     """Resolve flat request/payload fields into grouped segmentation options."""
     values = {key: value for key, value in (overrides or {}).items() if value is not None}
+    if "mask_augmentation_layers" in values:
+        conflicts = sorted(set(values) & LEGACY_MASK_AUGMENTATION_FIELDS)
+        if conflicts:
+            raise ValueError(
+                "mask_augmentation_layers cannot be combined with legacy mask augmentation "
+                "settings: " + ", ".join(conflicts) + "."
+            )
     preprocessing = config.preprocessing
     thresholding = config.thresholding
     mask = config.mask_augmentation
@@ -170,6 +186,11 @@ def resolve_segmentation_options(
             ),
         },
         "mask_augmentation": {
+            "mask_augmentation_layers": (
+                normalize_mask_augmentation_layers(values["mask_augmentation_layers"])
+                if "mask_augmentation_layers" in values
+                else None
+            ),
             "mask_augmentation_enabled": bool(
                 _get(values, "mask_augmentation_enabled", mask_augmentation_enabled_default)
             ),
@@ -419,7 +440,10 @@ def _field_groups() -> dict[str, list[dict[str, Any]]]:
             _field("threshold_method", "Threshold Method", "enum", options=THRESHOLD_METHODS),
             _field("threshold", "Manual Threshold", "nullable-number", minimum=0, maximum=255, step=1, methods=["manual", "auto"]),
             _field("manual_threshold", "Manual Threshold Default", "number", minimum=0, maximum=255, step=1, methods=["manual"]),
-            _field("thresholding_maximum_value", "Maximum Threshold", "number", minimum=0, maximum=255, step=1, methods=["otsu", "bounded_otsu", "bounded_otsu_canny"]),
+            # ``auto`` dispatches to Otsu when the legacy transient ``threshold``
+            # input is absent.  Immutable presets deliberately do not expose that
+            # transient input, so this resolved maximum remains effective for auto.
+            _field("thresholding_maximum_value", "Maximum Threshold", "number", minimum=0, maximum=255, step=1, methods=["otsu", "bounded_otsu", "bounded_otsu_canny", "auto"]),
             _field("bounded_otsu_min_contrast", "Bounded Otsu Min Contrast", "number", minimum=0, step=1, methods=["bounded_otsu", "bounded_otsu_canny"]),
             _field("bounded_otsu_max_foreground_fraction", "Max Foreground Fraction", "number", minimum=0, maximum=1, step=0.01, methods=["bounded_otsu", "bounded_otsu_canny"]),
             _field("canny_enabled", "Use Canny", "boolean", methods=["bounded_otsu_canny"]),
@@ -464,7 +488,7 @@ def _field_groups() -> dict[str, list[dict[str, Any]]]:
         "roi_filter": [
             _field("min_area", "Min Area", "nullable-number", minimum=0, step=1),
             _field("max_area", "Max Area", "nullable-number", minimum=0, step=1),
-            _field("min_perimeter", "Min BBox Perimeter", "number", minimum=0, step=1),
+            _field("min_perimeter", "Min BBox Perimeter", "nullable-number", minimum=0, step=1),
             _field("max_perimeter", "Max BBox Perimeter", "nullable-number", minimum=0, step=1),
             _field("min_width", "Min Width", "nullable-number", minimum=0, step=1),
             _field("max_width", "Max Width", "nullable-number", minimum=0, step=1),
@@ -557,6 +581,7 @@ def _group_for_key(key: str) -> str:
             "sobel_kernel_size",
         ],
         "mask_augmentation": [
+            "mask_augmentation_layers",
             "mask_augmentation_enabled",
             "mask_augmentation_steps",
             "dilate_kernel_w",

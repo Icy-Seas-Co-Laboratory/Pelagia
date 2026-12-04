@@ -67,3 +67,15 @@ def test_scatter_analysis_is_project_scoped_and_reports_display_sample(postgres_
     assert empty.status_code == 200, empty.text
     assert empty.json()["total_observations"] == 0
     assert empty.json()["points"] == []
+
+    archived = client.delete(f"/v2/assets/{asset}/registration", headers=manager)
+    assert archived.status_code == 200
+    assert archived.json()["status"] == "archived"
+    hidden = client.post("/v2/analysis/scatter", headers=viewer, json=body).json()
+    assert hidden["total_observations"] == 0
+    assert hidden["points"] == []
+    historical = client.post("/v2/analysis/scatter", headers=viewer, json={
+        **body, "scope": {"asset_id": str(asset)},
+    }).json()
+    assert historical["total_observations"] == 2
+    assert len(historical["points"]) == 2

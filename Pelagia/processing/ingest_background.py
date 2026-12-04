@@ -14,6 +14,42 @@ from .frame_codec import encode_array_payload
 from .timing import measure_phase
 
 
+def finalize_mean_background(
+    total: np.ndarray,
+    *,
+    value_count: int,
+    source_dtype: np.dtype[Any] | str,
+) -> np.ndarray:
+    """Finalize the arithmetic mean field used by production ingestion.
+
+    This small, storage-free boundary is also used by Explorer.  Keeping the
+    rounding and dtype behavior here prevents an interactive preview from
+    implementing a subtly different correction algorithm.
+    """
+    if isinstance(value_count, bool) or int(value_count) < 1:
+        raise ValueError("Mean background generation requires at least one source frame.")
+    dtype = np.dtype(source_dtype)
+    mean = np.rint(np.asarray(total) / int(value_count))
+    if np.issubdtype(dtype, np.integer):
+        bounds = np.iinfo(dtype)
+        mean = np.clip(mean, bounds.min, bounds.max)
+    return np.ascontiguousarray(mean.astype(dtype))
+
+
+def finalize_mean_flatfield_profile(
+    profile_total: np.ndarray,
+    *,
+    source_value_count: int,
+) -> np.ndarray:
+    """Finalize the production row/column arithmetic-mean profile."""
+    if isinstance(source_value_count, bool) or int(source_value_count) < 1:
+        raise ValueError("Flatfield profile generation requires source pixel values.")
+    return np.ascontiguousarray(
+        np.asarray(profile_total, dtype=np.float64) / int(source_value_count),
+        dtype=np.float32,
+    )
+
+
 @dataclass(slots=True)
 class _WindowAccumulator:
     total: np.ndarray | None
@@ -435,9 +471,9 @@ class MeanFieldIngestAddon:
         }
         output: dict[str, Any] = {}
         if accumulator.profile_total is not None and accumulator.profile_frame_count:
-            profile = np.ascontiguousarray(
-                accumulator.profile_total / accumulator.profile_value_count,
-                dtype=np.float32,
+            profile = finalize_mean_flatfield_profile(
+                accumulator.profile_total,
+                source_value_count=accumulator.profile_value_count,
             )
             profile_kind = "column_mean" if self.flatfield_axis == 0 else "row_mean"
             output["flatfield_profile"] = profile.tolist()
@@ -463,11 +499,11 @@ class MeanFieldIngestAddon:
                     f"No nominal-sized frames contributed to background window {center}."
                 )
             with measure_phase("background.ingest_finalize"):
-                mean = np.rint(accumulator.total / accumulator.background_count)
-                if np.issubdtype(self._source_dtype, np.integer):
-                    bounds = np.iinfo(self._source_dtype)
-                    mean = np.clip(mean, bounds.min, bounds.max)
-                background = np.ascontiguousarray(mean.astype(self._source_dtype))
+                background = finalize_mean_background(
+                    accumulator.total,
+                    value_count=accumulator.background_count,
+                    source_dtype=self._source_dtype,
+                )
             with measure_phase("background.encode"):
                 payload, payload_encoding, payload_format = encode_array_payload(
                     background,

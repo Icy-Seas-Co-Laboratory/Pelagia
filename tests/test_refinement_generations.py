@@ -6,6 +6,8 @@ from uuid import UUID, uuid4
 import numpy as np
 import pytest
 
+import Pelagia.services.refinement_runs as refinement_runs
+import Pelagia.workers.stages.versioned_refinement as versioned_refinement
 from Pelagia.domain import DetectionRecord, PipelineStage
 from Pelagia.processing.frame_codec import encode_array_payload
 from Pelagia.services.context import AppContext
@@ -41,6 +43,251 @@ def _worker(repository):
     repository.config.queue.min_available_memory_fraction = 0
     context = AppContext(config=repository.config, repository=repository)
     return Worker(context, default_handler_registry(), worker_id="versioned-refinement-test")
+
+
+def _candidate_population(repository, *, count):
+    project, asset, _candidate_id, record = _candidate(repository)
+    records = [
+        replace(
+            record,
+            roi_index=index,
+            bbox_x=index * 3,
+            crop_bbox_x=index * 3,
+        )
+        for index in range(count)
+    ]
+    inserted = repository.replace_frame_detections(
+        record.run_id,
+        [record.frame_id],
+        records,
+        project_id=str(project),
+        returning="ids",
+    )
+    assert len(inserted) == count
+    return project, asset
+
+
+def test_refinement_population_over_one_thousand_is_snapshotted_and_published(postgres_repo):
+    project, asset = _candidate_population(postgres_repo, count=1_001)
+    runs = RefinementRunService(postgres_repo)
+
+    preview = runs.preview(project_id=project, asset_ids=[asset])
+    assert preview["targets"] == [{
+        "asset_id": asset,
+        "decision": "queue",
+        "candidate_count": 1_001,
+        "generation_id": None,
+        "reason": None,
+    }]
+    run = runs.submit(
+        project_id=project,
+        request_id=uuid4(),
+        asset_ids=[asset],
+        expected_plan_digest=preview["plan_digest"],
+    )
+    generations = RefinementGenerationRepository(postgres_repo)
+    [generation] = generations.list_for_run(run, project_id=project)
+    with postgres_repo.connect() as connection:
+        frozen_count = connection.execute(
+            f"""SELECT count(*) AS total
+            FROM {postgres_repo.schema}.refinement_generation_inputs
+            WHERE generation_id = %s AND project_id = %s""",
+            (generation["id"], project),
+        ).fetchone()["total"]
+    assert frozen_count == 1_001
+
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+    completed = generations.get(generation["id"], project_id=project)
+    assert completed["job_status"] == "succeeded"
+    assert completed["completed_at"] is not None
+    assert generations.count_outputs(generation["id"], project_id=project) == 1_001
+
+
+def test_refinement_manifest_budget_rejects_complete_population_atomically(postgres_repo, monkeypatch):
+    project, asset, _candidate_id, _record = _candidate(postgres_repo)
+    monkeypatch.setattr(refinement_runs, "MAX_VERSIONED_REFINEMENT_MANIFEST_BYTES_PER_ASSET", 1)
+    runs = RefinementRunService(postgres_repo)
+
+    preview = runs.preview(project_id=project, asset_ids=[asset])
+    assert preview["plan_digest"] is None
+    assert preview["targets"][0]["decision"] == "blocked"
+    assert "frozen input manifest exceeds 1 bytes" in preview["targets"][0]["reason"]
+
+    request_id = uuid4()
+    with pytest.raises(ValueError, match="frozen input manifest exceeds 1 bytes"):
+        runs.submit(project_id=project, request_id=request_id, asset_ids=[asset])
+    with postgres_repo.connect() as connection:
+        persisted = connection.execute(
+            f"""SELECT count(*) AS total FROM {postgres_repo.schema}.processing_runs
+            WHERE project_id = %s AND request_id = %s""",
+            (project, request_id),
+        ).fetchone()["total"]
+    assert persisted == 0
+
+
+def test_worker_refines_across_bounded_decoded_batches_then_publishes_once(postgres_repo, monkeypatch):
+    project, asset = _candidate_population(postgres_repo, count=5)
+    run = RefinementRunService(postgres_repo).submit(
+        project_id=project, request_id=uuid4(), asset_ids=[asset],
+    )
+    original_prepare = RefinementGenerationRepository.prepare_outputs
+    batch_sizes = []
+
+    def capture_batch(self, outputs):
+        batch_sizes.append(len(outputs))
+        return original_prepare(self, outputs)
+
+    monkeypatch.setattr(RefinementGenerationRepository, "prepare_outputs", capture_batch)
+    monkeypatch.setattr(versioned_refinement, "MAX_FROZEN_BATCH_DECODED_BYTES", 16)
+    monkeypatch.setattr(versioned_refinement, "MAX_FROZEN_BATCH_INPUTS", 10)
+
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+    generations = RefinementGenerationRepository(postgres_repo)
+    [generation] = generations.list_for_run(run, project_id=project)
+    assert batch_sizes == [2, 2, 1]
+    assert generation["completed_at"] is not None
+    assert generations.count_outputs(generation["id"], project_id=project) == 5
+    outputs = generations.list_outputs(generation["id"], project_id=project, limit=10)
+    assert all(output["roi_payload_bytes"] == 4 for output in outputs)
+    assert all(output["mask_payload_bytes"] == 4 for output in outputs)
+
+
+def test_staged_batch_failure_leaves_generation_unpublished(postgres_repo, monkeypatch):
+    project, asset = _candidate_population(postgres_repo, count=3)
+    run = RefinementRunService(postgres_repo).submit(
+        project_id=project, request_id=uuid4(), asset_ids=[asset],
+    )
+    original_prepare = RefinementGenerationRepository.prepare_outputs
+    calls = 0
+
+    def fail_second_batch(self, outputs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("staged output failure")
+        return original_prepare(self, outputs)
+
+    monkeypatch.setattr(RefinementGenerationRepository, "prepare_outputs", fail_second_batch)
+    monkeypatch.setattr(versioned_refinement, "MAX_FROZEN_BATCH_DECODED_BYTES", 8)
+    monkeypatch.setattr(versioned_refinement, "MAX_FROZEN_BATCH_INPUTS", 10)
+
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+    generations = RefinementGenerationRepository(postgres_repo)
+    [generation] = generations.list_for_run(run, project_id=project)
+    assert calls == 2
+    assert generation["completed_at"] is None
+    assert generation["job_status"] == "queued"
+    assert generations.count_outputs(generation["id"], project_id=project) == 0
+
+
+def test_missing_prepared_output_is_rejected_before_atomic_publication(postgres_repo, monkeypatch):
+    project, asset = _candidate_population(postgres_repo, count=3)
+    run = RefinementRunService(postgres_repo).submit(
+        project_id=project, request_id=uuid4(), asset_ids=[asset],
+    )
+    original_publish = RefinementGenerationRepository.publish_prepared
+
+    def omit_last_output(self, *, outputs, **kwargs):
+        return original_publish(self, outputs=outputs[:-1], **kwargs)
+
+    monkeypatch.setattr(RefinementGenerationRepository, "publish_prepared", omit_last_output)
+
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+    generations = RefinementGenerationRepository(postgres_repo)
+    [generation] = generations.list_for_run(run, project_id=project)
+    assert generation["completed_at"] is None
+    assert generation["job_status"] == "queued"
+    assert generations.count_outputs(generation["id"], project_id=project) == 0
+
+
+def test_preview_rejects_one_input_over_decoded_resource_limit(postgres_repo, monkeypatch):
+    project, asset, _candidate_id, _record = _candidate(postgres_repo)
+    monkeypatch.setattr(refinement_runs, "MAX_VERSIONED_REFINEMENT_DECODED_BYTES_PER_INPUT", 7)
+
+    preview = RefinementRunService(postgres_repo).preview(project_id=project, asset_ids=[asset])
+    assert preview["plan_digest"] is None
+    assert preview["targets"][0]["decision"] == "blocked"
+    assert "per-input limit of 7 bytes" in preview["targets"][0]["reason"]
+
+
+def test_preview_allows_aggregate_encoded_bytes_over_per_input_budget(postgres_repo, monkeypatch):
+    project, asset = _candidate_population(postgres_repo, count=5)
+    monkeypatch.setattr(refinement_runs, "MAX_VERSIONED_REFINEMENT_REFERENCE_BYTES_PER_INPUT", 10)
+
+    preview = RefinementRunService(postgres_repo).preview(project_id=project, asset_ids=[asset])
+    assert preview["targets"][0]["decision"] == "queue"
+    assert preview["targets"][0]["candidate_count"] == 5
+
+    monkeypatch.setattr(refinement_runs, "MAX_VERSIONED_REFINEMENT_REFERENCE_BYTES_PER_INPUT", 7)
+    blocked = RefinementRunService(postgres_repo).preview(project_id=project, asset_ids=[asset])
+    assert blocked["targets"][0]["decision"] == "blocked"
+    assert "encoded payloads exceed the per-input limit of 7 bytes" in blocked["targets"][0]["reason"]
+
+
+def test_active_or_failed_v2_preparation_blocks_partial_snapshot_without_consuming_intent(postgres_repo):
+    project, asset, _candidate_id, record = _candidate(postgres_repo)
+    postgres_repo.upsert_frame_stage_status(
+        project_id=str(project), frame_ids=[record.frame_id], stage="segment", status="succeeded",
+    )
+    root = postgres_repo.create_job(
+        PipelineStage.EXTRACT_FRAMES,
+        project_id=str(project), run_id=record.run_id, asset_id=str(asset), status="succeeded",
+        payload={"preparation_pipeline": "full_frame_extract_segment_v1"},
+        idempotency_key=f"v2-asset-preparation:{uuid4()}:{asset}",
+    )
+    postgres_repo.create_job(
+        PipelineStage.SEGMENT,
+        project_id=str(project), run_id=record.run_id, asset_id=str(asset), status="succeeded",
+        payload={"preparation_pipeline": "full_frame_extract_segment_v1",
+                 "preparation_root_job_id": str(root["id"]), "frame_ids": [record.frame_id]},
+    )
+    sibling = postgres_repo.create_job(
+        PipelineStage.SEGMENT,
+        project_id=str(project), run_id=record.run_id, asset_id=str(asset), status="queued",
+        payload={"preparation_pipeline": "full_frame_extract_segment_v1",
+                 "preparation_root_job_id": str(root["id"]), "frame_ids": [record.frame_id]},
+    )
+    service = RefinementRunService(postgres_repo)
+
+    active = service.preview(project_id=project, asset_ids=[asset])
+    assert active["targets"][0]["decision"] == "blocked"
+    assert "preparation is still in progress" in active["targets"][0]["reason"]
+    request_id = uuid4()
+    with pytest.raises(ValueError, match="preparation is still in progress"):
+        service.submit(project_id=project, request_id=request_id, asset_ids=[asset])
+    with postgres_repo.connect() as connection:
+        assert connection.execute(
+            f"SELECT count(*) AS total FROM {postgres_repo.schema}.processing_runs "
+            "WHERE project_id = %s AND request_id = %s",
+            (project, request_id),
+        ).fetchone()["total"] == 0
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.processing_jobs "
+            "SET status = 'failed', error_message = 'batch failed', finished_at = NOW() WHERE id = %s",
+            (sibling["id"],),
+        )
+        connection.commit()
+
+    failed = service.preview(project_id=project, asset_ids=[asset])
+    assert failed["targets"][0]["decision"] == "blocked"
+    assert "retry or resume" in failed["targets"][0]["reason"]
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.processing_jobs "
+            "SET status = 'succeeded', error_message = NULL WHERE id = %s",
+            (sibling["id"],),
+        )
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.frame_processing_status "
+            "SET candidate_detection_status = 'succeeded', candidate_detection_count = 1 "
+            "WHERE project_id = %s AND frame_id = %s",
+            (project, record.frame_id),
+        )
+        connection.commit()
+
+    ready = service.preview(project_id=project, asset_ids=[asset])
+    assert ready["targets"][0]["decision"] == "queue", ready["targets"][0]["reason"]
+    assert ready["targets"][0]["candidate_count"] == 1
 
 
 def test_retained_refinement_reuse_and_promotion_leave_legacy_history_intact(postgres_repo):

@@ -31,6 +31,320 @@
         "title": "AreaBin",
         "type": "object"
       },
+      "AssetContextCorrectionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "corrected_line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Corrected Line Scan Axis"
+          },
+          "corrected_scan_mode": {
+            "enum": [
+              "area_scan",
+              "line_scan"
+            ],
+            "title": "Corrected Scan Mode",
+            "type": "string"
+          },
+          "corrected_source_foreground_polarity": {
+            "enum": [
+              "dark",
+              "bright"
+            ],
+            "title": "Corrected Source Foreground Polarity",
+            "type": "string"
+          },
+          "expected_checksum": {
+            "maxLength": 71,
+            "minLength": 71,
+            "title": "Expected Checksum",
+            "type": "string"
+          },
+          "expected_line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Line Scan Axis"
+          },
+          "expected_scan_mode": {
+            "enum": [
+              "area_scan",
+              "line_scan"
+            ],
+            "title": "Expected Scan Mode",
+            "type": "string"
+          },
+          "expected_source_foreground_polarity": {
+            "enum": [
+              "dark",
+              "bright"
+            ],
+            "title": "Expected Source Foreground Polarity",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "expected_checksum",
+          "expected_scan_mode",
+          "expected_source_foreground_polarity",
+          "corrected_scan_mode",
+          "corrected_source_foreground_polarity",
+          "reason"
+        ],
+        "title": "AssetContextCorrectionRequest",
+        "type": "object"
+      },
+      "AssetContextCorrectionResponse": {
+        "properties": {
+          "archived_asset_id": {
+            "format": "uuid",
+            "title": "Archived Asset Id",
+            "type": "string"
+          },
+          "archived_run_id": {
+            "format": "uuid",
+            "title": "Archived Run Id",
+            "type": "string"
+          },
+          "checksum": {
+            "title": "Checksum",
+            "type": "string"
+          },
+          "corrected_at": {
+            "format": "date-time",
+            "title": "Corrected At",
+            "type": "string"
+          },
+          "corrected_context": {
+            "$ref": "#/components/schemas/SourceContext"
+          },
+          "previous_context": {
+            "$ref": "#/components/schemas/SourceContext"
+          },
+          "replacement_asset_id": {
+            "format": "uuid",
+            "title": "Replacement Asset Id",
+            "type": "string"
+          },
+          "replacement_run_id": {
+            "format": "uuid",
+            "title": "Replacement Run Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "superseded",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "archived_asset_id",
+          "archived_run_id",
+          "replacement_asset_id",
+          "replacement_run_id",
+          "checksum",
+          "previous_context",
+          "corrected_context",
+          "corrected_at"
+        ],
+        "title": "AssetContextCorrectionResponse",
+        "type": "object"
+      },
+      "AssetFacets": {
+        "properties": {
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/AssetKindFacet"
+            },
+            "title": "Kinds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kinds"
+        ],
+        "title": "AssetFacets",
+        "type": "object"
+      },
+      "AssetKindFacet": {
+        "properties": {
+          "count": {
+            "minimum": 0.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "count"
+        ],
+        "title": "AssetKindFacet",
+        "type": "object"
+      },
+      "AssetMedia": {
+        "properties": {
+          "color_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color Mode"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Seconds"
+          },
+          "frame_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Count"
+          },
+          "frame_rate_hz": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Rate Hz"
+          },
+          "height_px": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height Px"
+          },
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
+          },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Mode"
+          },
+          "scan_rate_hz": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Rate Hz"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "source_foreground_polarity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Foreground Polarity"
+          },
+          "width_px": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width Px"
+          }
+        },
+        "title": "AssetMedia",
+        "type": "object"
+      },
       "AssetPage": {
         "properties": {
           "assets": {
@@ -39,6 +353,14 @@
             },
             "title": "Assets",
             "type": "array"
+          },
+          "facets": {
+            "$ref": "#/components/schemas/AssetFacets"
+          },
+          "matching_count": {
+            "minimum": 0.0,
+            "title": "Matching Count",
+            "type": "integer"
           },
           "next_after_id": {
             "anyOf": [
@@ -55,9 +377,333 @@
         },
         "required": [
           "assets",
-          "next_after_id"
+          "next_after_id",
+          "matching_count",
+          "facets"
         ],
         "title": "AssetPage",
+        "type": "object"
+      },
+      "AssetRegistration": {
+        "properties": {
+          "acquisition_run_id": {
+            "format": "uuid",
+            "title": "Acquisition Run Id",
+            "type": "string"
+          },
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "blocking_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocking Reason"
+          },
+          "checksum": {
+            "title": "Checksum",
+            "type": "string"
+          },
+          "collections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Collections",
+            "type": "array"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "frame_count": {
+            "minimum": 0.0,
+            "title": "Frame Count",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
+          },
+          "media_count": {
+            "minimum": 0.0,
+            "title": "Media Count",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "removable": {
+            "title": "Removable",
+            "type": "boolean"
+          },
+          "removal_action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "delete",
+                  "archive"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Removal Action"
+          },
+          "restorable": {
+            "title": "Restorable",
+            "type": "boolean"
+          },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "area_scan",
+                  "line_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Mode"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "source_context_editable": {
+            "title": "Source Context Editable",
+            "type": "boolean"
+          },
+          "source_foreground_polarity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dark",
+                  "bright"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Foreground Polarity"
+          },
+          "superseded_by_asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By Asset Id"
+          },
+          "supersedes_asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes Asset Id"
+          }
+        },
+        "required": [
+          "id",
+          "acquisition_run_id",
+          "filename",
+          "path",
+          "kind",
+          "checksum",
+          "size_bytes",
+          "media_count",
+          "collections",
+          "scan_mode",
+          "line_scan_axis",
+          "source_foreground_polarity",
+          "frame_count",
+          "archived",
+          "archived_at",
+          "source_context_editable",
+          "removable",
+          "restorable",
+          "removal_action",
+          "blocking_reason",
+          "superseded_by_asset_id",
+          "supersedes_asset_id"
+        ],
+        "title": "AssetRegistration",
+        "type": "object"
+      },
+      "AssetRegistrationRemoved": {
+        "properties": {
+          "acquisition_run_id": {
+            "format": "uuid",
+            "title": "Acquisition Run Id",
+            "type": "string"
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "deleted",
+              "archived"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "asset_id",
+          "acquisition_run_id",
+          "archived_at"
+        ],
+        "title": "AssetRegistrationRemoved",
+        "type": "object"
+      },
+      "AssetRegistrationResponse": {
+        "properties": {
+          "asset": {
+            "$ref": "#/components/schemas/AssetRegistration"
+          }
+        },
+        "required": [
+          "asset"
+        ],
+        "title": "AssetRegistrationResponse",
+        "type": "object"
+      },
+      "AssetRegistrationUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "collections": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collections"
+          },
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
+          },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "area_scan",
+                  "line_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Mode"
+          },
+          "source_foreground_polarity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dark",
+                  "bright"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Foreground Polarity"
+          }
+        },
+        "title": "AssetRegistrationUpdate",
         "type": "object"
       },
       "AssetSummary": {
@@ -86,6 +732,9 @@
           "kind": {
             "title": "Kind",
             "type": "string"
+          },
+          "media": {
+            "$ref": "#/components/schemas/AssetMedia"
           },
           "preferred_generation_id": {
             "anyOf": [
@@ -276,6 +925,140 @@
         "title": "ClusterProvenance",
         "type": "object"
       },
+      "CreateExplorerExperiment": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "additionalProperties": true,
+            "title": "Definition",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "name",
+          "definition"
+        ],
+        "title": "CreateExplorerExperiment",
+        "type": "object"
+      },
+      "CreateExplorerExperimentRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "additionalProperties": true,
+            "title": "Definition",
+            "type": "object"
+          },
+          "expected_current_revision_id": {
+            "format": "uuid",
+            "title": "Expected Current Revision Id",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_current_revision_id",
+          "request_id",
+          "definition"
+        ],
+        "title": "CreateExplorerExperimentRevision",
+        "type": "object"
+      },
+      "CreatePreset": {
+        "additionalProperties": false,
+        "properties": {
+          "compatibility": {
+            "$ref": "#/components/schemas/PresetCompatibility"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "pipeline_version": {
+            "default": "pelagia_processing.v1",
+            "title": "Pipeline Version",
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "title": "Settings",
+            "type": "object"
+          }
+        },
+        "required": [
+          "settings",
+          "name"
+        ],
+        "title": "CreatePreset",
+        "type": "object"
+      },
+      "CreatePresetRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "compatibility": {
+            "$ref": "#/components/schemas/PresetCompatibility"
+          },
+          "expected_current_revision_id": {
+            "format": "uuid",
+            "title": "Expected Current Revision Id",
+            "type": "string"
+          },
+          "pipeline_version": {
+            "default": "pelagia_processing.v1",
+            "title": "Pipeline Version",
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "title": "Settings",
+            "type": "object"
+          }
+        },
+        "required": [
+          "settings",
+          "expected_current_revision_id"
+        ],
+        "title": "CreatePresetRevision",
+        "type": "object"
+      },
       "CreateProjectLabel": {
         "additionalProperties": false,
         "properties": {
@@ -363,6 +1146,2313 @@
           "created_at"
         ],
         "title": "CurrentAnnotationSummary",
+        "type": "object"
+      },
+      "DiscoveredSource": {
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "video",
+              "image",
+              "image_sequence"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "source_path": {
+            "title": "Source Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path",
+          "kind",
+          "filename"
+        ],
+        "title": "DiscoveredSource",
+        "type": "object"
+      },
+      "ExplorerCandidatePreview": {
+        "properties": {
+          "area": {
+            "title": "Area",
+            "type": "number"
+          },
+          "bbox": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Bbox",
+            "type": "object"
+          },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
+          "coordinate_space": {
+            "const": "processed_frame_pixels_with_source_origin",
+            "title": "Coordinate Space",
+            "type": "string"
+          },
+          "crop_bbox": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Crop Bbox",
+            "type": "object"
+          },
+          "mask_data_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mask Data Url"
+          },
+          "mask_presentation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mask Presentation Reason"
+          },
+          "perimeter": {
+            "title": "Perimeter",
+            "type": "number"
+          },
+          "roi_data_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Data Url"
+          },
+          "roi_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Index"
+          },
+          "roi_presentation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Presentation Reason"
+          }
+        },
+        "required": [
+          "bbox",
+          "crop_bbox",
+          "area",
+          "perimeter",
+          "coordinate_space"
+        ],
+        "title": "ExplorerCandidatePreview",
+        "type": "object"
+      },
+      "ExplorerConfigurationResponse": {
+        "properties": {
+          "base_preset_revision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Preset Revision Id"
+          },
+          "compatibility": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Compatibility",
+            "type": "object"
+          },
+          "correction_input": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Input"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_baseline": {
+            "title": "Is Baseline",
+            "type": "boolean"
+          },
+          "locked": {
+            "title": "Locked",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "title": "Settings",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "settings",
+          "compatibility",
+          "locked",
+          "is_baseline"
+        ],
+        "title": "ExplorerConfigurationResponse",
+        "type": "object"
+      },
+      "ExplorerCorrectionInputRequest": {
+        "additionalProperties": false,
+        "description": "Explicit Explorer-only support population for an in-memory correction.",
+        "properties": {
+          "flatfield_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  0,
+                  1
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flatfield Axis"
+          },
+          "method": {
+            "enum": [
+              "mean_background",
+              "flatfield_profile"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "support_frames": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ExplorerCorrectionSupportFrameRequest"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Support Frames"
+          },
+          "window_size": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Size"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "ExplorerCorrectionInputRequest",
+        "type": "object"
+      },
+      "ExplorerCorrectionSupportFrameRequest": {
+        "additionalProperties": false,
+        "description": "One explicit, project-scoped source frame used to generate a field.",
+        "properties": {
+          "expected_source_array_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Source Array Hash"
+          },
+          "expected_source_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Source Revision"
+          },
+          "frame_index": {
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Frame Index",
+            "type": "integer"
+          },
+          "registered_asset_id": {
+            "format": "uuid",
+            "title": "Registered Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "registered_asset_id",
+          "frame_index"
+        ],
+        "title": "ExplorerCorrectionSupportFrameRequest",
+        "type": "object"
+      },
+      "ExplorerExperimentDefinitionResponse": {
+        "properties": {
+          "active_configuration_id": {
+            "title": "Active Configuration Id",
+            "type": "string"
+          },
+          "configurations": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorerConfigurationResponse"
+            },
+            "title": "Configurations",
+            "type": "array"
+          },
+          "focused_input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorerInputReferenceResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "sample": {
+            "$ref": "#/components/schemas/ExplorerManualSampleResponse"
+          },
+          "view_state": {
+            "additionalProperties": true,
+            "title": "View State",
+            "type": "object"
+          }
+        },
+        "required": [
+          "configurations",
+          "active_configuration_id",
+          "sample",
+          "view_state"
+        ],
+        "title": "ExplorerExperimentDefinitionResponse",
+        "type": "object"
+      },
+      "ExplorerExperimentListResponse": {
+        "properties": {
+          "experiments": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorerExperimentSummaryResponse"
+            },
+            "title": "Experiments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "experiments"
+        ],
+        "title": "ExplorerExperimentListResponse",
+        "type": "object"
+      },
+      "ExplorerExperimentResponse": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By User Id"
+          },
+          "created_by_username": {
+            "title": "Created By Username",
+            "type": "string"
+          },
+          "current_revision": {
+            "$ref": "#/components/schemas/ExplorerExperimentRevisionResponse"
+          },
+          "current_revision_id": {
+            "format": "uuid",
+            "title": "Current Revision Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "current_revision_id",
+          "created_by_username",
+          "created_at",
+          "updated_at",
+          "current_revision"
+        ],
+        "title": "ExplorerExperimentResponse",
+        "type": "object"
+      },
+      "ExplorerExperimentRevisionListResponse": {
+        "properties": {
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorerExperimentRevisionResponse"
+            },
+            "title": "Revisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revisions"
+        ],
+        "title": "ExplorerExperimentRevisionListResponse",
+        "type": "object"
+      },
+      "ExplorerExperimentRevisionResponse": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By User Id"
+          },
+          "created_by_username": {
+            "title": "Created By Username",
+            "type": "string"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/ExplorerExperimentDefinitionResponse"
+          },
+          "definition_hash": {
+            "title": "Definition Hash",
+            "type": "string"
+          },
+          "experiment_id": {
+            "format": "uuid",
+            "title": "Experiment Id",
+            "type": "string"
+          },
+          "experiment_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Name"
+          },
+          "experiment_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Notes"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "revision_number": {
+            "minimum": 1.0,
+            "title": "Revision Number",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "experiment_id",
+          "project_id",
+          "revision_number",
+          "definition",
+          "definition_hash",
+          "created_by_username",
+          "created_at"
+        ],
+        "title": "ExplorerExperimentRevisionResponse",
+        "type": "object"
+      },
+      "ExplorerExperimentSummaryResponse": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current_revision_id": {
+            "format": "uuid",
+            "title": "Current Revision Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "current_revision_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ExplorerExperimentSummaryResponse",
+        "type": "object"
+      },
+      "ExplorerInputReferenceResponse": {
+        "properties": {
+          "frame_index": {
+            "minimum": 0.0,
+            "title": "Frame Index",
+            "type": "integer"
+          },
+          "registered_asset_id": {
+            "format": "uuid",
+            "title": "Registered Asset Id",
+            "type": "string"
+          },
+          "source_array_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Array Hash"
+          },
+          "source_checksum": {
+            "title": "Source Checksum",
+            "type": "string"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Revision"
+          }
+        },
+        "required": [
+          "registered_asset_id",
+          "frame_index",
+          "source_checksum"
+        ],
+        "title": "ExplorerInputReferenceResponse",
+        "type": "object"
+      },
+      "ExplorerManualSampleResponse": {
+        "properties": {
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorerInputReferenceResponse"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "inputs"
+        ],
+        "title": "ExplorerManualSampleResponse",
+        "type": "object"
+      },
+      "ExplorerMaskChange": {
+        "properties": {
+          "added_pixels": {
+            "minimum": 0.0,
+            "title": "Added Pixels",
+            "type": "integer"
+          },
+          "baseline_kind": {
+            "const": "primary_candidate_mask",
+            "title": "Baseline Kind",
+            "type": "string"
+          },
+          "candidate_pixels": {
+            "minimum": 0.0,
+            "title": "Candidate Pixels",
+            "type": "integer"
+          },
+          "refined_pixels": {
+            "minimum": 0.0,
+            "title": "Refined Pixels",
+            "type": "integer"
+          },
+          "removed_pixels": {
+            "minimum": 0.0,
+            "title": "Removed Pixels",
+            "type": "integer"
+          },
+          "unchanged_foreground_pixels": {
+            "minimum": 0.0,
+            "title": "Unchanged Foreground Pixels",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "baseline_kind",
+          "candidate_pixels",
+          "refined_pixels",
+          "added_pixels",
+          "removed_pixels",
+          "unchanged_foreground_pixels"
+        ],
+        "title": "ExplorerMaskChange",
+        "type": "object"
+      },
+      "ExplorerOracleEvidenceRequest": {
+        "additionalProperties": false,
+        "description": "Run one explicitly selected Oracle model against an exact RAM-only preview.",
+        "properties": {
+          "compatibility": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compatibility"
+          },
+          "correction_input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorerCorrectionInputRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence_request_id": {
+            "format": "uuid",
+            "title": "Evidence Request Id",
+            "type": "string"
+          },
+          "expected_source_array_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Source Array Hash"
+          },
+          "expected_source_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Source Revision"
+          },
+          "frame_index": {
+            "default": 0,
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Frame Index",
+            "type": "integer"
+          },
+          "model_ref": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Model Ref",
+            "type": "string"
+          },
+          "preset_revision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Revision Id"
+          },
+          "preview_session_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Session Id"
+          },
+          "registered_asset_id": {
+            "format": "uuid",
+            "title": "Registered Asset Id",
+            "type": "string"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings"
+          },
+          "settings_draft": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings Draft"
+          },
+          "target_product": {
+            "anyOf": [
+              {
+                "enum": [
+                  "source",
+                  "preprocessed",
+                  "threshold_mask",
+                  "augmented_mask",
+                  "candidates",
+                  "segmentation_frame",
+                  "refined_mask",
+                  "refinements"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Product"
+          },
+          "target_stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "source",
+                  "preprocessing",
+                  "segmentation",
+                  "roi_refinement"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Stage"
+          }
+        },
+        "required": [
+          "registered_asset_id",
+          "model_ref",
+          "evidence_request_id"
+        ],
+        "title": "ExplorerOracleEvidenceRequest",
+        "type": "object"
+      },
+      "ExplorerPreviewProvenance": {
+        "properties": {
+          "compatibility": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Compatibility",
+            "type": "object"
+          },
+          "correction_input": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Input"
+          },
+          "draft": {
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "pipeline_version": {
+            "title": "Pipeline Version",
+            "type": "string"
+          },
+          "preset_revision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Revision Id"
+          },
+          "resolved_settings": {
+            "additionalProperties": true,
+            "title": "Resolved Settings",
+            "type": "object"
+          },
+          "settings_hash": {
+            "title": "Settings Hash",
+            "type": "string"
+          },
+          "settings_schema_version": {
+            "title": "Settings Schema Version",
+            "type": "string"
+          },
+          "source_array_hash": {
+            "title": "Source Array Hash",
+            "type": "string"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Revision"
+          },
+          "stored_revision_config_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Revision Config Hash"
+          }
+        },
+        "required": [
+          "settings_hash",
+          "draft",
+          "pipeline_version",
+          "settings_schema_version",
+          "source_array_hash",
+          "resolved_settings",
+          "compatibility"
+        ],
+        "title": "ExplorerPreviewProvenance",
+        "type": "object"
+      },
+      "ExplorerPreviewSandbox": {
+        "properties": {
+          "durable_writes": {
+            "const": false,
+            "title": "Durable Writes",
+            "type": "boolean"
+          },
+          "max_array_bytes": {
+            "title": "Max Array Bytes",
+            "type": "integer"
+          },
+          "max_candidates": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Candidates"
+          },
+          "max_response_bytes": {
+            "title": "Max Response Bytes",
+            "type": "integer"
+          },
+          "process_isolated": {
+            "const": true,
+            "title": "Process Isolated",
+            "type": "boolean"
+          },
+          "source_read": {
+            "enum": [
+              "one_authorized_frame",
+              "authorized_frame_or_session_ram",
+              "authorized_source_and_correction_frames",
+              "authorized_source_and_correction_frames_or_session_ram"
+            ],
+            "title": "Source Read",
+            "type": "string"
+          }
+        },
+        "required": [
+          "process_isolated",
+          "durable_writes",
+          "source_read",
+          "max_array_bytes",
+          "max_response_bytes",
+          "max_candidates"
+        ],
+        "title": "ExplorerPreviewSandbox",
+        "type": "object"
+      },
+      "ExplorerPreviewWarning": {
+        "properties": {
+          "actual": {
+            "title": "Actual"
+          },
+          "allowed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed",
+            "type": "array"
+          },
+          "code": {
+            "enum": [
+              "declared_compatibility_mismatch",
+              "missing_acquisition_context",
+              "correction_applicability"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "field",
+          "message"
+        ],
+        "title": "ExplorerPreviewWarning",
+        "type": "object"
+      },
+      "ExplorerProcessingPreviewRequest": {
+        "additionalProperties": false,
+        "description": "Run one exact stored preset or normalized unsaved draft in memory.",
+        "properties": {
+          "compatibility": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compatibility"
+          },
+          "correction_input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorerCorrectionInputRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_source_array_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Source Array Hash"
+          },
+          "expected_source_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Source Revision"
+          },
+          "frame_index": {
+            "default": 0,
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Frame Index",
+            "type": "integer"
+          },
+          "preset_revision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Revision Id"
+          },
+          "preview_session_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Session Id"
+          },
+          "registered_asset_id": {
+            "format": "uuid",
+            "title": "Registered Asset Id",
+            "type": "string"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings"
+          },
+          "settings_draft": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings Draft"
+          },
+          "target_product": {
+            "anyOf": [
+              {
+                "enum": [
+                  "source",
+                  "preprocessed",
+                  "threshold_mask",
+                  "augmented_mask",
+                  "candidates",
+                  "segmentation_frame",
+                  "refined_mask",
+                  "refinements"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Product"
+          },
+          "target_stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "source",
+                  "preprocessing",
+                  "segmentation",
+                  "roi_refinement"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Stage"
+          }
+        },
+        "required": [
+          "registered_asset_id"
+        ],
+        "title": "ExplorerProcessingPreviewRequest",
+        "type": "object"
+      },
+      "ExplorerProcessingPreviewResponse": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ExplorerRecipePreview"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/ExplorerPreviewProvenance"
+          },
+          "reuse": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reuse"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/ExplorerPreviewSandbox"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourcePreviewGeometry"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorerPreviewWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "preview",
+          "capabilities",
+          "provenance",
+          "sandbox"
+        ],
+        "title": "ExplorerProcessingPreviewResponse",
+        "type": "object"
+      },
+      "ExplorerRecipePreview": {
+        "properties": {
+          "array_bytes": {
+            "minimum": 0.0,
+            "title": "Array Bytes",
+            "type": "integer"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorerCandidatePreview"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "coordinate_system": {
+            "additionalProperties": true,
+            "title": "Coordinate System",
+            "type": "object"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "effective_preprocessing": {
+            "additionalProperties": true,
+            "title": "Effective Preprocessing",
+            "type": "object"
+          },
+          "layers": {
+            "additionalProperties": true,
+            "title": "Layers",
+            "type": "object"
+          },
+          "refinement_population": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorerRefinementPopulation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refinements": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorerRefinementPreview"
+            },
+            "title": "Refinements",
+            "type": "array"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorerStagePreview"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "status": {
+            "default": "current",
+            "enum": [
+              "current",
+              "completed_zero"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Reason"
+          },
+          "timings_ms": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Timings Ms",
+            "type": "object"
+          }
+        },
+        "required": [
+          "stages",
+          "candidates",
+          "refinements",
+          "counts",
+          "timings_ms",
+          "array_bytes",
+          "effective_preprocessing",
+          "coordinate_system"
+        ],
+        "title": "ExplorerRecipePreview",
+        "type": "object"
+      },
+      "ExplorerRefinementPopulation": {
+        "properties": {
+          "candidate_count": {
+            "minimum": 0.0,
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "recorded_consumed_candidate_count": {
+            "minimum": 0.0,
+            "title": "Recorded Consumed Candidate Count",
+            "type": "integer"
+          },
+          "returned_refinement_count": {
+            "minimum": 0.0,
+            "title": "Returned Refinement Count",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "complete",
+              "partial_unresolved"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "synthetic_refinement_count": {
+            "minimum": 0.0,
+            "title": "Synthetic Refinement Count",
+            "type": "integer"
+          },
+          "unresolved_candidate_count": {
+            "minimum": 0.0,
+            "title": "Unresolved Candidate Count",
+            "type": "integer"
+          },
+          "unresolved_candidate_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unresolved Candidate Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidate_count",
+          "returned_refinement_count",
+          "synthetic_refinement_count",
+          "recorded_consumed_candidate_count",
+          "unresolved_candidate_count",
+          "unresolved_candidate_ids",
+          "status"
+        ],
+        "title": "ExplorerRefinementPopulation",
+        "type": "object"
+      },
+      "ExplorerRefinementPreview": {
+        "description": "A production-measured in-memory refinement; geometry is source-relative.",
+        "properties": {
+          "area": {
+            "title": "Area",
+            "type": "number"
+          },
+          "bbox": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Bbox",
+            "type": "object"
+          },
+          "candidate_crop_bbox": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Crop Bbox"
+          },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
+          "candidate_mask_data_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Mask Data Url"
+          },
+          "candidate_mask_presentation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Mask Presentation Reason"
+          },
+          "centroid_x": {
+            "title": "Centroid X",
+            "type": "number"
+          },
+          "centroid_y": {
+            "title": "Centroid Y",
+            "type": "number"
+          },
+          "change_overlay_data_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Overlay Data Url"
+          },
+          "change_overlay_presentation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Overlay Presentation Reason"
+          },
+          "coordinate_space": {
+            "const": "processed_frame_pixels_with_source_origin",
+            "title": "Coordinate Space",
+            "type": "string"
+          },
+          "crop_bbox": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Crop Bbox",
+            "type": "object"
+          },
+          "major_axis_center_x": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Major Axis Center X"
+          },
+          "major_axis_center_y": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Major Axis Center Y"
+          },
+          "major_axis_direction_degrees": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Major Axis Direction Degrees"
+          },
+          "major_axis_length": {
+            "title": "Major Axis Length",
+            "type": "number"
+          },
+          "major_axis_orientation_degrees": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Major Axis Orientation Degrees"
+          },
+          "mask_change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorerMaskChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mask_data_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mask Data Url"
+          },
+          "mask_presentation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mask Presentation Reason"
+          },
+          "mean_gray_value": {
+            "title": "Mean Gray Value",
+            "type": "number"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "min_gray_value": {
+            "title": "Min Gray Value",
+            "type": "integer"
+          },
+          "minor_axis_length": {
+            "title": "Minor Axis Length",
+            "type": "number"
+          },
+          "perimeter": {
+            "title": "Perimeter",
+            "type": "number"
+          },
+          "refinement_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refinement Id"
+          },
+          "relationships": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorerRefinementRelationships"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "roi_data_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Data Url"
+          },
+          "roi_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Index"
+          },
+          "roi_presentation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Presentation Reason"
+          }
+        },
+        "required": [
+          "bbox",
+          "crop_bbox",
+          "method",
+          "coordinate_space",
+          "area",
+          "perimeter",
+          "major_axis_length",
+          "minor_axis_length",
+          "min_gray_value",
+          "mean_gray_value",
+          "centroid_x",
+          "centroid_y"
+        ],
+        "title": "ExplorerRefinementPreview",
+        "type": "object"
+      },
+      "ExplorerRefinementRelationships": {
+        "properties": {
+          "candidate_component_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Component Count"
+          },
+          "component_evidence_kind": {
+            "const": "within_roi_component_counts_not_lineage",
+            "title": "Component Evidence Kind",
+            "type": "string"
+          },
+          "merge_relationship_kind": {
+            "anyOf": [
+              {
+                "const": "recorded_overlap_reconciliation_consumption",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge Relationship Kind"
+          },
+          "merged_candidate_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Merged Candidate Ids",
+            "type": "array"
+          },
+          "overlap_reconciliation_action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Reconciliation Action"
+          },
+          "recorded_merge_evidence": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Recorded Merge Evidence",
+            "type": "array"
+          },
+          "refined_component_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refined Component Count"
+          },
+          "residual_component_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Residual Component Index"
+          },
+          "residual_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Residual Generation"
+          },
+          "split_child_candidate_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Split Child Candidate Ids",
+            "type": "array"
+          },
+          "split_parent_candidate_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Parent Candidate Id"
+          },
+          "split_relationship_kind": {
+            "anyOf": [
+              {
+                "const": "recorded_residual_discovery",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Relationship Kind"
+          }
+        },
+        "required": [
+          "component_evidence_kind"
+        ],
+        "title": "ExplorerRefinementRelationships",
+        "type": "object"
+      },
+      "ExplorerSourcePreviewRequest": {
+        "additionalProperties": false,
+        "description": "Select one exact registered source sample; no processing options exist yet.",
+        "properties": {
+          "frame_index": {
+            "default": 0,
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Frame Index",
+            "type": "integer"
+          },
+          "max_edge": {
+            "anyOf": [
+              {
+                "maximum": 1024.0,
+                "minimum": 32.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Edge"
+          },
+          "registered_asset_id": {
+            "format": "uuid",
+            "title": "Registered Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "registered_asset_id"
+        ],
+        "title": "ExplorerSourcePreviewRequest",
+        "type": "object"
+      },
+      "ExplorerStagePreview": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "coordinate_space": {
+            "enum": [
+              "source_pixels",
+              "processed_frame_pixels_with_source_origin"
+            ],
+            "title": "Coordinate Space",
+            "type": "string"
+          },
+          "height_px": {
+            "minimum": 1.0,
+            "title": "Height Px",
+            "type": "integer"
+          },
+          "id": {
+            "enum": [
+              "source",
+              "preprocessed",
+              "threshold_mask",
+              "augmented_mask",
+              "refined_mask"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "image_data_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Data Url"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "presentation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presentation Reason"
+          },
+          "status": {
+            "default": "current",
+            "enum": [
+              "current",
+              "completed_zero"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "width_px": {
+            "minimum": 1.0,
+            "title": "Width Px",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "available",
+          "width_px",
+          "height_px",
+          "coordinate_space"
+        ],
+        "title": "ExplorerStagePreview",
+        "type": "object"
+      },
+      "FreezeObservationSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "annotation_state": {
+            "default": "any",
+            "enum": [
+              "any",
+              "annotated",
+              "unannotated"
+            ],
+            "title": "Annotation State",
+            "type": "string"
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "exclude_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "title": "Exclude Ids",
+            "type": "array"
+          },
+          "generation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Id"
+          },
+          "label_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Id"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "observation_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 10000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Ids"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "FreezeObservationSelection",
+        "type": "object"
+      },
+      "FrozenObservationSelection": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "entity_type": {
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "member_count": {
+            "title": "Member Count",
+            "type": "integer"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "requested_excluded_observation_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Requested Excluded Observation Ids",
+            "type": "array"
+          },
+          "requested_exclusion_count": {
+            "title": "Requested Exclusion Count",
+            "type": "integer"
+          },
+          "scope": {
+            "additionalProperties": true,
+            "title": "Scope",
+            "type": "object"
+          },
+          "selection_mode": {
+            "title": "Selection Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "request_id",
+          "entity_type",
+          "scope",
+          "requested_excluded_observation_ids",
+          "requested_exclusion_count",
+          "selection_mode",
+          "member_count",
+          "created_at"
+        ],
+        "title": "FrozenObservationSelection",
+        "type": "object"
+      },
+      "FrozenObservationSelectionItem": {
+        "properties": {
+          "annotation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annotation Id"
+          },
+          "annotation_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annotation Snapshot"
+          },
+          "generation_id": {
+            "format": "uuid",
+            "title": "Generation Id",
+            "type": "string"
+          },
+          "observation_id": {
+            "format": "uuid",
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "position",
+          "observation_id",
+          "generation_id",
+          "annotation_id",
+          "annotation_snapshot"
+        ],
+        "title": "FrozenObservationSelectionItem",
+        "type": "object"
+      },
+      "FrozenObservationSelectionItemPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenObservationSelectionItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_after_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next After Position"
+          }
+        },
+        "required": [
+          "items",
+          "next_after_position"
+        ],
+        "title": "FrozenObservationSelectionItemPage",
+        "type": "object"
+      },
+      "FrozenObservationSelectionPage": {
+        "properties": {
+          "next_after_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next After Id"
+          },
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenObservationSelection"
+            },
+            "title": "Selections",
+            "type": "array"
+          }
+        },
+        "required": [
+          "selections",
+          "next_after_id"
+        ],
+        "title": "FrozenObservationSelectionPage",
+        "type": "object"
+      },
+      "FrozenSelectionGeometrySummary": {
+        "properties": {
+          "area_bins": {
+            "items": {
+              "$ref": "#/components/schemas/AreaBin"
+            },
+            "title": "Area Bins",
+            "type": "array"
+          },
+          "area_units": {
+            "const": "px2",
+            "title": "Area Units",
+            "type": "string"
+          },
+          "generation_count": {
+            "title": "Generation Count",
+            "type": "integer"
+          },
+          "missing_area_count": {
+            "title": "Missing Area Count",
+            "type": "integer"
+          },
+          "observation_count": {
+            "title": "Observation Count",
+            "type": "integer"
+          },
+          "selection_id": {
+            "format": "uuid",
+            "title": "Selection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selection_id",
+          "area_units",
+          "observation_count",
+          "generation_count",
+          "missing_area_count",
+          "area_bins"
+        ],
+        "title": "FrozenSelectionGeometrySummary",
         "type": "object"
       },
       "Generation": {
@@ -1254,6 +4344,445 @@
         "title": "PayloadVerificationReport",
         "type": "object"
       },
+      "PopulationAssetQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "video",
+                  "image",
+                  "image_sequence",
+                  "interchange",
+                  "telemetry"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "preferred_only": {
+            "default": false,
+            "title": "Preferred Only",
+            "type": "boolean"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          }
+        },
+        "title": "PopulationAssetQuery",
+        "type": "object"
+      },
+      "PopulationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "enum": [
+              "prepare",
+              "refine",
+              "preset"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "policy": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "refresh",
+              "reprocess",
+              "experiment"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "preset_revision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Revision Id"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/PopulationSelection"
+          },
+          "storage_overrides": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecipeStorageOverrides"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "operation",
+          "selection"
+        ],
+        "title": "PopulationRequest",
+        "type": "object"
+      },
+      "PopulationSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Asset Ids",
+            "type": "array"
+          },
+          "exclude_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Exclude Ids",
+            "type": "array"
+          },
+          "include_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Include Ids",
+            "type": "array"
+          },
+          "mode": {
+            "enum": [
+              "explicit",
+              "matching"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PopulationAssetQuery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "PopulationSelection",
+        "type": "object"
+      },
+      "PreparationAsset": {
+        "properties": {
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "candidate_count": {
+            "minimum": 0.0,
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "correction_strategy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "mean_background",
+                  "flatfield_profile"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Strategy"
+          },
+          "decision": {
+            "enum": [
+              "queue",
+              "in_progress",
+              "reuse",
+              "blocked"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "frame_count": {
+            "minimum": 0.0,
+            "title": "Frame Count",
+            "type": "integer"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "job_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Status"
+          },
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "segmented_frame_count": {
+            "minimum": 0.0,
+            "title": "Segmented Frame Count",
+            "type": "integer"
+          },
+          "source_foreground_polarity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dark",
+                  "bright"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Foreground Polarity"
+          },
+          "source_scan_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "area_scan",
+                  "line_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Scan Mode"
+          },
+          "stage": {
+            "enum": [
+              "extraction",
+              "segmentation",
+              "refinement_ready"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "asset_id",
+          "decision",
+          "stage",
+          "frame_count",
+          "segmented_frame_count",
+          "candidate_count"
+        ],
+        "title": "PreparationAsset",
+        "type": "object"
+      },
+      "PreparationJob": {
+        "properties": {
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "progress": {
+            "additionalProperties": true,
+            "title": "Progress",
+            "type": "object"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "asset_id",
+          "stage",
+          "status",
+          "progress"
+        ],
+        "title": "PreparationJob",
+        "type": "object"
+      },
+      "PreparationPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Asset Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "asset_ids"
+        ],
+        "title": "PreparationPreviewRequest",
+        "type": "object"
+      },
+      "PreparationResponse": {
+        "properties": {
+          "assets": {
+            "items": {
+              "$ref": "#/components/schemas/PreparationAsset"
+            },
+            "title": "Assets",
+            "type": "array"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/PreparationJob"
+            },
+            "title": "Jobs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "assets",
+          "jobs"
+        ],
+        "title": "PreparationResponse",
+        "type": "object"
+      },
+      "PreparationSubmitRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Asset Ids",
+            "type": "array"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_ids",
+          "request_id"
+        ],
+        "title": "PreparationSubmitRequest",
+        "type": "object"
+      },
+      "PresetCompatibility": {
+        "additionalProperties": false,
+        "properties": {
+          "foreground_polarities": {
+            "items": {
+              "enum": [
+                "dark",
+                "bright"
+              ],
+              "type": "string"
+            },
+            "title": "Foreground Polarities",
+            "type": "array"
+          },
+          "scan_modes": {
+            "items": {
+              "enum": [
+                "area_scan",
+                "line_scan"
+              ],
+              "type": "string"
+            },
+            "title": "Scan Modes",
+            "type": "array"
+          }
+        },
+        "title": "PresetCompatibility",
+        "type": "object"
+      },
       "ProcessingRun": {
         "properties": {
           "created_at": {
@@ -1391,6 +4920,110 @@
           "expected_revision"
         ],
         "title": "PromoteGeneration",
+        "type": "object"
+      },
+      "RecipeStorageOverrides": {
+        "additionalProperties": false,
+        "properties": {
+          "frame_encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Encoding"
+          },
+          "frame_quality": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Quality"
+          },
+          "large_roi_encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Large Roi Encoding"
+          },
+          "large_roi_min_pixels": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Large Roi Min Pixels"
+          },
+          "mask_encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mask Encoding"
+          },
+          "roi_quality": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Quality"
+          },
+          "small_roi_encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Small Roi Encoding"
+          }
+        },
+        "title": "RecipeStorageOverrides",
+        "type": "object"
+      },
+      "ResolvePresetRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Asset Ids",
+            "type": "array"
+          }
+        },
+        "title": "ResolvePresetRevision",
         "type": "object"
       },
       "ResolvedIdentity": {
@@ -1781,6 +5414,18 @@
             "title": "Is Directory",
             "type": "boolean"
           },
+          "modified_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified At"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1881,6 +5526,102 @@
         "title": "SourceBrowseRoot",
         "type": "object"
       },
+      "SourceContext": {
+        "properties": {
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
+          },
+          "scan_mode": {
+            "enum": [
+              "area_scan",
+              "line_scan"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
+          },
+          "source_foreground_polarity": {
+            "enum": [
+              "dark",
+              "bright"
+            ],
+            "title": "Source Foreground Polarity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scan_mode",
+          "line_scan_axis",
+          "source_foreground_polarity"
+        ],
+        "title": "SourceContext",
+        "type": "object"
+      },
+      "SourceDiscovery": {
+        "properties": {
+          "selected_path_count": {
+            "minimum": 0.0,
+            "title": "Selected Path Count",
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources",
+          "selected_path_count",
+          "warnings"
+        ],
+        "title": "SourceDiscovery",
+        "type": "object"
+      },
+      "SourceDiscoveryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "recursive": {
+            "default": true,
+            "title": "Recursive",
+            "type": "boolean"
+          },
+          "source_paths": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "minItems": 1,
+            "title": "Source Paths",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source_paths"
+        ],
+        "title": "SourceDiscoveryRequest",
+        "type": "object"
+      },
       "SourcePreview": {
         "properties": {
           "checksum": {
@@ -1892,6 +5633,13 @@
             "title": "Checksum Status",
             "type": "string"
           },
+          "collections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Collections",
+            "type": "array"
+          },
           "filename": {
             "title": "Filename",
             "type": "string"
@@ -1899,20 +5647,66 @@
           "kind": {
             "enum": [
               "video",
+              "image",
               "image_sequence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
           },
           "media_count": {
             "minimum": 0.0,
             "title": "Media Count",
             "type": "integer"
           },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "area_scan",
+                  "line_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Mode"
+          },
           "size_bytes": {
             "minimum": 0.0,
             "title": "Size Bytes",
             "type": "integer"
+          },
+          "source_foreground_polarity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dark",
+                  "bright"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Foreground Polarity"
           },
           "warnings": {
             "items": {
@@ -1934,18 +5728,276 @@
         "title": "SourcePreview",
         "type": "object"
       },
-      "SourcePreviewRequest": {
-        "additionalProperties": false,
+      "SourcePreviewCapabilities": {
         "properties": {
-          "kind": {
-            "default": "auto",
+          "advanced": {
+            "const": true,
+            "title": "Advanced",
+            "type": "boolean"
+          },
+          "display_max_edge": {
+            "anyOf": [
+              {
+                "maximum": 1024.0,
+                "minimum": 32.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Max Edge"
+          },
+          "display_resampled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Resampled"
+          },
+          "raw": {
+            "const": true,
+            "title": "Raw",
+            "type": "boolean"
+          },
+          "rendered_height_px": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rendered Height Px"
+          },
+          "rendered_width_px": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rendered Width Px"
+          }
+        },
+        "required": [
+          "raw",
+          "advanced"
+        ],
+        "title": "SourcePreviewCapabilities",
+        "type": "object"
+      },
+      "SourcePreviewGeometry": {
+        "properties": {
+          "channels": {
             "enum": [
-              "auto",
+              1,
+              3,
+              4
+            ],
+            "title": "Channels",
+            "type": "integer"
+          },
+          "checksum": {
+            "title": "Checksum",
+            "type": "string"
+          },
+          "dtype": {
+            "title": "Dtype",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "frame_count": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Count"
+          },
+          "frame_index": {
+            "minimum": 0.0,
+            "title": "Frame Index",
+            "type": "integer"
+          },
+          "height_px": {
+            "minimum": 1.0,
+            "title": "Height Px",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "image",
               "video",
               "image_sequence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
+          },
+          "registered_asset_id": {
+            "format": "uuid",
+            "title": "Registered Asset Id",
+            "type": "string"
+          },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "area_scan",
+                  "line_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Mode"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "source_foreground_polarity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dark",
+                  "bright"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Foreground Polarity"
+          },
+          "width_px": {
+            "minimum": 1.0,
+            "title": "Width Px",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "registered_asset_id",
+          "filename",
+          "kind",
+          "checksum",
+          "size_bytes",
+          "frame_index",
+          "width_px",
+          "height_px",
+          "channels",
+          "dtype"
+        ],
+        "title": "SourcePreviewGeometry",
+        "type": "object"
+      },
+      "SourcePreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "collections": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collections"
+          },
+          "kind": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "video",
+              "image",
+              "image_sequence"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
+          },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "area_scan",
+                  "line_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Mode"
+          },
+          "source_foreground_polarity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dark",
+                  "bright"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Foreground Polarity"
           },
           "source_path": {
             "maxLength": 4096,
@@ -1958,6 +6010,51 @@
           "source_path"
         ],
         "title": "SourcePreviewRequest",
+        "type": "object"
+      },
+      "SourcePreviewResponse": {
+        "properties": {
+          "data_url": {
+            "title": "Data Url",
+            "type": "string"
+          },
+          "preview_capabilities": {
+            "$ref": "#/components/schemas/SourcePreviewCapabilities"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourcePreviewGeometry"
+          },
+          "source_array_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Array Hash"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Revision"
+          }
+        },
+        "required": [
+          "data_url",
+          "source",
+          "preview_capabilities"
+        ],
+        "title": "SourcePreviewResponse",
         "type": "object"
       },
       "SourceRegistration": {
@@ -1999,20 +6096,80 @@
             "title": "Checksum",
             "type": "string"
           },
+          "collections": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collections"
+          },
           "kind": {
             "default": "auto",
             "enum": [
               "auto",
               "video",
+              "image",
               "image_sequence"
             ],
             "title": "Kind",
             "type": "string"
           },
+          "line_scan_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Scan Axis"
+          },
           "request_id": {
             "format": "uuid",
             "title": "Request Id",
             "type": "string"
+          },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "area_scan",
+                  "line_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Mode"
+          },
+          "source_foreground_polarity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dark",
+                  "bright"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Foreground Polarity"
           },
           "source_path": {
             "maxLength": 4096,
@@ -2027,6 +6184,68 @@
           "checksum"
         ],
         "title": "SourceRegistrationRequest",
+        "type": "object"
+      },
+      "SubmitPopulationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "enum": [
+              "prepare",
+              "refine",
+              "preset"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "policy": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "refresh",
+              "reprocess",
+              "experiment"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "preset_revision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Revision Id"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/PopulationSelection"
+          },
+          "storage_overrides": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecipeStorageOverrides"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "operation",
+          "selection",
+          "request_id"
+        ],
+        "title": "SubmitPopulationRequest",
         "type": "object"
       },
       "SubmitRun": {
@@ -2106,6 +6325,38 @@
           "source_size_bytes"
         ],
         "title": "Target",
+        "type": "object"
+      },
+      "UpdatePreset": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "UpdatePreset",
         "type": "object"
       },
       "ValidationError": {
@@ -2211,6 +6462,125 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v2/administration/overview": {
+      "get": {
+        "description": "Return safe operational state without exposing effective configuration.",
+        "operationId": "administration_overview_v2_administration_overview_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "worker_limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Worker Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Administration Overview V2 Administration Overview Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Administration Overview",
+        "tags": [
+          "v2",
+          "v2-administration"
+        ]
+      }
+    },
+    "/v2/administration/projects": {
+      "get": {
+        "description": "List active and inactive projects for global administration.",
+        "operationId": "administration_projects_v2_administration_projects_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "active_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Active Only",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Administration Projects V2 Administration Projects Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Administration Projects",
+        "tags": [
+          "v2",
+          "v2-administration"
+        ]
+      }
+    },
     "/v2/analysis/scatter": {
       "post": {
         "operationId": "observation_scatter_v2_analysis_scatter_post",
@@ -2275,6 +6645,90 @@
         ]
       }
     },
+    "/v2/asset-preparations": {
+      "post": {
+        "operationId": "submit_preparation_v2_asset_preparations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreparationSubmitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreparationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit Preparation",
+        "tags": [
+          "v2",
+          "v2"
+        ]
+      }
+    },
+    "/v2/asset-preparations/preview": {
+      "post": {
+        "operationId": "preview_preparation_v2_asset_preparations_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreparationPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreparationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Preparation",
+        "tags": [
+          "v2",
+          "v2"
+        ]
+      }
+    },
     "/v2/assets": {
       "get": {
         "operationId": "list_assets_v2_assets_get",
@@ -2317,6 +6771,56 @@
               "title": "Preferred Only",
               "type": "boolean"
             }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Search"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "video",
+                    "image",
+                    "image_sequence",
+                    "interchange",
+                    "telemetry"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Archived",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -2347,6 +6851,238 @@
         ]
       }
     },
+    "/v2/assets/{asset_id}/registration": {
+      "delete": {
+        "operationId": "delete_registration_v2_assets__asset_id__registration_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Asset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetRegistrationRemoved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Registration",
+        "tags": [
+          "v2"
+        ]
+      },
+      "get": {
+        "operationId": "get_registration_v2_assets__asset_id__registration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Asset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetRegistrationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Registration",
+        "tags": [
+          "v2"
+        ]
+      },
+      "patch": {
+        "operationId": "update_registration_v2_assets__asset_id__registration_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Asset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetRegistrationUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetRegistrationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Registration",
+        "tags": [
+          "v2"
+        ]
+      }
+    },
+    "/v2/assets/{asset_id}/registration/context-correction": {
+      "post": {
+        "description": "Create an audited successor for immutable, incorrectly registered facts.",
+        "operationId": "correct_registration_context_v2_assets__asset_id__registration_context_correction_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Asset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetContextCorrectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetContextCorrectionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Correct Registration Context",
+        "tags": [
+          "v2"
+        ]
+      }
+    },
+    "/v2/assets/{asset_id}/registration/restore": {
+      "post": {
+        "operationId": "restore_registration_v2_assets__asset_id__registration_restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Asset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetRegistrationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Registration",
+        "tags": [
+          "v2"
+        ]
+      }
+    },
     "/v2/capabilities": {
       "get": {
         "operationId": "capabilities_v2_capabilities_get",
@@ -2365,6 +7101,408 @@
         "summary": "Capabilities",
         "tags": [
           "v2"
+        ]
+      }
+    },
+    "/v2/explorer/experiment-revisions/{revision_id}": {
+      "get": {
+        "operationId": "get_experiment_revision_v2_explorer_experiment_revisions__revision_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorerExperimentRevisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Experiment Revision",
+        "tags": [
+          "v2",
+          "v2-explorer-experiments"
+        ]
+      }
+    },
+    "/v2/explorer/experiments": {
+      "get": {
+        "operationId": "list_experiments_v2_explorer_experiments_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorerExperimentListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Experiments",
+        "tags": [
+          "v2",
+          "v2-explorer-experiments"
+        ]
+      },
+      "post": {
+        "operationId": "create_experiment_v2_explorer_experiments_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateExplorerExperiment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorerExperimentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Experiment",
+        "tags": [
+          "v2",
+          "v2-explorer-experiments"
+        ]
+      }
+    },
+    "/v2/explorer/experiments/{experiment_id}": {
+      "get": {
+        "operationId": "get_experiment_v2_explorer_experiments__experiment_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "experiment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Experiment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorerExperimentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Experiment",
+        "tags": [
+          "v2",
+          "v2-explorer-experiments"
+        ]
+      }
+    },
+    "/v2/explorer/experiments/{experiment_id}/revisions": {
+      "get": {
+        "operationId": "list_experiment_revisions_v2_explorer_experiments__experiment_id__revisions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "experiment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Experiment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorerExperimentRevisionListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Experiment Revisions",
+        "tags": [
+          "v2",
+          "v2-explorer-experiments"
+        ]
+      },
+      "post": {
+        "operationId": "create_experiment_revision_v2_explorer_experiments__experiment_id__revisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "experiment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Experiment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateExplorerExperimentRevision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorerExperimentRevisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Experiment Revision",
+        "tags": [
+          "v2",
+          "v2-explorer-experiments"
+        ]
+      }
+    },
+    "/v2/explorer/oracle-evidence": {
+      "post": {
+        "description": "Run remote ML evidence manually against one exact in-memory ROI population.",
+        "operationId": "preview_oracle_evidence_v2_explorer_oracle_evidence_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplorerOracleEvidenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Preview Oracle Evidence V2 Explorer Oracle Evidence Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Oracle Evidence",
+        "tags": [
+          "v2",
+          "v2-explorer"
+        ]
+      }
+    },
+    "/v2/explorer/oracle-models": {
+      "get": {
+        "description": "List sealed Oracle image-evidence artifacts without exposing service paths.",
+        "operationId": "list_explorer_oracle_models_v2_explorer_oracle_models_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Explorer Oracle Models V2 Explorer Oracle Models Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Explorer Oracle Models",
+        "tags": [
+          "v2",
+          "v2-explorer"
+        ]
+      }
+    },
+    "/v2/explorer/processing-preview": {
+      "post": {
+        "description": "Run one normalized recipe in an ephemeral, credential-free child.",
+        "operationId": "preview_processing_recipe_v2_explorer_processing_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplorerProcessingPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplorerProcessingPreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Processing Recipe",
+        "tags": [
+          "v2",
+          "v2-explorer"
+        ]
+      }
+    },
+    "/v2/explorer/source-preview": {
+      "post": {
+        "description": "Decode one registered source sample without persisting work or scheduling jobs.",
+        "operationId": "preview_registered_source_v2_explorer_source_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplorerSourcePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourcePreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Registered Source",
+        "tags": [
+          "v2",
+          "v2-explorer"
         ]
       }
     },
@@ -2832,6 +7970,36 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "enum": [
+                "name",
+                "type",
+                "size",
+                "modified"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "default": "asc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Direction",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2857,6 +8025,48 @@
           }
         },
         "summary": "Browse Sources",
+        "tags": [
+          "v2",
+          "v2-imports"
+        ]
+      }
+    },
+    "/v2/imports/discover": {
+      "post": {
+        "operationId": "discover_sources_v2_imports_discover_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceDiscoveryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceDiscovery"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Discover Sources",
         "tags": [
           "v2",
           "v2-imports"
@@ -3253,6 +8463,623 @@
         ]
       }
     },
+    "/v2/preset-options": {
+      "get": {
+        "operationId": "get_preset_options_v2_preset_options_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Preset Options V2 Preset Options Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Preset Options",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      }
+    },
+    "/v2/preset-revisions/{revision_id}/resolve": {
+      "post": {
+        "operationId": "resolve_preset_revision_v2_preset_revisions__revision_id__resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolvePresetRevision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Resolve Preset Revision V2 Preset Revisions  Revision Id  Resolve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resolve Preset Revision",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      }
+    },
+    "/v2/presets": {
+      "get": {
+        "operationId": "list_presets_v2_presets_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Archived",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Presets V2 Presets Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Presets",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      },
+      "post": {
+        "operationId": "create_preset_v2_presets_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePreset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Preset V2 Presets Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Preset",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      }
+    },
+    "/v2/presets/{preset_id}": {
+      "get": {
+        "operationId": "get_preset_v2_presets__preset_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Preset V2 Presets  Preset Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Preset",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      },
+      "patch": {
+        "operationId": "update_preset_v2_presets__preset_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePreset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Preset V2 Presets  Preset Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Preset",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      }
+    },
+    "/v2/presets/{preset_id}/archive": {
+      "post": {
+        "operationId": "archive_preset_v2_presets__preset_id__archive_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Archive Preset V2 Presets  Preset Id  Archive Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Archive Preset",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      }
+    },
+    "/v2/presets/{preset_id}/revisions": {
+      "get": {
+        "operationId": "list_preset_revisions_v2_presets__preset_id__revisions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Preset Revisions V2 Presets  Preset Id  Revisions Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Preset Revisions",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      },
+      "post": {
+        "operationId": "create_preset_revision_v2_presets__preset_id__revisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePresetRevision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Preset Revision V2 Presets  Preset Id  Revisions Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Preset Revision",
+        "tags": [
+          "v2",
+          "v2-processing-presets"
+        ]
+      }
+    },
+    "/v2/processing-populations": {
+      "post": {
+        "operationId": "submit_population_v2_processing_populations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitPopulationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Submit Population V2 Processing Populations Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit Population",
+        "tags": [
+          "v2",
+          "v2-processing-populations"
+        ]
+      }
+    },
+    "/v2/processing-populations/preview": {
+      "post": {
+        "operationId": "preview_population_v2_processing_populations_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PopulationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Preview Population V2 Processing Populations Preview Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Population",
+        "tags": [
+          "v2",
+          "v2-processing-populations"
+        ]
+      }
+    },
+    "/v2/processing-populations/{submission_id}": {
+      "get": {
+        "operationId": "get_population_v2_processing_populations__submission_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "submission_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Submission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "child_after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Child After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "child_limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Child Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Population V2 Processing Populations  Submission Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Population",
+        "tags": [
+          "v2",
+          "v2-processing-populations"
+        ]
+      }
+    },
+    "/v2/processing-populations/{submission_id}/cancel": {
+      "post": {
+        "operationId": "cancel_population_v2_processing_populations__submission_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "submission_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Submission Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Cancel Population V2 Processing Populations  Submission Id  Cancel Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Population",
+        "tags": [
+          "v2",
+          "v2-processing-populations"
+        ]
+      }
+    },
     "/v2/processing-runs": {
       "post": {
         "operationId": "submit_run_v2_processing_runs_post",
@@ -3636,6 +9463,205 @@
         ]
       }
     },
+    "/v2/recipe-products/checkpoints/{checkpoint_id}": {
+      "get": {
+        "operationId": "list_checkpoint_products_v2_recipe_products_checkpoints__checkpoint_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "checkpoint_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Checkpoint Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Role"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_key",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 512,
+              "title": "After Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 48,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Checkpoint Products",
+        "tags": [
+          "v2",
+          "v2-recipe-products"
+        ]
+      }
+    },
+    "/v2/recipe-products/checkpoints/{checkpoint_id}/image": {
+      "get": {
+        "operationId": "get_product_image_v2_recipe_products_checkpoints__checkpoint_id__image_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "checkpoint_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Checkpoint Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Product Image",
+        "tags": [
+          "v2",
+          "v2-recipe-products"
+        ]
+      }
+    },
+    "/v2/recipe-products/jobs/{job_id}": {
+      "get": {
+        "operationId": "list_job_frames_v2_recipe_products_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_frame",
+            "required": false,
+            "schema": {
+              "default": -1,
+              "minimum": -1,
+              "title": "After Frame",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Job Frames",
+        "tags": [
+          "v2",
+          "v2-recipe-products"
+        ]
+      }
+    },
     "/v2/resolve/{record_id}": {
       "get": {
         "operationId": "resolve_v2_resolve__record_id__get",
@@ -3676,6 +9702,312 @@
         "summary": "Resolve",
         "tags": [
           "v2"
+        ]
+      }
+    },
+    "/v2/selections": {
+      "get": {
+        "operationId": "list_selections_v2_selections_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrozenObservationSelectionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Selections",
+        "tags": [
+          "v2",
+          "v2 selections"
+        ]
+      }
+    },
+    "/v2/selections/observations": {
+      "post": {
+        "operationId": "freeze_observations_v2_selections_observations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FreezeObservationSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrozenObservationSelection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Freeze Observations",
+        "tags": [
+          "v2",
+          "v2 selections"
+        ]
+      }
+    },
+    "/v2/selections/{selection_id}": {
+      "get": {
+        "operationId": "get_selection_v2_selections__selection_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "selection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Selection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrozenObservationSelection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Selection",
+        "tags": [
+          "v2",
+          "v2 selections"
+        ]
+      }
+    },
+    "/v2/selections/{selection_id}/geometry-export": {
+      "get": {
+        "operationId": "geometry_export_v2_selections__selection_id__geometry_export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "selection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Selection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Geometry Export",
+        "tags": [
+          "v2",
+          "v2 selection products"
+        ]
+      }
+    },
+    "/v2/selections/{selection_id}/geometry-summary": {
+      "get": {
+        "operationId": "geometry_summary_v2_selections__selection_id__geometry_summary_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "selection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Selection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrozenSelectionGeometrySummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Geometry Summary",
+        "tags": [
+          "v2",
+          "v2 selection products"
+        ]
+      }
+    },
+    "/v2/selections/{selection_id}/items": {
+      "get": {
+        "operationId": "selection_items_v2_selections__selection_id__items_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "selection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Selection Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_position",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After Position"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 250,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrozenObservationSelectionItemPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Selection Items",
+        "tags": [
+          "v2",
+          "v2 selections"
         ]
       }
     }

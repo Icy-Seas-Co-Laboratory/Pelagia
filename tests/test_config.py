@@ -166,7 +166,7 @@ def test_core_config_loads_packaged_defaults_without_local_config():
     assert config.artifacts.plugins.builtin_enabled is True
     assert config.artifacts.plugins.local_path.as_posix() == ".pelagia/plugins"
     assert config.artifacts.plugins.metadata_filename == "metadata.toml"
-    assert config.processing.video_ingest.n_tile == 4
+    assert config.processing.video_ingest.n_tile == 1
     assert config.processing.video_ingest.prefer_software_decode is True
     assert config.processing.video_ingest.opencv_threads == 1
     assert config.processing.video_ingest.decoder_threads == 1
@@ -189,7 +189,7 @@ def test_core_config_loads_packaged_defaults_without_local_config():
     assert config.processing.roi_filter.min_perimeter is None
     assert config.processing.roi_filter.min_area is None
     assert config.processing.roi_recording.padding == 50
-    assert config.processing.roi_recording.small_roi_encoding == "zstd"
+    assert config.processing.roi_recording.small_roi_encoding == "jpg"
     assert config.processing.roi_recording.large_roi_encoding == "jpg"
     assert config.processing.roi_recording.large_roi_min_pixels == 1_000
     assert config.processing.roi_recording.roi_quality == 75

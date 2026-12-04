@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from functools import wraps
+from inspect import signature
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import numpy as np
 
 from ..domain import DetectionRecord, FrameRecord
 from ._logging import log_processing_event, processing_core_logger
+from .array_records import array_backed_candidates
 from .defaults import default_processing_config
 from .detection_recording import (
     build_candidate_detection_record,
@@ -18,8 +21,12 @@ from .detection_recording import (
 from .frame_model import FrameData
 from .frame_preprocess import as_grayscale_array, preprocess_frame_for_segmentation
 from .frame_threshold import calculate_threshold_mask, effective_foreground_intensity_threshold
-from .mask_augmentation import as_binary_mask, augment_mask
-from .roi_assembly import assemble_candidate_rois
+from .mask_augmentation import (
+    as_binary_mask,
+    augment_mask,
+    normalize_mask_augmentation_layers,
+)
+from .roi_assembly import CandidateRoi, assemble_candidate_rois
 from .roi_filter import should_store_roi_payload
 from .timing import measure_phase
 
@@ -38,6 +45,27 @@ class ThresholdFrameResult:
     threshold_mask: np.ndarray
     stage_durations_ms: dict[str, float]
     metadata: dict[str, Any]
+
+
+@dataclass(slots=True)
+class SegmentFrameIntermediates:
+    """Optional array-level capture from the production segmentation path.
+
+    This is an output adapter, not an alternate segmentation implementation.
+    Callers that need an in-memory pipeline can retain the exact arrays and ROI
+    candidates used to construct the returned ``DetectionRecord`` objects.
+    """
+
+    source_frame: FrameData | None = None
+    processed_frame: FrameData | None = None
+    gray: np.ndarray | None = None
+    threshold_mask: np.ndarray | None = None
+    augmented_mask: np.ndarray | None = None
+    assembled_candidates: list[CandidateRoi] = field(default_factory=list)
+    recording_policy: dict[str, Any] = field(default_factory=dict)
+    payload_eligibility: list[bool] = field(default_factory=list)
+    stage_counts: dict[str, int] = field(default_factory=dict)
+    stage_durations_ms: dict[str, float] = field(default_factory=dict)
 
 
 def _frame_metadata_value(frame: FrameData, key: str, default: Any = None) -> Any:
@@ -102,6 +130,7 @@ def live_detection_candidate_wrapper(
     max_field_value: int | float | None = None,
     mask_augmentation_enabled: bool | None = None,
     mask_augmentation_steps: list[str] | tuple[str, ...] | None = None,
+    mask_augmentation_layers: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
     roi_assembly_method: str | None = None,
     roi_assembly_connectivity: int | None = None,
     min_area: int | float | None = None,
@@ -207,6 +236,7 @@ def live_detection_candidate_wrapper(
             crop_h=crop_h,
             mask_augmentation_enabled=mask_augmentation_enabled,
             mask_augmentation_steps=mask_augmentation_steps,
+            mask_augmentation_layers=mask_augmentation_layers,
             roi_assembly_method=roi_assembly_method,
             roi_assembly_connectivity=roi_assembly_connectivity,
             min_area=min_area,
@@ -434,7 +464,7 @@ def threshold_frame(
     )
 
 
-def segment_frame(
+def segment_frame_in_memory(
     frame: FrameData,
     *,
     frame_record: FrameRecord | None = None,
@@ -485,6 +515,7 @@ def segment_frame(
     max_field_value: int | float | None = None,
     mask_augmentation_enabled: bool | None = None,
     mask_augmentation_steps: list[str] | tuple[str, ...] | None = None,
+    mask_augmentation_layers: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
     roi_assembly_method: str | None = None,
     roi_assembly_connectivity: int | None = None,
     min_area: int | float | None = None,
@@ -509,11 +540,21 @@ def segment_frame(
     store_roi_payload_min_height: int | float | None = None,
     store_roi_payload_min_width_plus_height: int | float | None = None,
     always_store_mask: bool | None = None,
-    encode_payloads: bool = True,
+    encode_payloads: bool = False,
     max_detections: int | None = None,
+    intermediates: SegmentFrameIntermediates | None = None,
     context: Any = None,
 ) -> list[DetectionRecord]:
-    """Segment one frame into connected-component ROI detection records."""
+    """Segment one loaded frame into array-backed records without codecs or storage.
+
+    ``encode_payloads`` is retained for signature compatibility and is ignored.
+    Durable/legacy serialization belongs to the caller at the I/O boundary.
+    """
+    if frame.data is None:
+        raise ValueError("In-memory segmentation requires an already loaded frame array.")
+    encode_payloads = False
+    if intermediates is None:
+        intermediates = SegmentFrameIntermediates()
     started = time.perf_counter()
     configuration_started = time.perf_counter()
     with measure_phase("segmentation.configuration_load"):
@@ -552,6 +593,11 @@ def segment_frame(
             if mask_augmentation_steps is None
             else [str(step) for step in mask_augmentation_steps]
         )
+    )
+    resolved_mask_augmentation_layers = (
+        None
+        if mask_augmentation_layers is None
+        else normalize_mask_augmentation_layers(mask_augmentation_layers)
     )
     resolved_roi_assembly_method = (
         assembly_defaults.method if roi_assembly_method is None else roi_assembly_method
@@ -697,6 +743,7 @@ def segment_frame(
         "crop_h": resolved_crop_h,
         "mask_augmentation_enabled": bool(resolved_mask_augmentation_enabled),
         "mask_augmentation_steps": resolved_mask_augmentation_steps,
+        "mask_augmentation_layers": resolved_mask_augmentation_layers,
         "dilate_kernel_w": resolved_dilate_kernel_w,
         "dilate_kernel_h": resolved_dilate_kernel_h,
         "dilate_iterations": resolved_dilate_iterations,
@@ -803,6 +850,7 @@ def segment_frame(
         with measure_phase("segmentation.mask_augmentation"):
             augmented_mask = augment_mask(
                 threshold_mask,
+                layers=resolved_mask_augmentation_layers,
                 enabled=bool(resolved_mask_augmentation_enabled),
                 steps=resolved_mask_augmentation_steps,
                 dilate_kernel_size=(int(resolved_dilate_kernel_w), int(resolved_dilate_kernel_h)),
@@ -885,11 +933,29 @@ def segment_frame(
                             else "seed_inferred"
                         ),
                         "mask_augmentation_steps": resolved_mask_augmentation_steps,
+                        "mask_augmentation_layers": resolved_mask_augmentation_layers,
                         "payloads_encoded": bool(encode_payloads),
                     },
                 )
             )
         stage_durations_ms["roi_recording"] = (time.perf_counter() - stage_started) * 1000
+        intermediates.recording_policy = {
+            "roi_encoding": resolved_roi_encoding,
+            "small_roi_encoding": resolved_small_roi_encoding,
+            "large_roi_encoding": resolved_large_roi_encoding,
+            "large_roi_min_pixels": int(resolved_large_roi_min_pixels),
+            "roi_quality": int(resolved_roi_quality),
+            "mask_encoding": resolved_mask_encoding,
+            "always_store_mask": bool(resolved_always_store_mask),
+        }
+        intermediates.payload_eligibility = [
+            should_store_roi_payload(
+                candidate, min_area=resolved_store_roi_payload_min_area,
+                min_width=resolved_store_roi_payload_min_width,
+                min_height=resolved_store_roi_payload_min_height,
+                min_width_plus_height=resolved_store_roi_payload_min_width_plus_height,
+            ) for candidate in candidates
+        ]
         stage_metadata = {
             "stage_counts": {
                 "threshold_foreground_pixels": int(np.count_nonzero(threshold_mask)),
@@ -916,6 +982,17 @@ def segment_frame(
             "processed_frame_shape": list(gray.shape),
             "bbox_coordinate_space": "processed_frame_with_frame_bbox_offset",
         }
+        if intermediates is not None:
+            # Copy mutable arrays at the adapter boundary so later stages cannot
+            # mutate production-local buffers or the caller's immutable source.
+            intermediates.source_frame = source_frame
+            intermediates.processed_frame = frame
+            intermediates.gray = np.array(gray, copy=True, order="C")
+            intermediates.threshold_mask = np.array(threshold_mask, copy=True, order="C")
+            intermediates.augmented_mask = np.array(augmented_mask, copy=True, order="C")
+            intermediates.assembled_candidates = list(candidates)
+            intermediates.stage_counts = dict(stage_metadata["stage_counts"])
+            intermediates.stage_durations_ms = dict(stage_metadata["stage_durations_ms"])
         for record in roi_records:
             record.metadata.update(stage_metadata)
     except Exception as exc:
@@ -967,4 +1044,34 @@ def segment_frame(
         logger="pelagia.processing.detection_candidate",
         core_logger=_CORE_LOGGER,
     )
-    return roi_records
+    return array_backed_candidates(
+        roi_records, candidates, gray, frame_x=int(frame.bbox_x), frame_y=int(frame.bbox_y),
+    )
+
+
+@wraps(segment_frame_in_memory)
+def segment_frame(*args, **kwargs) -> list[DetectionRecord]:
+    """Legacy call contract over the shared array kernel and serialization adapter."""
+    from .detection_io import encode_candidate_record
+
+    frame = args[0] if args else kwargs.get("frame")
+    if frame is not None and frame.data is None:
+        frame.update(frame.read())
+    encode_payloads = kwargs.pop("encode_payloads", True)
+    capture = kwargs.get("intermediates")
+    if capture is None:
+        capture = SegmentFrameIntermediates()
+        kwargs["intermediates"] = capture
+    records = segment_frame_in_memory(*args, **kwargs)
+    if not encode_payloads:
+        return records
+    return [encode_candidate_record(record, capture.recording_policy, store_roi=eligible)
+            for record, eligible in zip(records, capture.payload_eligibility, strict=True)]
+
+
+# Preserve introspection of the public compatibility signature and its default.
+segment_frame.__name__ = "segment_frame"
+segment_frame.__signature__ = signature(segment_frame_in_memory).replace(parameters=[
+    parameter.replace(default=True) if parameter.name == "encode_payloads" else parameter
+    for parameter in signature(segment_frame_in_memory).parameters.values()
+])

@@ -21,7 +21,7 @@ export function loadBasket(scope: string): string[] {
 	try {
 		const saved = JSON.parse(session()?.getItem(basketKey(scope)) ?? '[]');
 		return Array.isArray(saved)
-			? [...new Set(saved.filter((value): value is string => typeof value === 'string'))].slice(0, 16)
+			? [...new Set(saved.filter((value): value is string => typeof value === 'string'))]
 			: [];
 	} catch {
 		return [];
@@ -29,7 +29,8 @@ export function loadBasket(scope: string): string[] {
 }
 
 export function saveBasket(scope: string, assetIds: string[]): void {
-	session()?.setItem(basketKey(scope), JSON.stringify(assetIds.slice(0, 16)));
+	try { session()?.setItem(basketKey(scope), JSON.stringify(assetIds)); }
+	catch { /* Keep the current in-memory selection if browser storage is full. */ }
 }
 
 export function clearBasket(scope: string): void {

@@ -212,7 +212,8 @@ _PRESET_OPTION_KEYS = {
         "bounded_otsu_max_foreground_fraction", "canny_enabled", "canny_low_threshold", "canny_high_threshold",
         "canny_blur_kernel", "adaptive_block_size", "adaptive_c", "percentile_background_percentile",
         "percentile_min_contrast", "hysteresis_low_threshold", "hysteresis_high_threshold", "hysteresis_connectivity",
-        "sobel_percentile", "sobel_threshold", "sobel_kernel_size", "mask_augmentation_enabled",
+        "sobel_percentile", "sobel_threshold", "sobel_kernel_size", "mask_augmentation_layers",
+        "mask_augmentation_enabled",
         "mask_augmentation_steps", "dilate_kernel_w", "dilate_kernel_h", "dilate_iterations", "erode_kernel_w",
         "erode_kernel_h", "erode_iterations", "open_kernel_w", "open_kernel_h", "open_iterations", "close_kernel_w",
         "close_kernel_h", "close_iterations", "fill_holes", "remove_small_components", "min_component_area",
@@ -396,6 +397,13 @@ class ProcessingSubmissionService:
                 return
             if submission["kind"] == "series":
                 self._dispatch_series_page(submission)
+                return
+            if submission["kind"] == "versioned_population":
+                # Imported lazily to keep the established queue/series module
+                # independent of the v2 versioned refinement service graph.
+                from .processing_populations import ProcessingPopulationService
+
+                ProcessingPopulationService(self.repository).dispatch_claimed(submission)
                 return
             raise ValueError("Unsupported processing submission kind.")
         except Exception as exc:

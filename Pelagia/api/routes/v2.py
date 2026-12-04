@@ -26,17 +26,27 @@ else:
     from ...storage.refinement_generations import RefinementGenerationRepository
     from ...storage.refinement_profile import RefinementProfileRepository
     from ..auth import require_project_manager, require_project_read, require_project_write
-    from . import v2_annotations, v2_imports, v2_observation_images, v2_payload_verification, v2_refinement_products, v2_review_analysis
+    from . import v2_administration, v2_annotations, v2_asset_registrations, v2_explorer, v2_explorer_experiments, v2_imports, v2_observation_images, v2_payload_verification, v2_processing_preparations, v2_processing_presets, v2_processing_populations, v2_refinement_products, v2_recipe_products, v2_review_analysis, v2_selection_products, v2_selections
     from ._common import get_repository
     from ._v2_observation_scope import ObservationScope, validate_observation_scope
 
     router = APIRouter(prefix="/v2", tags=["v2"])
+    router.include_router(v2_administration.router)
+    router.include_router(v2_asset_registrations.router)
+    router.include_router(v2_explorer.router)
+    router.include_router(v2_explorer_experiments.router)
     router.include_router(v2_observation_images.router)
     router.include_router(v2_imports.router)
+    router.include_router(v2_processing_preparations.router)
+    router.include_router(v2_processing_presets.router)
+    router.include_router(v2_processing_populations.router)
     router.include_router(v2_annotations.router)
     router.include_router(v2_refinement_products.router)
+    router.include_router(v2_recipe_products.router)
     router.include_router(v2_payload_verification.router)
     router.include_router(v2_review_analysis.router)
+    router.include_router(v2_selections.router)
+    router.include_router(v2_selection_products.router)
 
     class Capabilities(BaseModel):
         version: Literal[2] = 2
@@ -48,7 +58,21 @@ else:
         project_name: str
         role: str
 
+    class AssetMedia(BaseModel):
+        width_px: int | None = None
+        height_px: int | None = None
+        frame_count: int | None = None
+        frame_rate_hz: float | None = None
+        scan_rate_hz: float | None = None
+        color_mode: str | None = None
+        duration_seconds: float | None = None
+        sha256: str | None = None
+        scan_mode: str | None = None
+        line_scan_axis: str | None = None
+        source_foreground_polarity: str | None = None
+
     class AssetSummary(BaseModel):
+        media: AssetMedia = Field(default_factory=AssetMedia)
         id: UUID
         acquisition_run_id: UUID
         filename: str
@@ -58,9 +82,18 @@ else:
         revision: int | None
         preferred_generation_id: UUID | None
 
+    class AssetKindFacet(BaseModel):
+        kind: str
+        count: int = Field(ge=0)
+
+    class AssetFacets(BaseModel):
+        kinds: list[AssetKindFacet]
+
     class AssetPage(BaseModel):
         assets: list[AssetSummary]
         next_after_id: UUID | None
+        matching_count: int = Field(ge=0)
+        facets: AssetFacets
 
     class SubmitRun(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -253,13 +286,24 @@ else:
     @router.get("/assets", response_model=AssetPage)
     def list_assets(
         request: Request, after_id: UUID | None = None, limit: int = Query(50, ge=1, le=250),
-        preferred_only: bool = False,
+        preferred_only: bool = False, search: str | None = Query(default=None, max_length=256),
+        kind: Literal["video", "image", "image_sequence", "interchange", "telemetry"] | None = None,
+        archived: bool = False,
     ) -> dict:
         project = _project_id(request)
-        rows = RefinementProfileRepository(get_repository(request)).list_assets(
+        rows, matching_count, kind_facets = RefinementProfileRepository(get_repository(request)).query_assets(
             project_id=project, after_id=after_id, limit=limit + 1, preferred_only=preferred_only,
+            search=search, kind=kind, archived=archived,
         )
-        return {"assets": rows[:limit], "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None}
+        from ...services.asset_media import asset_media_summary
+        for row in rows:
+            row["media"] = asset_media_summary(row.pop("media_metadata", {}) or {}, row.pop("checksum", ""), row["kind"])
+        return {
+            "assets": rows[:limit],
+            "next_after_id": rows[limit - 1]["id"] if len(rows) > limit else None,
+            "matching_count": matching_count,
+            "facets": {"kinds": kind_facets},
+        }
 
     @router.post("/processing-runs/preview", response_model=RunPreview)
     def preview_run(request: Request, body: RunPreviewRequest) -> dict[str, Any]:

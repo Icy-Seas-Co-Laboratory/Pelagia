@@ -1,17 +1,18 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount, untrack } from 'svelte';
+	import { untrack } from 'svelte';
+	import UserMenu from '../lib/account/UserMenu.svelte';
+	import ProjectCreateForm, { type ProjectCreationRequest } from '../lib/projects/ProjectCreateForm.svelte';
 	import { getWorkspace, type ConnectionState } from '#lib/workspace.svelte';
 
 	const workspace = getWorkspace();
 	let username = $state('');
 	let password = $state('');
-	let projectKey = $state('');
-	let projectName = $state('');
 	let error = $state('');
 	let busy = $state(false);
 	let showProjectForm = $state(false);
+	let storageEncodings = $state<string[]>([]);
 	let showServerForm = $state(false);
 	let serverName = $state('');
 	let serverAddress = $state('');
@@ -19,8 +20,13 @@
 	let addingServer = $state(false);
 	let probes: AbortController | undefined;
 
-	onMount(() => {
-		if (workspace.project) void openProject(true);
+	const projectChooserRequested = $derived(
+		page.url.searchParams.get('create') === 'project' || page.url.searchParams.get('projects') === 'choose'
+	);
+
+	$effect(() => {
+		if (page.url.searchParams.get('create') === 'project') showProjectForm = true;
+		if (workspace.project && !projectChooserRequested) void openProject(true);
 	});
 
 	$effect(() => {
@@ -31,6 +37,26 @@
 			void workspace.checkConnection(entry.url, scope.signal);
 		}
 		return () => scope.abort();
+	});
+
+	$effect(() => {
+		const client = workspace.client;
+		storageEncodings = [];
+		if (!client) return;
+		const controller = new AbortController();
+		const signal = AbortSignal.any([controller.signal, workspace.signal]);
+		void client.request<unknown>('/system/capabilities', { signal }).then((body) => {
+			if (signal.aborted || !body || typeof body !== 'object') return;
+			const supported = (body as { supported?: unknown }).supported;
+			if (!supported || typeof supported !== 'object') return;
+			const encodings = (supported as { image_encodings?: unknown }).image_encodings;
+			const availability = (supported as { image_codec_availability?: unknown }).image_codec_availability;
+			if (!Array.isArray(encodings) || !availability || typeof availability !== 'object') return;
+			storageEncodings = encodings.filter((encoding): encoding is string =>
+				typeof encoding === 'string' && (availability as Record<string, unknown>)[encoding] === true
+			);
+		}).catch(() => undefined);
+		return () => controller.abort();
 	});
 
 	const connectionLabel: Record<ConnectionState, string> = {
@@ -75,10 +101,14 @@
 		await goto(requested?.startsWith(`${project}/`) ? requested : `${project}/process`, { replace });
 	}
 
-	async function createProject() {
+	async function createProject(request: ProjectCreationRequest) {
 		busy = true; error = '';
 		try {
-			await workspace.createProject(projectKey, projectName);
+			await workspace.createProject(request.project_key, request.project_name, {
+				description: request.description,
+				metadata: request.metadata,
+				storage_settings: request.storage_settings
+			});
 			await openProject();
 		} catch (reason) { error = reason instanceof Error ? reason.message : 'Unable to create the project.'; }
 		finally { busy = false; }
@@ -95,9 +125,10 @@
 </script>
 
 <main class="login-shell">
+	{#if workspace.client}<div class="chooser-account"><UserMenu /></div>{/if}
 	<section class="login-card" aria-labelledby="login-title">
 		<img class="login-brand" src="/brand/pelagia_icon.png" alt="" />
-		{#if workspace.project}
+		{#if workspace.project && !projectChooserRequested}
 			<h1 id="login-title">Opening project…</h1>
 		{:else if workspace.client}
 			<h1 id="login-title">Choose a project</h1>
@@ -114,17 +145,10 @@
 			{:else}
 				<p class="muted">{workspace.canCreateProject ? 'Create a project to open the workspace.' : 'No projects are assigned to this account. Contact your Pelagia administrator for access.'}</p>
 			{/if}
-			{#if error}<p class="form-error" role="alert">{error}</p>{/if}
+			{#if error && !(workspace.canCreateProject && (showProjectForm || !workspace.projects.length))}<p class="form-error" role="alert">{error}</p>{/if}
 			{#if workspace.canCreateProject}
 				{#if showProjectForm || !workspace.projects.length}
-					<form aria-label="Create a project" onsubmit={(event) => { event.preventDefault(); void createProject(); }}>
-						<label>Project key <input bind:value={projectKey} autocomplete="off" required /></label>
-						<label>Project name <span class="optional">optional</span><input bind:value={projectName} /></label>
-						<button disabled={busy}>{busy ? 'Creating…' : 'Create project'}</button>
-						{#if workspace.projects.length}
-							<button type="button" class="quiet" disabled={busy} onclick={() => { showProjectForm = false; }}>Cancel</button>
-						{/if}
-					</form>
+					<ProjectCreateForm onsubmit={createProject} oncancel={workspace.projects.length ? () => { showProjectForm = false; } : undefined} {busy} {error} {storageEncodings} />
 				{:else}
 					<button type="button" class="quiet directory-action" disabled={busy} onclick={() => { showProjectForm = true; error = ''; }}>New project</button>
 				{/if}
@@ -169,6 +193,7 @@
 </main>
 
 <style>
+	.chooser-account { position: absolute; right: 1rem; top: 1rem; }
 	.server-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--wb-space-2); margin-top: 1.45rem; }
 	.server-picker { display: grid; gap: .35rem; min-width: 0; }
 	select { width: 100%; min-width: 0; }

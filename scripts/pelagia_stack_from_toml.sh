@@ -292,7 +292,7 @@ config_rows = {
     ),
     "video_ingest_n_tile": scalar(
         video_ingest.get("n_tile"),
-        os.environ.get("PELAGIA_VIDEO_INGEST_N_TILE", "4"),
+        os.environ.get("PELAGIA_VIDEO_INGEST_N_TILE", "1"),
     ),
     "video_ingest_prefer_software_decode": bool_text(
         video_ingest.get(

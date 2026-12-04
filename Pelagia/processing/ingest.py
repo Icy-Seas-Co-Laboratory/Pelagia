@@ -103,10 +103,23 @@ def _emit_ingest_progress(
     progress_callback({"event": event, **payload})
 
 
-def _estimated_tile_count(source_frame_count: int, n_tile: int) -> int | None:
-    if source_frame_count < 1 or n_tile < 1:
+def _require_full_frame_ingest(n_tile: int | None) -> int:
+    """Resolve the retired tiling option without reviving legacy config values."""
+    if n_tile is None:
+        return 1
+    try:
+        resolved = int(n_tile)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("n_tile must be 1; input-frame tiling has been retired.") from exc
+    if resolved != 1:
+        raise ValueError("n_tile must be 1; input-frame tiling has been retired.")
+    return 1
+
+
+def _estimated_stored_frame_count(source_frame_count: int) -> int | None:
+    if source_frame_count < 1:
         return None
-    return (source_frame_count + n_tile - 1) // n_tile
+    return source_frame_count
 
 
 def _open_ffmpeg_capture_with_options(
@@ -453,6 +466,7 @@ def ingest(
     frame_stored_callback: IngestFrameStoredCallback | None = None,
 ) -> list[dict[str, Any]]:
     """Generic direct-ingest dispatcher for a single registered source."""
+    _require_full_frame_ingest(n_tile)
     sources = discover_ingest_sources(input_path, recursive=recursive)
     if not sources:
         return []
@@ -466,6 +480,7 @@ def ingest(
     if source.kind == AssetKind.INTERCHANGE.value:
         return ingest_interchange_dataset(
             source.path,
+            n_tile=1,
             context=context,
             run_id=run_id,
             asset_id=asset_id,
@@ -577,11 +592,10 @@ def ingest_interchange_dataset(
     expected_shard_start_index: int | None = None,
     expected_shard_frame_count: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Import an archive, preserving encoded payloads when frames are not tiled."""
+    """Import an archive one source frame at a time, preserving encoded payloads."""
     from pelagia_interchange import Dataset, FrameStatus
 
-    if n_tile < 1:
-        raise ValueError("n_tile must be >= 1.")
+    _require_full_frame_ingest(n_tile)
     root = Path(dataset_path).expanduser().resolve()
     dataset = Dataset.open(root)
     if expected_dataset_uuid is not None and str(dataset.manifest.dataset_uuid) != expected_dataset_uuid:
@@ -664,60 +678,16 @@ def ingest_interchange_dataset(
     stored_frames: list[dict[str, Any]] = []
     skipped = 0
     processed = 0
-    tile_frames: list[tuple[np.ndarray, dict[str, Any], str, datetime | None, int, int, str]] = []
-    # Reserve each shard's manifest frame-index range for its derived tiles.
-    # This keeps indexes stable when shard jobs finish in any order while
-    # preserving consecutive tile indexes within a shard for field windows.
-    tile_number = shard_offsets[shard_uuid] - 1 if shard_uuid is not None else 0
-
-    def store_tile() -> None:
-        nonlocal tile_number
-        if not tile_frames:
-            return
-        first, last = tile_frames[0], tile_frames[-1]
-        tile_number += 1
-        image = np.ascontiguousarray(np.vstack([member[0] for member in tile_frames]))
-        tile_metadata = dict(last[1])
-        tile_metadata["frame_index"] = tile_number
-        tile_metadata["interchange"] = {
-            **last[1]["interchange"],
-            "tile_frames": [member[1]["interchange"] for member in tile_frames],
-        }
-        stored_row = store_frame(
-            FrameData(
-                sourcePath=str(root), filename=last[2], frameNumber=last[5],
-                data=image, tileNumber=tile_number,
-                sourceFrameStart=first[5], sourceFrameEnd=last[5],
-                frameType="interchange", timestamp=last[3],
-                width=image.shape[1], height=image.shape[0], metadata=tile_metadata,
-            ),
-            context=context,
-        )
-        stored_frames.append(stored_row)
-        if frame_stored_callback is not None:
-            frame_stored_callback({**stored_row, "interchange_source_file_id": first[4]}, image)
-        _emit_ingest_progress(progress_callback, "frame_stored", {
-            "source_path": str(root), "source_frame_count": total,
-            "source_frames_read": processed, "stored_frame_count": len(stored_frames),
-            "frame_index": tile_number, "filename": last[2],
-            "source_frame_start": first[5], "source_frame_end": last[5],
-            "encoded_payload_passthrough": False,
-        })
-        tile_frames.clear()
-
     for shard, reader in dataset.iter_shards(shard=shard_uuid):
         shard_start_index = shard_offsets[str(shard["shard_uuid"])]
         shard_frames_read = 0
         stream_name = str(shard.get("stream_name") or shard.get("stream_uuid") or "camera")
         stream_uuid = shard.get("stream_uuid")
-        stream_key = str(stream_uuid or stream_name)
         for interchange_frame in reader.iter_frames():
             shard_frames_read += 1
             processed += 1
             record = interchange_frame.record
             if record.status is not FrameStatus.VALID or record.encoded_bytes is None:
-                if tile_frames:
-                    store_tile()
                 skipped += 1
                 _emit_ingest_progress(progress_callback, "frame_skipped", {
                     "source_path": str(root), "source_frame_count": total,
@@ -788,22 +758,6 @@ def ingest_interchange_dataset(
                     },
                 },
             }
-            if n_tile > 1:
-                tile_image = convert_frame_to_grayscale(image)
-                source_number = int(record.source_frame_number)
-                source_id = int(record.source_file_id)
-                if tile_frames and (
-                    tile_frames[-1][4] != source_id
-                    or tile_frames[-1][5] + 1 != source_number
-                    or tile_frames[-1][6] != stream_key
-                    or tile_frames[-1][0].shape[1] != tile_image.shape[1]
-                    or tile_frames[-1][0].dtype != tile_image.dtype
-                ):
-                    store_tile()
-                tile_frames.append((tile_image, frame_metadata, source_filename, captured_at, source_id, source_number, stream_key))
-                if len(tile_frames) == n_tile:
-                    store_tile()
-                continue
             try:
                 normalized_codec = normalize_image_encoding(codec)
             except ValueError:
@@ -842,11 +796,6 @@ def ingest_interchange_dataset(
             })
         if shard_frames_read != int(shard["frame_count"]):
             raise ValueError(f"Interchange shard {shard['shard_uuid']} frame count differs from its manifest.")
-        if tile_frames:
-            store_tile()
-
-    if tile_frames:
-        store_tile()
     _emit_ingest_progress(progress_callback, "completed", {
         "source_path": str(root), "source_frame_count": total,
         "source_frames_read": processed, "stored_frame_count": len(stored_frames),
@@ -1088,7 +1037,8 @@ def ingest_video_file(
         if context is not None
         else default_processing_config().preprocessing
     )
-    n_tile = ingest_defaults.n_tile if n_tile is None else n_tile
+    # Do not let a legacy ``n_tile`` config value revive input-frame tiling.
+    n_tile = _require_full_frame_ingest(n_tile)
     prefer_software_decode = bool(ingest_defaults.prefer_software_decode)
     opencv_threads = max(
         1,
@@ -1112,8 +1062,6 @@ def ingest_video_file(
     apply_mask = preprocessing_defaults.apply_mask if apply_mask is None else apply_mask
     mask_path = preprocessing_defaults.mask_path if mask_path is None else mask_path
 
-    if n_tile < 1:
-        raise ValueError("n_tile must be >= 1.")
     if adaptive_background_period < 1:
         raise ValueError("adaptive_background_period must be >= 1.")
 
@@ -1199,7 +1147,7 @@ def ingest_video_file(
 
     fps = float(video.get(cv2.CAP_PROP_FPS) or 0.0)
     source_frame_count = max(0, int(video.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
-    estimated_tile_count = _estimated_tile_count(source_frame_count, int(n_tile))
+    estimated_tile_count = _estimated_stored_frame_count(source_frame_count)
     start_timestamp = parse_filename_timestamp_utc(filename)
     if start_timestamp is not None:
         frame_metadata["source_timestamp_utc"] = start_timestamp.isoformat()
@@ -1237,46 +1185,45 @@ def ingest_video_file(
         },
     )
 
-    frame_buffer = []
     stored_frames = []
     n = 1
-    tile_number = 1
 
-    def store_tile(tile: np.ndarray, source_start: int, source_end: int, *, partial_tile: bool = False) -> None:
-        nonlocal tile_number
+    def store_source_frame(frame: np.ndarray) -> None:
+        nonlocal n
+        with measure_phase("ingest.grayscale"):
+            frame = convert_frame_to_grayscale(frame)
+        source_frame_number = n
         stored_row = store_frame(
             FrameData(
                 sourcePath=source_path,
                 filename=filename,
-                frameNumber=source_end,
-                data=tile,
-                tileNumber=tile_number,
-                sourceFrameStart=source_start,
-                sourceFrameEnd=source_end,
+                frameNumber=source_frame_number,
+                data=frame,
+                tileNumber=source_frame_number,
+                sourceFrameStart=source_frame_number,
+                sourceFrameEnd=source_frame_number,
                 frameType="line",
-                timestamp=timestamp_for_frame(start_timestamp, fps, source_end),
+                timestamp=timestamp_for_frame(start_timestamp, fps, source_frame_number),
                 metadata=frame_metadata.copy(),
             ),
             context=context,
         )
         stored_frames.append(stored_row)
         if frame_stored_callback is not None:
-            frame_stored_callback(stored_row, tile)
+            frame_stored_callback(stored_row, frame)
         event_payload = {
             "filename": filename,
-            "tile_number": tile_number,
-            "source_frame_start": source_start,
-            "source_frame_end": source_end,
+            "tile_number": source_frame_number,
+            "source_frame_start": source_frame_number,
+            "source_frame_end": source_frame_number,
             "stored_tile_count": len(stored_frames),
         }
-        if partial_tile:
-            event_payload["partial_tile"] = True
-        if partial_tile or tile_number == 1 or tile_number % _PROGRESS_LOG_TILE_INTERVAL == 0:
+        if source_frame_number == 1 or source_frame_number % _PROGRESS_LOG_TILE_INTERVAL == 0:
             _log_database_event(
                 context,
                 "debug",
                 "video_ingest.tile_stored",
-                "Video ingest final tile stored" if partial_tile else "Video ingest tile stored",
+                "Video ingest frame stored",
                 run_id=run_id,
                 asset_id=asset_id,
                 payload=event_payload,
@@ -1289,37 +1236,11 @@ def ingest_video_file(
                 "fps": fps,
                 "source_frame_count": source_frame_count,
                 "estimated_tile_count": estimated_tile_count,
-                "source_frames_read": source_end,
+                "source_frames_read": source_frame_number,
                 **event_payload,
             },
         )
-        tile_number += 1
-
-    def store_source_frame(frame: np.ndarray) -> None:
-        nonlocal frame_buffer, n
-        with measure_phase("ingest.grayscale"):
-            frame = convert_frame_to_grayscale(frame)
-        frame_buffer.append(frame)
-        if len(frame_buffer) == n_tile:
-            source_start = n - len(frame_buffer) + 1
-            source_end = n
-            # Multi-frame tiles are stacked vertically to preserve the legacy line-scan layout.
-            with measure_phase("ingest.tile_assembly"):
-                tile = np.vstack(frame_buffer)
-            store_tile(tile, source_start, source_end)
-            frame_buffer = []
         n += 1
-
-    def flush_partial_tile() -> None:
-        nonlocal frame_buffer
-        if not frame_buffer:
-            return
-        source_start = n - len(frame_buffer)
-        source_end = n - 1
-        with measure_phase("ingest.tile_assembly"):
-            tile = np.vstack(frame_buffer)
-        store_tile(tile, source_start, source_end, partial_tile=True)
-        frame_buffer = []
 
     try:
         while video.isOpened():
@@ -1366,7 +1287,6 @@ def ingest_video_file(
                 frame_callback=store_source_frame,
                 decoder_threads=decoder_threads,
             )
-            flush_partial_tile()
             fallback_completed_payload = {
                 **ingest_payload,
                 "ffmpeg_frames_read": ffmpeg_frames_read,
@@ -1389,7 +1309,6 @@ def ingest_video_file(
                 fallback_completed_payload,
             )
 
-        flush_partial_tile()
         if n == 1:
             raise ValueError(
                 f"Decoded zero frames from video: {input_path}. "

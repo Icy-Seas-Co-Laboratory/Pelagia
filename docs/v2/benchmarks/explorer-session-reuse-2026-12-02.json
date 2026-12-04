@@ -1,0 +1,171 @@
+{
+  "schema": "pelagia.explorer-session-reuse-characterization.v1",
+  "date": "2026-12-02",
+  "classification": "synthetic bounded characterization; not production-scale acceptance",
+  "environment": {
+    "platform": "macOS-26.7.3-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.12.2",
+    "opencv": "4.13.0",
+    "numpy": "2.4.6",
+    "logical_cpu_count": 16,
+    "physical_cpu_count": 16,
+    "total_memory_bytes": 137438953472
+  },
+  "fixture": {
+    "format": "uint8 BMP",
+    "content": "bright isolated squares on black",
+    "source_scan_mode": "area_scan",
+    "source_foreground_polarity": "bright",
+    "refinement_method": "identity",
+    "sizes": [512, 1024, 2048],
+    "requested_candidate_counts": [16, 64, 256]
+  },
+  "sequence": [
+    "cold_full",
+    "refinement_only_edit",
+    "segmentation_edit",
+    "upstream_preprocessing_view",
+    "full_reuse_after_upstream_view"
+  ],
+  "timing_semantics": "wall_ms is request start through bounded response. algorithm_timings_ms are the timings attached to the returned scientific artifact; on cache hits they describe artifact production and are not cache-lookup latency.",
+  "rss_semantics": "worker_rss_observed_peak_bytes is polling-based observed process RSS during the request, including interpreter/native allocator/cache residency; it is not an isolated per-operation allocation or a guaranteed peak.",
+  "measurement_note": "The three upstream_preprocessing_view rows were repeated with the same fixture and preceding edit sequence after the final response-visibility filter was applied; other rows are from the initial bounded run.",
+  "records": [
+    {
+      "size_px": 512, "requested_candidate_count": 16, "step": "cold_full",
+      "wall_ms": 433.579, "worker_rss_observed_peak_bytes": 119668736,
+      "response_json_bytes": 45114, "array_bytes": 1095232,
+      "counts": {"recorded_detection_count": 16, "refined_detection_count": 16, "threshold_foreground_pixels": 10000},
+      "algorithm_timings_ms": {"preprocessing": 0.026, "thresholding": 0.624, "roi_assembly": 0.574, "roi_recording": 0.756, "roi_refinement": 0.61},
+      "reuse": {"source": false, "preprocessing": false, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 16, "refinement_rows": 16
+    },
+    {
+      "size_px": 512, "requested_candidate_count": 16, "step": "refinement_only_edit",
+      "wall_ms": 8.494, "worker_rss_observed_peak_bytes": 119767040,
+      "response_json_bytes": 45112, "array_bytes": 1095232,
+      "counts": {"recorded_detection_count": 16, "refined_detection_count": 16, "threshold_foreground_pixels": 10000},
+      "algorithm_timings_ms": {"preprocessing": 0.026, "thresholding": 0.624, "roi_assembly": 0.574, "roi_recording": 0.756, "roi_refinement": 0.493},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": true, "roi_refinement": false},
+      "candidate_rows": 16, "refinement_rows": 16
+    },
+    {
+      "size_px": 512, "requested_candidate_count": 16, "step": "segmentation_edit",
+      "wall_ms": 7.979, "worker_rss_observed_peak_bytes": 121880576,
+      "response_json_bytes": 45113, "array_bytes": 1095232,
+      "counts": {"recorded_detection_count": 16, "refined_detection_count": 16, "threshold_foreground_pixels": 10000},
+      "algorithm_timings_ms": {"preprocessing": 0.026, "thresholding": 0.129, "roi_assembly": 0.512, "roi_recording": 0.576, "roi_refinement": 0.476},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 16, "refinement_rows": 16
+    },
+    {
+      "size_px": 512, "requested_candidate_count": 16, "step": "upstream_preprocessing_view",
+      "wall_ms": 7.974, "worker_rss_observed_peak_bytes": 121487360,
+      "response_json_bytes": 9388, "array_bytes": 1095232,
+      "counts": {},
+      "algorithm_timings_ms": {"preprocessing": 0.027},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 0, "refinement_rows": 0
+    },
+    {
+      "size_px": 512, "requested_candidate_count": 16, "step": "full_reuse_after_upstream_view",
+      "wall_ms": 8.061, "worker_rss_observed_peak_bytes": 122011648,
+      "response_json_bytes": 45111, "array_bytes": 1095232,
+      "counts": {"recorded_detection_count": 16, "refined_detection_count": 16, "threshold_foreground_pixels": 10000},
+      "algorithm_timings_ms": {"preprocessing": 0.026, "thresholding": 0.129, "roi_assembly": 0.512, "roi_recording": 0.576, "roi_refinement": 0.476},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": true, "roi_refinement": true},
+      "candidate_rows": 16, "refinement_rows": 16
+    },
+    {
+      "size_px": 1024, "requested_candidate_count": 64, "step": "cold_full",
+      "wall_ms": 449.875, "worker_rss_observed_peak_bytes": 138412032,
+      "response_json_bytes": 156402, "array_bytes": 4380928,
+      "counts": {"recorded_detection_count": 64, "refined_detection_count": 64, "threshold_foreground_pixels": 40000},
+      "algorithm_timings_ms": {"preprocessing": 0.025, "thresholding": 0.848, "roi_assembly": 1.739, "roi_recording": 2.494, "roi_refinement": 3.098},
+      "reuse": {"source": false, "preprocessing": false, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 64, "refinement_rows": 64
+    },
+    {
+      "size_px": 1024, "requested_candidate_count": 64, "step": "refinement_only_edit",
+      "wall_ms": 23.094, "worker_rss_observed_peak_bytes": 144310272,
+      "response_json_bytes": 156399, "array_bytes": 4380928,
+      "counts": {"recorded_detection_count": 64, "refined_detection_count": 64, "threshold_foreground_pixels": 40000},
+      "algorithm_timings_ms": {"preprocessing": 0.025, "thresholding": 0.848, "roi_assembly": 1.739, "roi_recording": 2.494, "roi_refinement": 3.152},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": true, "roi_refinement": false},
+      "candidate_rows": 64, "refinement_rows": 64
+    },
+    {
+      "size_px": 1024, "requested_candidate_count": 64, "step": "segmentation_edit",
+      "wall_ms": 23.227, "worker_rss_observed_peak_bytes": 167100416,
+      "response_json_bytes": 156400, "array_bytes": 4380928,
+      "counts": {"recorded_detection_count": 64, "refined_detection_count": 64, "threshold_foreground_pixels": 40000},
+      "algorithm_timings_ms": {"preprocessing": 0.025, "thresholding": 0.473, "roi_assembly": 2.648, "roi_recording": 2.539, "roi_refinement": 3.175},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 64, "refinement_rows": 64
+    },
+    {
+      "size_px": 1024, "requested_candidate_count": 64, "step": "upstream_preprocessing_view",
+      "wall_ms": 6.886, "worker_rss_observed_peak_bytes": 165330944,
+      "response_json_bytes": 24887, "array_bytes": 4380928,
+      "counts": {},
+      "algorithm_timings_ms": {"preprocessing": 0.028},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 0, "refinement_rows": 0
+    },
+    {
+      "size_px": 1024, "requested_candidate_count": 64, "step": "full_reuse_after_upstream_view",
+      "wall_ms": 15.791, "worker_rss_observed_peak_bytes": 167149568,
+      "response_json_bytes": 156398, "array_bytes": 4380928,
+      "counts": {"recorded_detection_count": 64, "refined_detection_count": 64, "threshold_foreground_pixels": 40000},
+      "algorithm_timings_ms": {"preprocessing": 0.025, "thresholding": 0.473, "roi_assembly": 2.648, "roi_recording": 2.539, "roi_refinement": 3.175},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": true, "roi_refinement": true},
+      "candidate_rows": 64, "refinement_rows": 64
+    },
+    {
+      "size_px": 2048, "requested_candidate_count": 256, "step": "cold_full",
+      "wall_ms": 534.987, "worker_rss_observed_peak_bytes": 213008384,
+      "response_json_bytes": 589489, "array_bytes": 17523712,
+      "counts": {"recorded_detection_count": 256, "refined_detection_count": 256, "threshold_foreground_pixels": 160000},
+      "algorithm_timings_ms": {"preprocessing": 0.026, "thresholding": 2.69, "roi_assembly": 6.593, "roi_recording": 10.912, "roi_refinement": 34.467},
+      "reuse": {"source": false, "preprocessing": false, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 256, "refinement_rows": 256
+    },
+    {
+      "size_px": 2048, "requested_candidate_count": 256, "step": "refinement_only_edit",
+      "wall_ms": 89.215, "worker_rss_observed_peak_bytes": 236191744,
+      "response_json_bytes": 589485, "array_bytes": 17523712,
+      "counts": {"recorded_detection_count": 256, "refined_detection_count": 256, "threshold_foreground_pixels": 160000},
+      "algorithm_timings_ms": {"preprocessing": 0.026, "thresholding": 2.69, "roi_assembly": 6.593, "roi_recording": 10.912, "roi_refinement": 33.79},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": true, "roi_refinement": false},
+      "candidate_rows": 256, "refinement_rows": 256
+    },
+    {
+      "size_px": 2048, "requested_candidate_count": 256, "step": "segmentation_edit",
+      "wall_ms": 106.422, "worker_rss_observed_peak_bytes": 301187072,
+      "response_json_bytes": 589489, "array_bytes": 17523712,
+      "counts": {"recorded_detection_count": 256, "refined_detection_count": 256, "threshold_foreground_pixels": 160000},
+      "algorithm_timings_ms": {"preprocessing": 0.026, "thresholding": 1.522, "roi_assembly": 4.599, "roi_recording": 8.992, "roi_refinement": 33.873},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 256, "refinement_rows": 256
+    },
+    {
+      "size_px": 2048, "requested_candidate_count": 256, "step": "upstream_preprocessing_view",
+      "wall_ms": 8.246, "worker_rss_observed_peak_bytes": 301891584,
+      "response_json_bytes": 81224, "array_bytes": 17523712,
+      "counts": {},
+      "algorithm_timings_ms": {"preprocessing": 0.035},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": false, "roi_refinement": false},
+      "candidate_rows": 0, "refinement_rows": 0
+    },
+    {
+      "size_px": 2048, "requested_candidate_count": 256, "step": "full_reuse_after_upstream_view",
+      "wall_ms": 38.509, "worker_rss_observed_peak_bytes": 301285376,
+      "response_json_bytes": 589487, "array_bytes": 17523712,
+      "counts": {"recorded_detection_count": 256, "refined_detection_count": 256, "threshold_foreground_pixels": 160000},
+      "algorithm_timings_ms": {"preprocessing": 0.026, "thresholding": 1.522, "roi_assembly": 4.599, "roi_recording": 8.992, "roi_refinement": 33.873},
+      "reuse": {"source": true, "preprocessing": true, "segmentation": true, "roi_refinement": true},
+      "candidate_rows": 256, "refinement_rows": 256
+    }
+  ]
+}

@@ -198,7 +198,7 @@ def roi_refinement_capabilities(
             ],
             "model_selection": [
                 _field("method", "Refinement Method", "enum", options=["heuristic_edge_v1", "heuristic_v2", "heuristic_v3", "oracle", "identity"], default=defaults.default_method),
-                _field("model_ref", "Oracle Model", "enum", options=model_refs, config_section="oracle"),
+                _field("model_ref", "Oracle Model", "enum", options=model_refs, config_section="oracle", nullable=True),
             ],
             "heuristic_edge": [
                 _field("heuristic_gradient_percentile", "Strong Gradient Percentile", "number", minimum=0, maximum=100, step=1, config_section="processing.roi_refinement"),
@@ -235,7 +235,7 @@ def roi_refinement_capabilities(
             "residual_discovery": [
                 _field("residual_discovery_enabled", "Residual Discovery", "boolean", config_section="processing.roi_refinement"),
                 _field("residual_max_iterations", "Residual Max Iterations", "integer", minimum=1, step=1, config_section="processing.roi_refinement"),
-                _field("residual_roi_assembly_method", "Residual Assembly Method", "enum", options=["connected_components", "contours"], config_section="processing.roi_refinement"),
+                _field("residual_roi_assembly_method", "Residual Assembly Method", "enum", options=["connected_components", "contours"], config_section="processing.roi_refinement", nullable=True),
                 _field("residual_roi_assembly_connectivity", "Residual Assembly Connectivity", "enum", options=[4, 8], config_section="processing.roi_refinement"),
                 _field("residual_min_area", "Residual Min Area", "nullable-number", minimum=0, step=1, config_section="processing.roi_refinement"),
                 _field("residual_min_width", "Residual Min Width", "nullable-number", minimum=0, step=1, config_section="processing.roi_refinement"),
@@ -337,6 +337,7 @@ def _field(
     default: Any = None,
     config_section: str | None = None,
     request_field_name: str | None = None,
+    nullable: bool = False,
 ) -> dict[str, Any]:
     field: dict[str, Any] = {
         "key": key,
@@ -346,6 +347,8 @@ def _field(
     }
     if config_section is not None:
         field["config_section"] = config_section
+    if nullable:
+        field["nullable"] = True
     if options is not None:
         field["options"] = options
     if minimum is not None:

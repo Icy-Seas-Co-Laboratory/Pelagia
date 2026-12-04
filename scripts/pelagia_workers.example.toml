@@ -38,7 +38,8 @@ root_path_import_dir = "./data/import"
 allowed_root_paths = []
 
 [processing.video_ingest]
-n_tile = 4
+# Input-frame tiling is retired; retain this compatibility setting at 1.
+n_tile = 1
 # Ask OpenCV/FFmpeg to avoid hardware decode paths for formats like AV1.
 prefer_software_decode = true
 # Keep each worker single-threaded; increase after benchmarking worker concurrency.

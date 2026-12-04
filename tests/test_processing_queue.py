@@ -497,6 +497,10 @@ def test_series_resolves_recognized_preset_settings_into_stage_options():
                 "minFieldValue": 25, "cropEnabled": True,
                 "framePayloadKind": "preprocessed", "applyPreprocessing": False,
                 "thresholdMethod": "manual", "manualThreshold": 100,
+                "maskAugmentationLayers": [{
+                    "id": "grow-1", "operation": "dilate", "enabled": True,
+                    "parameters": {"kernel_w": 3, "kernel_h": 3, "iterations": 1},
+                }],
                 "minWidth": 12, "padding": 50, "unrecognized": "ignored",
                 "refinementModelKind": "identity", "refinementMaxIterations": 4, "refinementDryRun": True,
             }},
@@ -508,6 +512,10 @@ def test_series_resolves_recognized_preset_settings_into_stage_options():
     assert repository.steps[1]["options"] == {
         "min_field_value": 25, "crop_enabled": True, "threshold_method": "manual",
         "manual_threshold": 100, "frame_payload_kind": "preprocessed", "apply_preprocessing": False,
+        "mask_augmentation_layers": [{
+            "id": "grow-1", "operation": "dilate", "enabled": True,
+            "parameters": {"kernel_w": 3, "kernel_h": 3, "iterations": 1},
+        }],
         "min_width": 12, "padding": 20,
     }
     assert repository.steps[2]["options"] == {"method": "identity", "max_iterations": 4}

@@ -76,10 +76,18 @@ REQUIRED_SCHEMA_TABLES = (
     "processing_submission_jobs",
     "processing_runs",
     "processing_run_targets",
+    "processing_presets",
+    "processing_preset_revisions",
+    "explorer_experiments",
+    "explorer_experiment_revisions",
     "refinement_generations",
     "refinement_run_results",
     "refinement_generation_inputs",
     "versioned_refined_rois",
+    "processing_recipe_checkpoints",
+    "processing_recipe_products",
+    "scientific_selections",
+    "scientific_selection_observations",
     "preferred_refinement_revisions",
     "project_processing_status_snapshots",
     "frame_processing_status",
@@ -2927,7 +2935,7 @@ class PostgresRepository:
         *,
         exclude_frame_id: str | None = None,
     ) -> int:
-        clauses = [
+        frame_clauses = [
             """
             (
                 kvstore_hash = %s
@@ -2941,15 +2949,33 @@ class PostgresRepository:
         ]
         params: list[Any] = [payload_ref] * 6
         if exclude_frame_id is not None:
-            clauses.append("id <> %s")
+            frame_clauses.append("id <> %s")
             params.append(exclude_frame_id)
+        params.extend([payload_ref] * 6)
         with self.connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     f"""
-                    SELECT COUNT(*) AS count
-                    FROM {self.schema}.frames
-                    WHERE {' AND '.join(clauses)}
+                    SELECT
+                        (
+                            SELECT COUNT(*)
+                            FROM {self.schema}.frames
+                            WHERE {' AND '.join(frame_clauses)}
+                        )
+                        + (
+                            SELECT COUNT(*)
+                            FROM {self.schema}.processing_recipe_checkpoints checkpoints
+                            WHERE checkpoints.input_binding->>'payload_ref' = %s
+                               OR checkpoints.input_binding#>>'{{source,payload_ref}}' = %s
+                               OR checkpoints.result_metadata#>>'{{recipe_manifest,corrections,background,payload_ref}}' = %s
+                               OR checkpoints.result_metadata#>>'{{recipe_manifest,corrections,mask,payload_ref}}' = %s
+                               OR checkpoints.result_metadata#>>'{{recipe_manifest,mask,payload_ref}}' = %s
+                        )
+                        + (
+                            SELECT COUNT(*)
+                            FROM {self.schema}.processing_recipe_products products
+                            WHERE products.descriptor->>'payload_ref' = %s
+                        ) AS count
                     """,
                     tuple(params),
                 )
@@ -8930,8 +8956,11 @@ class PostgresRepository:
         different canonical input is deliberately an error rather than a
         surprising second submission.
         """
-        if kind not in {"queue", "series"}:
-            raise ValueError("Processing submission kind must be 'queue' or 'series'.")
+        if kind not in {"queue", "series", "versioned_population"}:
+            raise ValueError(
+                "Processing submission kind must be 'queue', 'series', or "
+                "'versioned_population'."
+            )
         resolved_project_id = self._required_project_id(project_id, "create_processing_submission")
         canonical_value = _canonical_submission_request(json_ready(dict(request)))
         canonical_request = json.dumps(canonical_value, sort_keys=True, separators=(",", ":"))
@@ -9380,16 +9409,41 @@ class PostgresRepository:
         """Make combined submission status terminal after every linked job is terminal."""
         with self.connect() as connection:
             with connection.cursor() as cursor:
+                # Preparation roots enqueue bounded segmentation successors
+                # only after extraction commits. Attach materialized children
+                # before deciding that a population has completed.
+                cursor.execute(
+                    f"""INSERT INTO {self.schema}.processing_submission_jobs (submission_id, job_id)
+                    SELECT population.submission_id, dispatch.child_job_id
+                    FROM {self.schema}.processing_job_dispatches dispatch
+                    JOIN {self.schema}.processing_population_assets population
+                      ON population.child_job_id = dispatch.parent_job_id
+                    JOIN {self.schema}.processing_submissions submission
+                      ON submission.id = population.submission_id
+                    WHERE dispatch.child_job_id IS NOT NULL
+                      AND submission.status = 'processing'
+                      AND submission.kind = 'versioned_population'
+                    ON CONFLICT (submission_id, job_id) DO NOTHING"""
+                )
                 cursor.execute(
                     f"""WITH oldest AS (
                         SELECT id, planning_finished_at
                         FROM {self.schema}.processing_submissions
-                        WHERE status = 'processing' AND kind = 'queue'
+                        WHERE status = 'processing' AND kind IN ('queue', 'versioned_population')
                         ORDER BY planning_finished_at, id LIMIT %s
                     ), candidates AS (
                         SELECT oldest.id,
                                COUNT(DISTINCT jobs.id) FILTER (WHERE jobs.status IN ('queued','leased','working','paused')) AS active,
-                               COUNT(DISTINCT jobs.id) FILTER (WHERE jobs.status IN ('failed','dead_lettered','cancelled')) AS failed
+                               COUNT(DISTINCT jobs.id) FILTER (WHERE jobs.status IN ('failed','dead_lettered','cancelled')) AS failed,
+                               COALESCE((SELECT COUNT(*) FROM {self.schema}.processing_population_assets population
+                                         WHERE population.submission_id = oldest.id
+                                           AND population.state = 'blocked'), 0) AS blocked,
+                               COALESCE((SELECT COUNT(*)
+                                         FROM {self.schema}.processing_population_assets population
+                                         JOIN {self.schema}.processing_job_dispatches dispatch
+                                           ON dispatch.parent_job_id = population.child_job_id
+                                         WHERE population.submission_id = oldest.id
+                                           AND dispatch.status = 'pending'), 0) AS pending_dispatches
                         FROM oldest
                         JOIN {self.schema}.processing_submission_jobs submission_jobs ON submission_jobs.submission_id = oldest.id
                         JOIN {self.schema}.processing_jobs jobs ON jobs.id = submission_jobs.job_id
@@ -9397,14 +9451,18 @@ class PostgresRepository:
                         HAVING COUNT(DISTINCT jobs.id) FILTER (WHERE jobs.status IN ('queued','leased','working','paused')) = 0
                     )
                     UPDATE {self.schema}.processing_submissions submissions
-                    SET status = CASE WHEN candidates.failed > 0 THEN 'failed' ELSE 'succeeded' END,
-                        error = CASE WHEN candidates.failed > 0 THEN 'One or more processing jobs failed or were cancelled.' ELSE NULL END,
+                    SET status = CASE WHEN candidates.failed > 0 OR candidates.blocked > 0 THEN 'failed' ELSE 'succeeded' END,
+                        error = CASE
+                            WHEN candidates.failed > 0 THEN 'One or more processing jobs failed or were cancelled.'
+                            WHEN candidates.blocked > 0 THEN 'One or more frozen population members were blocked.'
+                            ELSE NULL END,
                         progress = progress || jsonb_build_object(
-                            'phase', CASE WHEN candidates.failed > 0 THEN 'failed' ELSE 'complete' END,
+                            'phase', CASE WHEN candidates.failed > 0 OR candidates.blocked > 0 THEN 'failed' ELSE 'complete' END,
                             'more_jobs_being_prepared', false,
                             'waiting_for_submission_id', NULL
                         ), finished_at = NOW()
                     FROM candidates WHERE submissions.id = candidates.id
+                      AND candidates.pending_dispatches = 0
                     RETURNING submissions.id""",
                     (min(max(1, int(limit)), 1000),),
                 )
@@ -9482,6 +9540,28 @@ class PostgresRepository:
                         (submission_id, resolved_project_id),
                     )
                     return cursor.fetchone()
+                # Stop not-yet-materialized preparation successors and attach
+                # already-materialized children before cancelling jobs. This
+                # keeps cancellation scoped to the population's owned chains.
+                cursor.execute(
+                    f"""INSERT INTO {self.schema}.processing_submission_jobs (submission_id, job_id)
+                    SELECT population.submission_id, dispatch.child_job_id
+                    FROM {self.schema}.processing_population_assets population
+                    JOIN {self.schema}.processing_job_dispatches dispatch
+                      ON dispatch.parent_job_id = population.child_job_id
+                    WHERE population.submission_id = %s AND dispatch.child_job_id IS NOT NULL
+                    ON CONFLICT (submission_id, job_id) DO NOTHING""",
+                    (submission_id,),
+                )
+                cursor.execute(
+                    f"""UPDATE {self.schema}.processing_job_dispatches dispatch
+                    SET status = 'cancelled', error_message = %s, updated_at = NOW()
+                    FROM {self.schema}.processing_population_assets population
+                    WHERE population.submission_id = %s
+                      AND dispatch.parent_job_id = population.child_job_id
+                      AND dispatch.status = 'pending'""",
+                    (reason or "processing_population_cancelled", submission_id),
+                )
                 cursor.execute(
                     f"""UPDATE {self.schema}.processing_jobs jobs
                     SET status = 'cancelled', control_reason = %s, finished_at = NOW(), updated_at = NOW(),
@@ -11888,6 +11968,8 @@ class PostgresRepository:
                 try:
                     cursor.execute(f"DELETE FROM {self.schema}.processing_jobs {where} RETURNING *", tuple(params))
                 except psycopg.IntegrityError as exc:
+                    if exc.diag.constraint_name == "processing_recipe_checkpoints_job_id_project_id_fkey":
+                        raise ValueError("A selected job is part of retained processing recipe history.") from exc
                     if exc.diag.constraint_name != "refinement_generations_job_fkey":
                         raise
                     raise ValueError("A selected job is part of retained refinement history.") from exc

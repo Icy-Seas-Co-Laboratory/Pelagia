@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import hashlib
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from Pelagia.config import CoreConfig
+from Pelagia.domain import FrameRecord
+from Pelagia.processing.frame_codec import encode_array_payload
+from Pelagia.services.processing_recipe_io import ProcessingRecipeIOError, plan_frame_recipe
+
+
+class Store:
+    def __init__(self, payloads):
+        self.payloads = payloads
+        self.reads = 0
+
+    def get_store(self, key):
+        self.reads += 1
+        return self.payloads[key]
+
+
+class Repository:
+    def __init__(self, frame):
+        self.frame = frame
+
+    def get_project(self, project_id):
+        return {"id": project_id, "settings": {}}
+
+    def get_frame_record(self, frame_id, *, project_id):
+        return self.frame if frame_id == self.frame.id and project_id == "project-1" else None
+
+
+def context_for(frame, store):
+    return SimpleNamespace(config=CoreConfig(), repository=Repository(frame), kvstore=store, for_project=lambda _project: SimpleNamespace(kvstore=store))
+
+
+def test_plan_freezes_typed_source_policy_and_one_time_payload_hash() -> None:
+    image = np.arange(16, dtype=np.uint8).reshape(4, 4)
+    payload, encoding, format_name = encode_array_payload(image, "png")
+    frame = FrameRecord(
+        id="frame-1", run_id="run-1", asset_id="asset-1", frame_index=0, width=4, height=4,
+        preview_thumbhash=b"", kvstore_hash="opaque-source", payload_ref="opaque-source",
+        payload_encoding=encoding, payload_format=format_name, payload_dtype=image.dtype.str,
+        payload_shape=list(image.shape), metadata={"source_foreground_polarity": "dark"},
+    )
+    store = Store({"opaque-source": payload})
+
+    manifest = plan_frame_recipe(
+        context_for(frame, store), "project-1", "frame-1",
+        {"preprocessing": {"correction_mode": "none"}},
+        storage_overrides={"frame_encoding": "png"},
+    )
+
+    assert manifest["version"] == "pelagia-frame-recipe-io-v1"
+    assert manifest["source_binding"]["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert manifest["storage_policy"]["frame"]["encoding"] == "png"
+    assert store.reads == 1
+
+
+def test_plan_refuses_legacy_untyped_source_payload() -> None:
+    frame = FrameRecord(
+        id="frame-1", run_id="run-1", asset_id="asset-1", frame_index=0, width=4, height=4,
+        preview_thumbhash=b"", kvstore_hash="legacy", payload_ref="legacy", metadata={},
+    )
+    with pytest.raises(ProcessingRecipeIOError, match="untyped legacy"):
+        plan_frame_recipe(
+            context_for(frame, Store({"legacy": b"ignored"})), "project-1", "frame-1",
+            {"preprocessing": {"correction_mode": "none"}},
+        )
+
+
+def test_candidate_product_metadata_preserves_zero_crop_origin_and_measurements():
+    from Pelagia.domain import DetectionRecord
+    from Pelagia.services.processing_recipe_io import _candidate_metadata
+
+    record = DetectionRecord(
+        run_id="run", frame_id="frame", roi_index=3,
+        bbox_x=2, bbox_y=3, bbox_w=4, bbox_h=5,
+        crop_bbox_x=0, crop_bbox_y=0, crop_bbox_w=8, crop_bbox_h=9,
+        area=14, perimeter=16, major_axis_length=5, minor_axis_length=4,
+        min_gray_value=20, mean_gray_value=60, roi_payload=None,
+        metadata={"payloads_encoded": False, "roi_payload_stored": False, "stage_durations_ms": {"x": 2}},
+    )
+    metadata = _candidate_metadata(record)
+    assert metadata["bbox"] == [2, 3, 4, 5]
+    assert metadata["crop_bbox"] == [0, 0, 8, 9]
+    assert metadata["measurements"]["area"] == 14
+    assert metadata["measurements"]["min_gray_value"] == 20
+    assert metadata["record_metadata"] == {}

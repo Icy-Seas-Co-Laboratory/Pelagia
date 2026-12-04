@@ -1,6 +1,7 @@
 """Persist and retrieve frame payloads across the KVStore and PostgreSQL."""
 
 import json
+import hashlib
 import time
 from datetime import datetime
 from typing import Any, Sequence
@@ -214,6 +215,8 @@ def store_frame(
                     "kvstore_encoding": kvstore_encoding,
                     "kvstore_format": kvstore_format,
                     "kvstore_quality": None if stored_quality is None else int(stored_quality),
+                    "payload_sha256": hashlib.sha256(payload).hexdigest(),
+                    "payload_byte_count": len(payload),
                     "dtype": str(array.dtype),
                     "shape": list(array.shape),
                     "width": width,
@@ -470,6 +473,8 @@ def _prepare_preprocessed_payload(
                 "kvstore_encoding": kvstore_encoding,
                 "kvstore_format": kvstore_format,
                 "kvstore_quality": storage_settings.frame_quality,
+                "payload_sha256": hashlib.sha256(payload).hexdigest(),
+                "payload_byte_count": len(payload),
                 "dtype": str(array.dtype),
                 "shape": list(array.shape),
                 "frame_variant": "preprocessed",

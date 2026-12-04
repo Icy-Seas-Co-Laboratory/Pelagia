@@ -51,6 +51,7 @@
 	let scale = $state(1);
 	let viewportWidth = $state(0);
 	let preferenceReady = $state(false);
+	let selectionAnchor = $state<string | null>(null);
 
 	const scalePercent = $derived(Math.round(scale * 100));
 	const hasDimensions = $derived(observations.some(hasSourceDimensions));
@@ -89,10 +90,41 @@
 		oninspect(observation.id);
 	}
 
+	function tileClick(id: string, event: MouseEvent): void {
+		if (event.shiftKey) {
+			if (event.detail === 1) onselect(id, 'range', rangeAnchor(id));
+			return;
+		}
+		selectionAnchor = id;
+	}
+
+	function tileSelect(id: string, event: MouseEvent): void {
+		if (event.shiftKey) return;
+		selectionAnchor = id;
+		onselect(id, 'toggle');
+	}
+
+	function rangeAnchor(id: string): string {
+		if (!selectionAnchor || !observations.some((observation) => observation.id === selectionAnchor)) selectionAnchor = id;
+		return selectionAnchor;
+	}
+
+	function galleryClick(event: MouseEvent): void {
+		const tile = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-observation-id]');
+		const id = tile?.dataset.observationId;
+		if (id) tileClick(id, event);
+	}
+
+	function rangeClicks(node: HTMLDivElement): { destroy: () => void } {
+		node.addEventListener('click', galleryClick);
+		return { destroy: () => node.removeEventListener('click', galleryClick) };
+	}
+
 	function focusByKeyboard(id: string, event: KeyboardEvent): void {
 		if (event.key === ' ') {
 			event.preventDefault();
-			onselect(id, event.shiftKey ? 'range' : 'toggle');
+			if (event.shiftKey) onselect(id, 'range', rangeAnchor(id));
+			else { selectionAnchor = id; onselect(id, 'toggle'); }
 			return;
 		}
 		let next = Math.max(0, indexOf(id));
@@ -101,12 +133,17 @@
 		else return;
 		event.preventDefault();
 		const target = observations[next];
-		if (event.shiftKey) onselect(target.id, 'range', id);
+		if (event.shiftKey) onselect(target.id, 'range', rangeAnchor(id));
+		else selectionAnchor = target.id;
 		onfocus(target.id);
 		document.getElementById(tileDomId(target.id))?.focus();
 	}
 
 	function tileDomId(id: string): string { return `observation-tile-${id}`; }
+
+	$effect(() => {
+		if (selectionAnchor && !observations.some((observation) => observation.id === selectionAnchor)) selectionAnchor = null;
+	});
 
 	function captureAnchor(): Anchor | null {
 		if (!host) return null;
@@ -172,13 +209,13 @@
 	{/if}
 	<!-- The region owns scrolling, including when it receives keyboard focus. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div bind:this={host} use:resize role="region" tabindex="0" aria-label="Scrollable ROI gallery" class="scroll-region">
+	<div bind:this={host} use:resize use:rangeClicks role="region" tabindex="0" aria-label="Scrollable ROI gallery" class="scroll-region">
 		<div class:original-layout={mode === 'original'} class:normalize-layout={mode === 'normalize'} class="tiles" style:--viewport-width={`${viewportWidth}px`} style:--widest-tile={`${widestTile}px`} style:--fit-tile={`${150 * scale}px`}>
 			{#each observations as observation (observation.id)}
 				{@const size = displaySize(observation)}
 				{@const normalized = normalizeSize(observation)}
-				<div class:original-tile={mode === 'original'} class:normalize-tile={mode === 'normalize'} class="tile-shell" style={mode === 'original' ? `width:${size.width + 2}px; height:${size.height + 2}px` : mode === 'normalize' ? `width:${normalized.width + 2}px` : undefined}>
-					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} imageStageHeight={mode === 'normalize' ? normalized.height : undefined} annotationLabel={showAnnotations ? observation.current_annotation?.label_name : undefined} annotationStatus={showAnnotations ? observation.current_annotation?.status : undefined} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onfocus={() => onfocus(observation.id)} onselect={(event) => onselect(observation.id, event.shiftKey ? 'range' : 'toggle')} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
+				<div data-observation-id={observation.id} class:original-tile={mode === 'original'} class:normalize-tile={mode === 'normalize'} class="tile-shell" style={mode === 'original' ? `width:${size.width + 2}px; height:${size.height + 2}px` : mode === 'normalize' ? `width:${normalized.width + 2}px` : undefined}>
+					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} imageStageHeight={mode === 'normalize' ? normalized.height : undefined} annotationLabel={showAnnotations ? observation.current_annotation?.label_name : undefined} annotationStatus={showAnnotations ? observation.current_annotation?.status : undefined} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onfocus={() => onfocus(observation.id)} onselect={(event) => tileSelect(observation.id, event)} oninspect={() => inspect(observation)} onnavigate={(event) => focusByKeyboard(observation.id, event)} />
 					{#if (mode === 'original' && size.fallback) || (mode === 'normalize' && normalized.fallback)}<span class="dimension-fallback">dimensions unavailable</span>{/if}
 				</div>
 			{/each}

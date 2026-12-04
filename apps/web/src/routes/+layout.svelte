@@ -23,6 +23,7 @@
 	});
 	$effect(() => {
 		document.documentElement.dataset.theme = workspace.theme;
+		document.documentElement.dataset.textSize = workspace.textSize;
 	});
 </script>
 

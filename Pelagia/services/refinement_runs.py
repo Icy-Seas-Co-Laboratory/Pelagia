@@ -20,12 +20,15 @@ import numpy as np
 
 from ..storage.postgres import PostgresRepository
 from ..storage.processing_runs import ProcessingRunRepository, _uuid
+from .asset_preparation import AssetPreparationService
 
 
 VERSIONED_REFINEMENT_PIPELINE_VERSION = "versioned_roi_refinement.v1"
 MAX_VERSIONED_REFINEMENT_ASSETS = 16
-MAX_VERSIONED_REFINEMENT_CANDIDATES_PER_ASSET = 1_000
-MAX_VERSIONED_REFINEMENT_REFERENCE_BYTES_PER_ASSET = 64 * 1024 * 1024
+VERSIONED_REFINEMENT_SNAPSHOT_PAGE_SIZE = 256
+MAX_VERSIONED_REFINEMENT_REFERENCE_BYTES_PER_INPUT = 64 * 1024 * 1024
+MAX_VERSIONED_REFINEMENT_DECODED_BYTES_PER_INPUT = 64 * 1024 * 1024
+MAX_VERSIONED_REFINEMENT_MANIFEST_BYTES_PER_ASSET = 16 * 1024 * 1024
 _POLICIES = frozenset({"complete", "experiment", "refresh", "reprocess"})
 _CONTENT_HASH = re.compile(r"[0-9a-f]{64}\Z")
 _LOSSLESS_ARRAY_ENCODINGS = {
@@ -98,33 +101,36 @@ def _fingerprint(*, project_id: UUID, asset_id: UUID, inputs: Sequence[dict[str,
         "pipeline_version": VERSIONED_REFINEMENT_PIPELINE_VERSION,
         "project_id": str(project_id),
         "asset_id": str(asset_id),
-        "inputs": [
-            {
-                "candidate_id": str(row["candidate_id"]),
-                "frame_id": str(row["frame_id"]),
-                "record": row["record"],
-                "roi_payload_ref": row["roi_payload_ref"],
-                "mask_payload_ref": row["mask_payload_ref"],
-            }
-            for row in inputs
-        ],
+        "inputs": [_frozen_input_identity(row) for row in inputs],
     }
     return hashlib.sha256(b"pelagia-refinement-generation:v1\0" + _canonical_json(snapshot)).hexdigest()
+
+
+def _frozen_input_identity(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the exact persisted identity used by fingerprints and manifests."""
+    return {
+        "candidate_id": str(row["candidate_id"]),
+        "frame_id": str(row["frame_id"]),
+        "record": row["record"],
+        "roi_payload_ref": row["roi_payload_ref"],
+        "mask_payload_ref": row["mask_payload_ref"],
+    }
 
 
 class RefinementRunService:
     """Create, reuse, and queue immutable versioned refinement generations.
 
-    A submission is intentionally bounded to 16 assets, 1,000 candidate inputs
-    per asset, and 64 MiB of referenced candidate payloads per asset. These
-    limits keep the transaction and resulting worker messages inspectable; an
-    oversized or incompletely-provenanced selection is rejected before a run
-    intent, generation, result mapping, or job can be committed.
+    A submission is intentionally bounded to 16 assets. Each asset's complete
+    candidate population is accepted only while each input's encoded payloads
+    and decoded arrays, plus the complete frozen input manifest, remain within
+    explicit worker resource budgets. Oversized or incompletely-provenanced selections are rejected
+    before a run intent, generation, result mapping, or job can be committed.
     """
 
     def __init__(self, repository: PostgresRepository) -> None:
         self.repository = repository
         self.processing_runs = ProcessingRunRepository(repository)
+        self.asset_preparation = AssetPreparationService(repository)
 
     def submit(
         self,
@@ -162,6 +168,10 @@ class RefinementRunService:
             config["expected_plan_digest"] = expected_plan_digest
         with self.repository.connect() as connection:
             try:
+                # Paging must see one candidate population. If a concurrent
+                # legacy replacement changes a not-yet-visited page, PostgreSQL
+                # aborts this transaction instead of freezing a mixed snapshot.
+                connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 run_id, created = self.processing_runs.freeze(
                     project_id=project,
                     request_id=request,
@@ -305,6 +315,11 @@ class RefinementRunService:
         self, cursor, project: UUID, asset: UUID, *, policy: str, lock: bool,
     ) -> RefinementTargetPlan:
         try:
+            readiness_error = self.asset_preparation.refinement_readiness_error(
+                cursor, project, asset, lock=lock,
+            )
+            if readiness_error is not None:
+                raise ValueError(readiness_error)
             inputs = self._snapshot_inputs(cursor, project, asset, lock=lock)
             if not inputs:
                 self._validate_empty_generation(cursor, project, asset, lock=lock)
@@ -377,79 +392,123 @@ class RefinementRunService:
         self, cursor, project: UUID, asset: UUID, *, lock: bool = True,
     ) -> list[dict[str, Any]]:
         lock_clause = "FOR SHARE OF candidates, frames, assets" if lock else ""
-        cursor.execute(
-            f"""SELECT candidates.id AS candidate_id, candidates.frame_id,
-                       to_jsonb(candidates) AS record,
-                       candidates.roi_payload_ref, candidates.mask_payload_ref,
-                       candidates.roi_payload_bytes, candidates.mask_payload_bytes
-            FROM {self.repository.schema}.detection_candidate candidates
-            JOIN {self.repository.schema}.frames frames
-              ON frames.id = candidates.frame_id
-            JOIN {self.repository.schema}.raw_assets assets
-              ON assets.id = frames.asset_id
-             AND assets.run_id = candidates.run_id
-            WHERE assets.project_id = %s AND assets.id = %s
-            ORDER BY frames.frame_index, candidates.roi_index, candidates.id
-            LIMIT %s
-            {lock_clause}""",
-            (project, asset, MAX_VERSIONED_REFINEMENT_CANDIDATES_PER_ASSET + 1),
-        )
-        rows = cursor.fetchall()
-        if len(rows) > MAX_VERSIONED_REFINEMENT_CANDIDATES_PER_ASSET:
-            raise ValueError(
-                f"Asset {asset} has more than {MAX_VERSIONED_REFINEMENT_CANDIDATES_PER_ASSET} candidate inputs."
-            )
-        total_bytes = 0
-        for row in rows:
-            for field in ("roi_payload_ref", "mask_payload_ref"):
-                reference = row[field]
-                if not isinstance(reference, str) or _CONTENT_HASH.fullmatch(reference) is None:
-                    raise ValueError(
-                        f"Candidate {row['candidate_id']} has no immutable content-addressed {field}."
-                    )
-            roi_bytes = row["roi_payload_bytes"]
-            mask_bytes = row["mask_payload_bytes"]
-            if (
-                roi_bytes is None
-                or mask_bytes is None
-                or roi_bytes < 0
-                or mask_bytes < 0
-            ):
-                raise ValueError(f"Candidate {row['candidate_id']} has incomplete payload provenance.")
-            record = row["record"]
-            for prefix in ("roi", "mask"):
-                encoding = record.get(f"{prefix}_encoding")
-                payload_format = record.get(f"{prefix}_format")
-                if _LOSSLESS_ARRAY_ENCODINGS.get(encoding) != payload_format:
-                    raise ValueError(
-                        f"Candidate {row['candidate_id']} {prefix} input must use raw or zstd array encoding."
-                    )
-                if not _supported_array_dtype(record.get(f"{prefix}_dtype")):
-                    raise ValueError(
-                        f"Candidate {row['candidate_id']} {prefix} input has an unsupported numeric dtype."
-                    )
-                shape = record.get(f"{prefix}_shape")
-                if (
-                    not isinstance(shape, list)
-                    or len(shape) != 2
-                    or any(isinstance(item, bool) or not isinstance(item, int) or item < 1 for item in shape)
-                ):
-                    raise ValueError(
-                        f"Candidate {row['candidate_id']} {prefix} input needs a positive two-dimensional shape."
-                    )
-            crop = tuple(record.get(field) for field in (
-                "crop_bbox_x", "crop_bbox_y", "crop_bbox_w", "crop_bbox_h"
-            ))
-            if not all(isinstance(value, int) for value in crop[:2]) or not all(
-                isinstance(value, int) and value > 0 for value in crop[2:]
-            ):
-                raise ValueError(f"Candidate {row['candidate_id']} has no complete crop provenance.")
-            total_bytes += roi_bytes + mask_bytes
-            if total_bytes > MAX_VERSIONED_REFINEMENT_REFERENCE_BYTES_PER_ASSET:
-                raise ValueError(
-                    f"Asset {asset} candidate payloads exceed "
-                    f"{MAX_VERSIONED_REFINEMENT_REFERENCE_BYTES_PER_ASSET} bytes."
+        rows: list[dict[str, Any]] = []
+        # Brackets and commas make this the exact canonical JSON byte size of
+        # the frozen input array, without constructing a second large object.
+        total_manifest_bytes = 2
+        after: tuple[int, int, UUID] | None = None
+        while True:
+            seek_clause = ""
+            params: list[Any] = [project, asset]
+            if after is not None:
+                seek_clause = (
+                    "AND (frames.frame_index, candidates.roi_index, candidates.id) "
+                    "> (%s, %s, %s)"
                 )
+                params.extend(after)
+            params.append(VERSIONED_REFINEMENT_SNAPSHOT_PAGE_SIZE)
+            cursor.execute(
+                f"""SELECT candidates.id AS candidate_id, candidates.frame_id,
+                           to_jsonb(candidates) AS record,
+                           candidates.roi_payload_ref, candidates.mask_payload_ref,
+                           candidates.roi_payload_bytes, candidates.mask_payload_bytes,
+                           frames.frame_index AS snapshot_frame_index,
+                           candidates.roi_index AS snapshot_roi_index
+                FROM {self.repository.schema}.detection_candidate candidates
+                JOIN {self.repository.schema}.frames frames
+                  ON frames.id = candidates.frame_id
+                JOIN {self.repository.schema}.raw_assets assets
+                  ON assets.id = frames.asset_id
+                 AND assets.run_id = candidates.run_id
+                WHERE assets.project_id = %s AND assets.id = %s
+                  {seek_clause}
+                ORDER BY frames.frame_index, candidates.roi_index, candidates.id
+                LIMIT %s
+                {lock_clause}""",
+                params,
+            )
+            page = cursor.fetchall()
+            if not page:
+                break
+            last = page[-1]
+            after = (
+                int(last["snapshot_frame_index"]),
+                int(last["snapshot_roi_index"]),
+                last["candidate_id"],
+            )
+            for fetched in page:
+                row = dict(fetched)
+                row.pop("snapshot_frame_index")
+                row.pop("snapshot_roi_index")
+                record = row["record"]
+                if not isinstance(record, Mapping):
+                    raise ValueError(f"Candidate {row['candidate_id']} has no frozen input record.")
+                for field in ("roi_payload_ref", "mask_payload_ref"):
+                    reference = row[field]
+                    if not isinstance(reference, str) or _CONTENT_HASH.fullmatch(reference) is None:
+                        raise ValueError(
+                            f"Candidate {row['candidate_id']} has no immutable content-addressed {field}."
+                        )
+                roi_bytes = row["roi_payload_bytes"]
+                mask_bytes = row["mask_payload_bytes"]
+                if (
+                    roi_bytes is None
+                    or mask_bytes is None
+                    or roi_bytes < 0
+                    or mask_bytes < 0
+                ):
+                    raise ValueError(f"Candidate {row['candidate_id']} has incomplete payload provenance.")
+                candidate_decoded_bytes = 0
+                for prefix in ("roi", "mask"):
+                    encoding = record.get(f"{prefix}_encoding")
+                    payload_format = record.get(f"{prefix}_format")
+                    if _LOSSLESS_ARRAY_ENCODINGS.get(encoding) != payload_format:
+                        raise ValueError(
+                            f"Candidate {row['candidate_id']} {prefix} input must use raw or zstd array encoding."
+                        )
+                    if not _supported_array_dtype(record.get(f"{prefix}_dtype")):
+                        raise ValueError(
+                            f"Candidate {row['candidate_id']} {prefix} input has an unsupported numeric dtype."
+                        )
+                    shape = record.get(f"{prefix}_shape")
+                    if (
+                        not isinstance(shape, list)
+                        or len(shape) != 2
+                        or any(isinstance(item, bool) or not isinstance(item, int) or item < 1 for item in shape)
+                    ):
+                        raise ValueError(
+                            f"Candidate {row['candidate_id']} {prefix} input needs a positive two-dimensional shape."
+                        )
+                    candidate_decoded_bytes += int(np.prod(shape, dtype=object)) * np.dtype(
+                        record[f"{prefix}_dtype"]
+                    ).itemsize
+                crop = tuple(record.get(field) for field in (
+                    "crop_bbox_x", "crop_bbox_y", "crop_bbox_w", "crop_bbox_h"
+                ))
+                if not all(isinstance(value, int) for value in crop[:2]) or not all(
+                    isinstance(value, int) and value > 0 for value in crop[2:]
+                ):
+                    raise ValueError(f"Candidate {row['candidate_id']} has no complete crop provenance.")
+                if roi_bytes + mask_bytes > MAX_VERSIONED_REFINEMENT_REFERENCE_BYTES_PER_INPUT:
+                    raise ValueError(
+                        f"Candidate {row['candidate_id']} encoded payloads exceed the per-input limit of "
+                        f"{MAX_VERSIONED_REFINEMENT_REFERENCE_BYTES_PER_INPUT} bytes."
+                    )
+                if candidate_decoded_bytes > MAX_VERSIONED_REFINEMENT_DECODED_BYTES_PER_INPUT:
+                    raise ValueError(
+                        f"Candidate {row['candidate_id']} decoded arrays exceed the per-input limit of "
+                        f"{MAX_VERSIONED_REFINEMENT_DECODED_BYTES_PER_INPUT} bytes."
+                    )
+                manifest_row_bytes = len(_canonical_json(_frozen_input_identity(row)))
+                total_manifest_bytes += manifest_row_bytes + (1 if rows else 0)
+                if total_manifest_bytes > MAX_VERSIONED_REFINEMENT_MANIFEST_BYTES_PER_ASSET:
+                    raise ValueError(
+                        f"Asset {asset} frozen input manifest exceeds "
+                        f"{MAX_VERSIONED_REFINEMENT_MANIFEST_BYTES_PER_ASSET} bytes."
+                    )
+                rows.append(row)
+            if len(page) < VERSIONED_REFINEMENT_SNAPSHOT_PAGE_SIZE:
+                break
         return rows
 
     def _validate_empty_generation(
@@ -509,25 +568,25 @@ class RefinementRunService:
         return row["id"]
 
     def _store_inputs(self, cursor, project: UUID, generation_id: UUID, inputs: Sequence[dict[str, Any]]) -> None:
-        if not inputs:
-            return
-        cursor.executemany(
-            f"""INSERT INTO {self.repository.schema}.refinement_generation_inputs
-            (generation_id, project_id, candidate_id, frame_id, record, roi_payload_ref, mask_payload_ref)
-            VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)""",
-            [
-                (
-                    generation_id,
-                    project,
-                    row["candidate_id"],
-                    row["frame_id"],
-                    json.dumps(row["record"], sort_keys=True, separators=(",", ":")),
-                    row["roi_payload_ref"],
-                    row["mask_payload_ref"],
-                )
-                for row in inputs
-            ],
-        )
+        statement = f"""INSERT INTO {self.repository.schema}.refinement_generation_inputs
+        (generation_id, project_id, candidate_id, frame_id, record, roi_payload_ref, mask_payload_ref)
+        VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)"""
+        for start in range(0, len(inputs), VERSIONED_REFINEMENT_SNAPSHOT_PAGE_SIZE):
+            cursor.executemany(
+                statement,
+                [
+                    (
+                        generation_id,
+                        project,
+                        row["candidate_id"],
+                        row["frame_id"],
+                        json.dumps(row["record"], sort_keys=True, separators=(",", ":")),
+                        row["roi_payload_ref"],
+                        row["mask_payload_ref"],
+                    )
+                    for row in inputs[start:start + VERSIONED_REFINEMENT_SNAPSHOT_PAGE_SIZE]
+                ],
+            )
 
     def _map_result(self, cursor, project: UUID, run_id: UUID, asset: UUID, generation_id: UUID) -> None:
         cursor.execute(

@@ -39,11 +39,11 @@ def test_project_storage_settings_override_global_defaults():
     assert resolved.small_roi_encoding_source == "project"
 
 
-def test_project_without_storage_overrides_uses_jpg_75_and_small_roi_zstd():
+def test_project_without_storage_overrides_uses_uniform_jpg_75_and_zstd_masks():
     resolved = resolve_project_storage_settings(_context({"settings": {}}), "project-1")
 
     assert (resolved.frame_encoding, resolved.frame_quality) == ("jpg", 75)
-    assert (resolved.small_roi_encoding, resolved.large_roi_encoding) == ("zstd", "jpg")
+    assert (resolved.small_roi_encoding, resolved.large_roi_encoding) == ("jpg", "jpg")
     assert (resolved.large_roi_min_pixels, resolved.roi_quality) == (1_000, 75)
     assert resolved.mask_encoding == "zstd"
 
@@ -79,7 +79,7 @@ def test_legacy_project_metadata_remains_a_frame_storage_fallback():
 
     assert resolved.frame_encoding == "raw"
     assert resolved.frame_encoding_source == "legacy-project"
-    assert resolved.small_roi_encoding == "zstd"
+    assert resolved.small_roi_encoding == "jpg"
     assert resolved.large_roi_encoding == "jpg"
 
 

@@ -273,6 +273,17 @@ if APIRouter is not None:
             raise HTTPException(status_code=422, detail="flatfield_axis must be 0 or 1.")
         return axis
 
+    def _require_full_frame_ingest(n_tile: int | None) -> int:
+        """Resolve retired tiling independently of legacy configuration values."""
+        if n_tile is None:
+            return 1
+        if int(n_tile) != 1:
+            raise HTTPException(
+                status_code=422,
+                detail="n_tile must be 1; input-frame tiling has been retired.",
+            )
+        return 1
+
     def _resolved_ingest_defaults(
         request: Request,
         *,
@@ -293,7 +304,7 @@ if APIRouter is not None:
             frame_quality=image_quality,
         )
         return {
-            "n_tile": ingest_defaults.n_tile if n_tile is None else n_tile,
+            "n_tile": _require_full_frame_ingest(n_tile),
             "image_encoding": storage_settings.frame_encoding,
             "image_quality": storage_settings.frame_quality,
             "adaptive_background_subtraction": preprocessing_defaults.adaptive_background_subtraction,
@@ -361,8 +372,7 @@ if APIRouter is not None:
                 else defaults["adaptive_background_period"]
             )
         )
-        if n_tile < 1:
-            raise HTTPException(status_code=422, detail="n_tile must be >= 1.")
+        _require_full_frame_ingest(n_tile)
         if adaptive_background_period < 1:
             raise HTTPException(status_code=422, detail="adaptive_background_period must be >= 1.")
 
@@ -846,8 +856,7 @@ if APIRouter is not None:
             else body.roi_padding
         )
         roi_encoding = body.roi_encoding
-        if n_tile < 1:
-            raise HTTPException(status_code=422, detail="n_tile must be >= 1.")
+        _require_full_frame_ingest(n_tile)
         if adaptive_background_period < 1:
             raise HTTPException(status_code=422, detail="adaptive_background_period must be >= 1.")
 

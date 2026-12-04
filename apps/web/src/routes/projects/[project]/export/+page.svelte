@@ -5,11 +5,16 @@
 	import { reviewSelection } from '#lib/review/observationSelection';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
+	import FrozenGeometryExport from '../../../../lib/review/FrozenGeometryExport.svelte';
+	import TableControls from '../../../../lib/workbench/TableControls.svelte';
+	import WorkspaceRail from '../../../../lib/workbench/WorkspaceRail.svelte';
+	import type { TableColumn, TableSettings } from '../../../../lib/workbench/tablePreferences';
 
 	type Export = { id: string; status: string; created_at: string; artifact_size_bytes?: number | null };
 	type Scope = 'generation' | 'selected';
 	type GeometryIntent = { generation: string; selection: Schema['GeometrySelection'] | null };
 	const workspace = getWorkspace();
+	const frozenSelectionId = $derived(page.url.searchParams.get('selection'));
 	let exports = $state<Export[]>([]);
 	let loading = $state(false);
 	let error = $state('');
@@ -21,7 +26,24 @@
 	let preparing = $state.raw<GeometryIntent | null>(null);
 	let downloading = $state.raw<GeometryIntent | null>(null);
 	let productRequest: AbortController | undefined;
+	let filtersOpen = $state(true);
 	let inspectorOpen = $state(true);
+	const historyColumns: TableColumn[] = [
+		{ id: 'id', label: 'Artifact UUID', required: true }, { id: 'status', label: 'Status' },
+		{ id: 'created', label: 'Created' }, { id: 'size', label: 'Size (bytes)' },
+	];
+	const historySorts = historyColumns.map(({ id, label }) => ({ id, label }));
+	let historyTable = $state<TableSettings>({ columns: ['id', 'status', 'created'], sort: 'created', direction: 'desc' });
+	const orderedExports = $derived.by(() => [...exports].sort((left, right) => {
+		const value = (item: Export): string | number | null => historyTable.sort === 'created' ? Date.parse(item.created_at)
+			: historyTable.sort === 'size' ? item.artifact_size_bytes ?? null : historyTable.sort === 'status' ? item.status : item.id;
+		const a = value(left); const b = value(right);
+		if (a === null || (typeof a === 'number' && !Number.isFinite(a))) return b === null ? left.id.localeCompare(right.id) : 1;
+		if (b === null || (typeof b === 'number' && !Number.isFinite(b))) return -1;
+		const order = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
+		return (order || left.id.localeCompare(right.id)) * (historyTable.direction === 'asc' ? 1 : -1);
+	}));
+	function sortHistory(id: string) { historyTable = { ...historyTable, sort: id, direction: historyTable.sort === id && historyTable.direction === 'asc' ? 'desc' : 'asc' }; }
 
 	$effect(() => { generationId = page.url.searchParams.get('generation') ?? ''; });
 	const generation = $derived(generationId.trim().toLowerCase());
@@ -128,18 +150,43 @@
 <svelte:head><title>Exports · Pelagia</title></svelte:head>
 
 <section class="export-workbench" aria-labelledby="exports-heading">
-<WorkbenchPanes mode="export" bind:inspectorOpen>
+	{#snippet filters()}
+		<WorkspaceRail title="Export workspace" onclose={() => filtersOpen = false}>
+			<h3 class="rail-label">Browse</h3>
+			<nav class="rail-nav" aria-label="Export entities">
+				<a href="#geometry-export-heading" aria-current="page">Refinement geometry</a>
+				<a href="#export-history-heading" onclick={() => inspectorOpen = true}>Previous exports</a>
+			</nav>
+			<h3 class="rail-label">Scope</h3>
+			<div class="rail-scope">
+				{#if frozenSelectionId}<strong>Frozen observation population</strong><span>Durable selection {frozenSelectionId}</span>
+				{:else if validGeneration}<strong>{scope === 'selected' ? 'Selected observations' : 'Whole generation'}</strong><span>Generation {generation}</span>
+				{:else}<strong>Generation not specified</strong><span>Enter a generation UUID in the workspace.</span>{/if}
+			</div>
+			<div class="rail-boundary">
+				<h3 class="rail-label">History boundary</h3>
+				<p>{exports.length} previous exports loaded · server page limit 50. Complete-history filtering is not available in this bounded view.</p>
+			</div>
+		</WorkspaceRail>
+	{/snippet}
+<WorkbenchPanes mode="export" bind:filtersOpen bind:inspectorOpen {filters}>
 	{#snippet inspector()}
 		<section class="history" aria-labelledby="export-history-heading">
 			<div class="section-heading"><h2 id="export-history-heading">Export history</h2><button class="quiet" type="button" aria-label="Close history" onclick={() => inspectorOpen = false}>×</button></div>
 			{#if loading}<p role="status">Loading export history…</p>
 			{:else if error}<p role="alert">{error}</p>
 			{:else if exports.length === 0}<p>This project has no export artifacts.</p>
-			{:else}<table><thead><tr><th scope="col">Artifact UUID</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead><tbody>{#each exports as item (item.id)}<tr><td>{item.id}</td><td>{item.status}</td><td>{new Date(item.created_at).toLocaleString()}</td></tr>{/each}</tbody></table>{/if}
+			{:else}
+				<TableControls columns={historyColumns} preferenceKey="export.history" bind:settings={historyTable} sortOptions={historySorts} scopeLabel="Sort loaded exports" />
+				<div class="history-table"><table aria-label="Export history"><thead><tr>{#each historyTable.columns as id (id)}<th scope="col" aria-sort={historyTable.sort === id ? historyTable.direction === 'asc' ? 'ascending' : 'descending' : undefined}><button class="sort-history" type="button" onclick={() => sortHistory(id)}>{historyColumns.find((column) => column.id === id)?.label}</button></th>{/each}</tr></thead><tbody>{#each orderedExports as item (item.id)}<tr>{#each historyTable.columns as id (id)}<td>{id === 'id' ? item.id : id === 'status' ? item.status : id === 'created' ? new Date(item.created_at).toLocaleString() : item.artifact_size_bytes?.toLocaleString() ?? '—'}</td>{/each}</tr>{/each}</tbody></table></div>
+			{/if}
 		</section>
 	{/snippet}
 	<section class="geometry" aria-labelledby="geometry-export-heading">
-		<header><h1 id="exports-heading">Exports</h1>{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Show history</button>{/if}</header>
+		<header><h1 id="exports-heading">Exports</h1><div class="pane-actions">{#if !filtersOpen}<button class="quiet" type="button" onclick={() => filtersOpen = true}>Open sidebar</button>{/if}{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Show history</button>{/if}</div></header>
+	{#if frozenSelectionId}
+		<FrozenGeometryExport selectionId={frozenSelectionId} />
+	{:else}
 	<h2 id="geometry-export-heading">Refinement geometry</h2>
 	<form onsubmit={(event) => { event.preventDefault(); void preview(); }}>
 		<label>Generation UUID <input bind:value={generationId} required spellcheck="false" /></label>
@@ -166,6 +213,7 @@
 		</table>
 		<button onclick={() => void download()} disabled={downloading === intent}>{downloading === intent ? 'Downloading…' : 'Download geometry ZIP'}</button>
 	{/if}
+	{/if}
 </section>
 </WorkbenchPanes>
 </section>
@@ -177,7 +225,18 @@
 	h1 { margin: 0 0 .35rem; font-size: 1.2rem; }
 	h2 { margin: 0 0 .5rem; font-size: 1rem; }
 	.history { min-width: 0; padding: .65rem .8rem; }
+	.history-table { overflow: auto; margin-top: .5rem; }
+	.history-table th { position: sticky; top: 0; }
+	.sort-history { color: inherit; border: 0; background: transparent; padding: 0; font: inherit; text-align: left; }
 	.section-heading { display: flex; justify-content: space-between; gap: 1rem; align-items: start; } .quiet { color: var(--wb-accent-strong); background: transparent; border: 0; padding: .35rem; font-weight: 650; }
+	.pane-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+	.rail-label { margin: 0 0 .35rem; color: var(--wb-text-secondary); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; }
+	.rail-nav { display: grid; gap: .25rem; margin-bottom: .9rem; }
+	.rail-nav a { padding: .4rem .5rem; border-radius: .3rem; color: inherit; text-decoration: none; }
+	.rail-nav a:hover, .rail-nav a[aria-current='page'] { background: var(--wb-accent-soft); color: var(--wb-accent-strong); }
+	.rail-scope { display: grid; gap: .25rem; margin-bottom: .9rem; overflow-wrap: anywhere; }
+	.rail-scope span, .rail-boundary p { color: var(--wb-text-secondary); font-size: .8rem; }
+	.rail-boundary p { margin: 0; }
 	.geometry form { justify-items: start; margin: .55rem 0 .75rem; }
 	.geometry form > label { width: 100%; }
 	fieldset { display: flex; flex-wrap: wrap; gap: .45rem 1.25rem; width: 100%; margin: 0; padding: .45rem .65rem; border: 1px solid var(--wb-divider); }

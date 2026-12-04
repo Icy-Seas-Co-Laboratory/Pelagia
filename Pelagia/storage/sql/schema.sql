@@ -1076,6 +1076,146 @@ ALTER TABLE {schema}.logs
     ADD CONSTRAINT logs_project_id_fkey
     FOREIGN KEY (project_id) REFERENCES {schema}.projects(id) ON DELETE RESTRICT;
 
+-- Durable Explorer definitions contain normalized recipes and exact source
+-- identities only. Preview arrays and transient products never belong here.
+CREATE TABLE IF NOT EXISTS {schema}.explorer_experiments (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id uuid NOT NULL REFERENCES {schema}.projects(id) ON DELETE RESTRICT,
+    name text NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 120),
+    notes text,
+    current_revision_id uuid,
+    created_by_user_id text,
+    created_by_username text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT NOW(),
+    updated_at timestamptz NOT NULL DEFAULT NOW(),
+    UNIQUE (id, project_id),
+    UNIQUE (project_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS {schema}.explorer_experiment_revisions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    experiment_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    revision_number integer NOT NULL CHECK (revision_number >= 1),
+    definition jsonb NOT NULL CHECK (jsonb_typeof(definition) = 'object'),
+    view_state jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(view_state) = 'object'),
+    definition_hash text NOT NULL CHECK (definition_hash ~ '^[0-9a-f]{64}$'),
+    request_id text CHECK (request_id IS NULL OR length(trim(request_id)) BETWEEN 1 AND 128),
+    created_by_user_id text,
+    created_by_username text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT NOW(),
+    UNIQUE (experiment_id, revision_number),
+    UNIQUE (experiment_id, request_id),
+    UNIQUE (id, experiment_id, project_id),
+    FOREIGN KEY (experiment_id, project_id)
+        REFERENCES {schema}.explorer_experiments(id, project_id) ON DELETE RESTRICT
+);
+
+ALTER TABLE {schema}.explorer_experiments
+    DROP CONSTRAINT IF EXISTS explorer_experiments_current_revision_fkey;
+ALTER TABLE {schema}.explorer_experiments
+    ADD CONSTRAINT explorer_experiments_current_revision_fkey
+    FOREIGN KEY (current_revision_id, id, project_id)
+    REFERENCES {schema}.explorer_experiment_revisions(id, experiment_id, project_id)
+    ON DELETE RESTRICT;
+
+CREATE INDEX IF NOT EXISTS idx_{schema}_explorer_experiment_revisions_history
+    ON {schema}.explorer_experiment_revisions (project_id, experiment_id, revision_number DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_{schema}_explorer_experiment_create_request
+    ON {schema}.explorer_experiment_revisions (project_id, request_id)
+    WHERE request_id IS NOT NULL AND revision_number = 1;
+
+CREATE OR REPLACE FUNCTION {schema}.reject_explorer_experiment_revision_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'explorer experiment revisions are immutable';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS explorer_experiment_revisions_immutable
+    ON {schema}.explorer_experiment_revisions;
+CREATE TRIGGER explorer_experiment_revisions_immutable
+    BEFORE UPDATE OR DELETE ON {schema}.explorer_experiment_revisions
+    FOR EACH ROW EXECUTE FUNCTION {schema}.reject_explorer_experiment_revision_mutation();
+
+-- A generalized in-memory recipe publishes only immutable, content-addressed
+-- product descriptors. Payload bytes are staged and verified before this
+-- lease-fenced metadata transaction.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'processing_jobs_id_project_id_key'
+          AND connamespace = '{schema}'::regnamespace
+    ) THEN
+        ALTER TABLE {schema}.processing_jobs
+            ADD CONSTRAINT processing_jobs_id_project_id_key UNIQUE (id, project_id);
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS {schema}.processing_recipe_checkpoints (
+    id uuid PRIMARY KEY,
+    project_id uuid NOT NULL REFERENCES {schema}.projects(id) ON DELETE RESTRICT,
+    job_id uuid NOT NULL,
+    frame_id uuid NOT NULL REFERENCES {schema}.frames(id) ON DELETE RESTRICT,
+    asset_id uuid NOT NULL REFERENCES {schema}.raw_assets(id) ON DELETE RESTRICT,
+    run_id uuid NOT NULL REFERENCES {schema}.runs(id) ON DELETE RESTRICT,
+    unit_key text NOT NULL CHECK (length(trim(unit_key)) BETWEEN 1 AND 512),
+    recipe_hash text NOT NULL CHECK (length(trim(recipe_hash)) BETWEEN 1 AND 256),
+    publication_fingerprint text NOT NULL CHECK (publication_fingerprint ~ '^[0-9a-f]{64}$'),
+    input_binding jsonb NOT NULL CHECK (jsonb_typeof(input_binding) = 'object'),
+    storage_policy jsonb NOT NULL CHECK (jsonb_typeof(storage_policy) = 'object'),
+    result_metadata jsonb NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(result_metadata) = 'object'),
+    product_count integer NOT NULL CHECK (product_count >= 0),
+    completed_at timestamptz NOT NULL DEFAULT NOW(),
+    created_at timestamptz NOT NULL DEFAULT NOW(),
+    UNIQUE (id, project_id),
+    UNIQUE (project_id, job_id, unit_key),
+    FOREIGN KEY (job_id, project_id)
+        REFERENCES {schema}.processing_jobs(id, project_id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS {schema}.processing_recipe_products (
+    id uuid PRIMARY KEY,
+    project_id uuid NOT NULL REFERENCES {schema}.projects(id) ON DELETE RESTRICT,
+    checkpoint_id uuid NOT NULL,
+    product_key text NOT NULL CHECK (length(trim(product_key)) BETWEEN 1 AND 512),
+    role text NOT NULL CHECK (length(trim(role)) BETWEEN 1 AND 128),
+    descriptor jsonb NOT NULL CHECK (jsonb_typeof(descriptor) = 'object'),
+    metadata jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(metadata) = 'object'),
+    created_at timestamptz NOT NULL DEFAULT NOW(),
+    UNIQUE (checkpoint_id, product_key),
+    FOREIGN KEY (checkpoint_id, project_id)
+        REFERENCES {schema}.processing_recipe_checkpoints(id, project_id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_processing_recipe_checkpoints_project_job
+    ON {schema}.processing_recipe_checkpoints (project_id, job_id, unit_key);
+CREATE INDEX IF NOT EXISTS idx_processing_recipe_checkpoints_project_frame
+    ON {schema}.processing_recipe_checkpoints (project_id, frame_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_processing_recipe_products_project_checkpoint
+    ON {schema}.processing_recipe_products (project_id, checkpoint_id, product_key);
+
+CREATE OR REPLACE FUNCTION {schema}.reject_processing_recipe_product_mutation()
+RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'processing recipe checkpoints and products are immutable';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS processing_recipe_checkpoints_immutable
+    ON {schema}.processing_recipe_checkpoints;
+CREATE TRIGGER processing_recipe_checkpoints_immutable
+    BEFORE UPDATE OR DELETE ON {schema}.processing_recipe_checkpoints
+    FOR EACH ROW EXECUTE FUNCTION {schema}.reject_processing_recipe_product_mutation();
+
+DROP TRIGGER IF EXISTS processing_recipe_products_immutable
+    ON {schema}.processing_recipe_products;
+CREATE TRIGGER processing_recipe_products_immutable
+    BEFORE UPDATE OR DELETE ON {schema}.processing_recipe_products
+    FOR EACH ROW EXECUTE FUNCTION {schema}.reject_processing_recipe_product_mutation();
+
 CREATE INDEX IF NOT EXISTS idx_{schema}_users_username ON {schema}.users (username);
 CREATE INDEX IF NOT EXISTS idx_{schema}_projects_project_key ON {schema}.projects (project_key);
 CREATE INDEX IF NOT EXISTS idx_{schema}_project_memberships_project_id ON {schema}.project_memberships (project_id, role);
@@ -1084,6 +1224,10 @@ CREATE INDEX IF NOT EXISTS idx_{schema}_user_sessions_project_id ON {schema}.use
 CREATE INDEX IF NOT EXISTS idx_{schema}_raw_assets_run_id ON {schema}.raw_assets (run_id);
 CREATE INDEX IF NOT EXISTS idx_{schema}_runs_project_id ON {schema}.runs (project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_{schema}_raw_assets_project_id ON {schema}.raw_assets (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_{schema}_raw_assets_active_project_keyset
+    ON {schema}.raw_assets (project_id, id) WHERE NOT (metadata ? 'asset_archive');
+CREATE INDEX IF NOT EXISTS idx_{schema}_raw_assets_archived_project_keyset
+    ON {schema}.raw_assets (project_id, id) WHERE metadata ? 'asset_archive';
 CREATE INDEX IF NOT EXISTS idx_{schema}_raw_assets_collections ON {schema}.raw_assets USING gin (collections);
 CREATE INDEX IF NOT EXISTS idx_{schema}_frames_asset_id ON {schema}.frames (asset_id, frame_index);
 CREATE INDEX IF NOT EXISTS idx_{schema}_detection_candidate_frame_id ON {schema}.detection_candidate (frame_id);

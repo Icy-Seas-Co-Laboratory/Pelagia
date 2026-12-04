@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field, replace
+from copy import deepcopy
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Protocol
 
 import cv2
@@ -11,7 +12,6 @@ import numpy as np
 
 from ..domain import DetectionRecord
 from .detection_recording import build_candidate_detection_record, component_major_axis_orientation
-from .frame_codec import decode_array_payload, encode_array_payload
 from .frame_model import FrameData
 from .frame_preprocess import as_binary_mask, as_grayscale_array
 from .roi_assembly import assemble_candidate_rois
@@ -172,94 +172,55 @@ class DetectionRefinementResult:
         mask_encoding: str | None = None,
     ) -> DetectionRecord:
         """Return a copy of the candidate record annotated as refined metadata."""
-        if _refined_mask_area(self) <= 0:
-            raise ValueError(
-                f"Refined detection for candidate {_detection_identifier(self.candidate_detection)!r} has an empty mask."
-            )
-        metadata = dict(self.candidate_detection.metadata or {})
-        metadata.update(self.metadata)
-        metadata.update(
-            {
-                "detection_stage": "refined",
-                "mask_kind": "refined",
-                "candidate_detection_id": self.candidate_detection.id,
-                "refinement_method": self.method,
-            }
+        from .detection_io import encode_refinement_record
+        return encode_refinement_record(
+            self, encoding=encoding, quality=quality, mask_encoding=mask_encoding,
         )
-        requested_encoding = encoding or self.candidate_detection.roi_encoding or "png"
-        with measure_phase("refinement.roi_encode"):
-            roi_payload, roi_encoding, roi_format = encode_array_payload(
-                self.roi,
-                requested_encoding,
-                quality=quality,
-            )
-        with measure_phase("refinement.mask_encode"):
-            mask_payload, mask_encoding, mask_format = encode_array_payload(
-                self.refined_mask,
-                mask_encoding or requested_encoding,
-            )
-        with measure_phase("refinement.measurements"):
-            bbox = self.bbox or _mask_bbox_in_frame(
-                self.refined_mask,
-                self.crop_bbox or _detection_crop_bbox(self.candidate_detection),
-            )
-            crop_bbox = self.crop_bbox or _detection_crop_bbox(self.candidate_detection)
-            area, perimeter, major_axis, minor_axis = _mask_measurements(self.refined_mask)
-            min_gray, mean_gray = _gray_stats(self.roi, self.refined_mask)
-            orientation = component_major_axis_orientation(self.refined_mask)
-        metadata.update(
-            {
-                "major_axis_orientation_method": "pca_mask_extent_centroid_direction_v1",
-                "major_axis_orientation_coordinate_system": "image_px_x_right_y_down",
-                "roi_measurements": {
-                    "version": 1,
-                    "area_method": "opencv_external_contours",
-                    "perimeter_method": "opencv_external_contours",
-                },
-            }
+
+
+def refinement_measurements(result: DetectionRefinementResult) -> dict[str, Any]:
+    """Measure a refined result with the production descriptor algorithms.
+
+    The returned values are exactly those written by ``as_detection_record``,
+    but this path performs no payload encoding or storage access.  It is the
+    shared scientific serialization boundary for in-memory previews.
+    """
+    if _refined_mask_area(result) <= 0:
+        raise ValueError(
+            "Refined detection for candidate "
+            f"{_detection_identifier(result.candidate_detection)!r} has an empty mask."
         )
-        return replace(
-            self.candidate_detection,
-            bbox_x=int(bbox[0]),
-            bbox_y=int(bbox[1]),
-            bbox_w=int(bbox[2]),
-            bbox_h=int(bbox[3]),
-            crop_bbox_x=int(crop_bbox[0]),
-            crop_bbox_y=int(crop_bbox[1]),
-            crop_bbox_w=int(crop_bbox[2]),
-            crop_bbox_h=int(crop_bbox[3]),
-            area=float(area),
-            perimeter=float(perimeter),
-            major_axis_length=float(major_axis),
-            minor_axis_length=float(minor_axis),
-            min_gray_value=int(min_gray),
-            mean_gray_value=float(mean_gray),
-            roi_payload=roi_payload,
-            centroid_x=float(crop_bbox[0]) + orientation.centroid_x,
-            centroid_y=float(crop_bbox[1]) + orientation.centroid_y,
-            major_axis_center_x=(
-                None
-                if orientation.major_axis_center_x is None
-                else float(crop_bbox[0]) + orientation.major_axis_center_x
-            ),
-            major_axis_center_y=(
-                None
-                if orientation.major_axis_center_y is None
-                else float(crop_bbox[1]) + orientation.major_axis_center_y
-            ),
-            major_axis_orientation_degrees=orientation.orientation_degrees,
-            major_axis_direction_degrees=orientation.direction_degrees,
-            mask_payload=mask_payload,
-            roi_encoding=roi_encoding,
-            roi_format=roi_format,
-            roi_dtype=str(self.roi.dtype),
-            roi_shape=list(self.roi.shape),
-            mask_encoding=mask_encoding,
-            mask_format=mask_format,
-            mask_dtype=str(self.refined_mask.dtype),
-            mask_shape=list(self.refined_mask.shape),
-            metadata=metadata,
-        )
+    with measure_phase("refinement.measurements"):
+        crop_bbox = result.crop_bbox or _detection_crop_bbox(result.candidate_detection)
+        bbox = result.bbox or _mask_bbox_in_frame(result.refined_mask, crop_bbox)
+        area, perimeter, major_axis, minor_axis = _mask_measurements(result.refined_mask)
+        min_gray, mean_gray = _gray_stats(result.roi, result.refined_mask)
+        orientation = component_major_axis_orientation(result.refined_mask)
+    crop_x, crop_y, _, _ = crop_bbox
+    return {
+        "bbox": tuple(int(value) for value in bbox),
+        "crop_bbox": tuple(int(value) for value in crop_bbox),
+        "area": float(area),
+        "perimeter": float(perimeter),
+        "major_axis_length": float(major_axis),
+        "minor_axis_length": float(minor_axis),
+        "min_gray_value": int(min_gray),
+        "mean_gray_value": float(mean_gray),
+        "centroid_x": float(crop_x) + orientation.centroid_x,
+        "centroid_y": float(crop_y) + orientation.centroid_y,
+        "major_axis_center_x": (
+            None
+            if orientation.major_axis_center_x is None
+            else float(crop_x) + orientation.major_axis_center_x
+        ),
+        "major_axis_center_y": (
+            None
+            if orientation.major_axis_center_y is None
+            else float(crop_y) + orientation.major_axis_center_y
+        ),
+        "major_axis_orientation_degrees": orientation.orientation_degrees,
+        "major_axis_direction_degrees": orientation.direction_degrees,
+    }
 
 
 @dataclass(slots=True)
@@ -304,28 +265,14 @@ class CallableTileRefinementModel:
 
 def decode_detection_roi(detection: DetectionRecord) -> np.ndarray:
     """Decode a stored detection ROI payload into a contiguous numpy array."""
-    if detection.roi_payload is None:
-        raise ValueError("Detection does not include ROI payload data.")
-    metadata = {
-        "array_encoding": detection.roi_encoding,
-        "dtype": detection.roi_dtype,
-        "shape": detection.roi_shape,
-    }
-    return np.ascontiguousarray(decode_array_payload(detection.roi_payload, metadata))
+    from .detection_io import decode_candidate_roi
+    return decode_candidate_roi(detection)
 
 
 def decode_detection_candidate_mask(detection: DetectionRecord, roi: np.ndarray | None = None) -> np.ndarray:
     """Decode the candidate ROI mask, or derive one from non-zero ROI pixels."""
-    if detection.mask_payload is not None:
-        metadata = {
-            "array_encoding": detection.mask_encoding,
-            "dtype": detection.mask_dtype,
-            "shape": detection.mask_shape,
-        }
-        return as_binary_mask(decode_array_payload(detection.mask_payload, metadata))
-
-    source_roi = roi if roi is not None else decode_detection_roi(detection)
-    return as_binary_mask(as_grayscale_array(source_roi))
+    from .detection_io import decode_candidate_mask
+    return decode_candidate_mask(detection, roi)
 
 
 def load_detection_roi_from_frame(
@@ -493,7 +440,7 @@ def refine_detection(
     full_frame: np.ndarray | None = None
     frame_loaded = False
     roi_source = "payload"
-    if detection.roi_payload is None:
+    if detection.roi_payload is None and getattr(detection, "transient_roi", None) is None:
         if frame_loader is None:
             raise ValueError(
                 "Detection does not include ROI payload data and no frame_loader was supplied."
@@ -631,7 +578,7 @@ def identity_refine_detections(
     for detection in detections:
         frame_loaded = False
         roi_source = "payload"
-        if detection.roi_payload is None:
+        if detection.roi_payload is None and getattr(detection, "transient_roi", None) is None:
             if frame_loader is None:
                 raise ValueError(
                     "Detection does not include ROI payload data and no frame_loader was supplied."
@@ -694,7 +641,7 @@ def _refine_detections_with_backend(
         full_frame: np.ndarray | None = None
         frame_loaded = False
         roi_source = "payload"
-        if detection.roi_payload is None:
+        if detection.roi_payload is None and getattr(detection, "transient_roi", None) is None:
             if frame_loader is None:
                 raise ValueError(
                     "Detection does not include ROI payload data and no frame_loader was supplied."
@@ -1261,6 +1208,7 @@ def _residual_candidate_detections(
     parent_padding = _candidate_padding(result.candidate_detection)
     padding = int(options.residual_padding if options.residual_padding is not None else parent_padding)
     detections: list[DetectionRecord] = []
+    array_backed = hasattr(result.candidate_detection, "transient_roi")
     for index, candidate in enumerate(candidates, start=1):
         synthetic = build_candidate_detection_record(
             candidate,
@@ -1269,8 +1217,8 @@ def _residual_candidate_detections(
             roi_index=_residual_roi_index(result.candidate_detection, generation, index),
             padding=padding,
             encoding=result.candidate_detection.roi_encoding or options.encoding or "raw",
-            store_roi_payload=True,
-            always_store_mask=True,
+            store_roi_payload=not array_backed,
+            always_store_mask=not array_backed,
             extra_metadata={
                 "detection_stage": "candidate_residual",
                 "synthetic_candidate": True,
@@ -1285,6 +1233,31 @@ def _residual_candidate_detections(
                 "residual_assembly_method": str(assembly_method),
             },
         )
+        if array_backed:
+            transient = type(result.candidate_detection)(**{
+                item.name: deepcopy(getattr(synthetic, item.name))
+                for item in fields(DetectionRecord)
+            })
+            crop_local_x = int(synthetic.crop_bbox_x) - int(crop_x)
+            crop_local_y = int(synthetic.crop_bbox_y) - int(crop_y)
+            crop_w = int(synthetic.crop_bbox_w)
+            crop_h = int(synthetic.crop_bbox_h)
+            transient.transient_roi = np.array(
+                residual_image[
+                    crop_local_y:crop_local_y + crop_h,
+                    crop_local_x:crop_local_x + crop_w,
+                ],
+                copy=True,
+                order="C",
+            )
+            transient.transient_mask = np.zeros((crop_h, crop_w), dtype=np.uint8)
+            object_x = int(synthetic.bbox_x) - int(synthetic.crop_bbox_x)
+            object_y = int(synthetic.bbox_y) - int(synthetic.crop_bbox_y)
+            transient.transient_mask[
+                object_y:object_y + candidate.mask.shape[0],
+                object_x:object_x + candidate.mask.shape[1],
+            ] = candidate.mask
+            synthetic = transient
         synthetic.id = _residual_detection_id(result.candidate_detection, generation, index)
         synthetic.metadata["synthetic_candidate_id"] = synthetic.id
         detections.append(synthetic)

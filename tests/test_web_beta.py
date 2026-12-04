@@ -12,7 +12,7 @@ from fastapi import FastAPI
 import pytest
 import uvicorn
 
-from Pelagia.api.routes import auth, exports, health, jobs, v2
+from Pelagia.api.routes import auth, collections, exports, health, jobs, system, v2
 from Pelagia.domain import PipelineStage
 from Pelagia.services.context import AppContext
 from test_postgres import postgres_repo  # noqa: F401 -- shared isolated PostgreSQL fixture
@@ -33,7 +33,7 @@ def test_web_beta(postgres_repo, tmp_path, scenario, seed_refinement):
     context = AppContext(config=repository.config, repository=repository)
     app = FastAPI()
     app.state.context = context
-    for router in (auth.router, auth.projects_router, exports.router, health.router, jobs.router, v2.router):
+    for router in (auth.router, auth.projects_router, collections.router, system.router, exports.router, health.router, jobs.router, v2.router):
         app.include_router(router)
 
     env = dict(os.environ)
@@ -47,7 +47,7 @@ def test_web_beta(postgres_repo, tmp_path, scenario, seed_refinement):
     if seed_refinement:
         from test_v2_source_registration import _source
 
-        project_id, _, _, _ = _candidate(repository)
+        project_id, asset_id, _, _ = _candidate(repository)
         project = repository.get_project(str(project_id))
         assert project is not None
         repository.add_project_member(str(user["id"]), str(project_id), role="admin")
@@ -62,6 +62,11 @@ def test_web_beta(postgres_repo, tmp_path, scenario, seed_refinement):
         env["PELAGIA_BETA_SOURCE_PATH"] = str(source)
         env["PELAGIA_BETA_PROJECT_KEY"] = project["project_key"]
         worker = _worker(repository)
+        from Pelagia.services.refinement_runs import RefinementRunService
+        from uuid import uuid4
+        completed_run = RefinementRunService(repository).submit(project_id=project_id, request_id=uuid4(), asset_ids=[asset_id])
+        worker.run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT])
+        env['PELAGIA_BETA_COMPLETED_RUN_ID'] = str(completed_run)
 
     stop_worker = Event()
 

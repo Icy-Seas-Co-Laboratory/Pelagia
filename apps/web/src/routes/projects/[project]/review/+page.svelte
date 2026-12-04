@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { selectionRange } from '#lib/workbench/selection';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
@@ -8,11 +9,13 @@
 	import ScientificImageViewer from '../../../../lib/imaging/ScientificImageViewer.svelte';
 	import ObservationGallery from '../../../../lib/review/ObservationGallery.svelte';
 	import ObservationTable from '../../../../lib/review/ObservationTable.svelte';
+	import FrozenObservationSelections from '../../../../lib/review/FrozenObservationSelections.svelte';
 	import ReviewClassificationBar from '../../../../lib/review/ReviewClassificationBar.svelte';
 	import ReviewRegistry from '../../../../lib/review/ReviewRegistry.svelte';
 	import ReviewScatterPlot from '../../../../lib/review/ReviewScatterPlot.svelte';
 	import ReviewTaxonomy from '../../../../lib/review/ReviewTaxonomy.svelte';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
+	import WorkspaceRail from '../../../../lib/workbench/WorkspaceRail.svelte';
 
 	type Asset = Schema['AssetSummary'];
 	type Generation = Schema['Generation'];
@@ -78,6 +81,8 @@
 	let inspectorOpen = $state(true);
 	let imageKind = $state<'roi' | 'mask'>('roi');
 	let selectedIds = $state<ReadonlySet<string>>(new Set());
+	let frozenSelectionsOpen = $state(false);
+	let frozenSelection = $state<Schema['FrozenObservationSelection'] | null>(null);
 	let selectionAnchor: string | null = null;
 	let viewerId = $state<string | null>(null);
 	let copied = $state(false);
@@ -283,11 +288,13 @@
 
 	function changeSelection(id: string, action: 'toggle' | 'range', anchorId?: string): void {
 		const next = new Set(selectedIds);
-		if (action === 'range' && !selectionAnchor && anchorId) selectionAnchor = anchorId;
+		if (action === 'range' && anchorId) selectionAnchor = anchorId;
 		const anchor = observations.findIndex((observation) => observation.id === selectionAnchor);
 		const position = observations.findIndex((observation) => observation.id === id);
 		if (action === 'range' && anchor >= 0 && position >= 0) {
-			for (const item of observations.slice(Math.min(anchor, position), Math.max(anchor, position) + 1)) next.add(item.id);
+			for (const item of selectionRange(observations, (item) => item.id, selectionAnchor, id)) next.add(item.id);
+		} else if (action === 'range') {
+			next.add(id);
 		} else if (next.has(id)) next.delete(id);
 		else next.add(id);
 		if (action === 'toggle' || anchor < 0) selectionAnchor = id;
@@ -534,6 +541,7 @@
 		const client = workspace.client;
 		selectedIds = client ? reviewSelection(client, selectionKey) ?? new Set() : new Set();
 	});
+	$effect(() => { workspace.client; frozenSelection = null; });
 
 	$effect(() => {
 		const value = search.trim();
@@ -569,8 +577,10 @@
 <svelte:head><title>Review · Pelagia</title></svelte:head>
 
 {#snippet filters()}
+	<WorkspaceRail title="Review" onclose={() => toggleRail('filters')}>
 	<div class="filter-rail">
-		<div class="pane-heading"><h2>Filters</h2><button type="button" aria-label="Close filters" onclick={() => toggleRail('filters')}>×</button></div>
+		<section class="rail-section"><h3>Browse</h3><p class="scope-label">ROIs</p></section>
+		<section class="rail-section"><h3>Scope</h3>
 		{#if generationId || runId}
 			<p class="scope-label">{generationId ? 'Exact generation' : 'Processing run results'}</p>
 			<a href={reviewHref()}>Back to project Production</a>
@@ -586,7 +596,9 @@
 			{#if nextAssetId}<button class="more" type="button" disabled={loadingAssets} onclick={() => void loadAssetPage(nextAssetId ?? undefined)}>Load more sources</button>{/if}
 			{#if assetError}<p class="error" role="alert">{assetError}</p>{/if}
 		{/if}
+		</section>
 		<hr />
+		<h3 class="rail-heading">Filters</h3>
 		<label>Search observations <input type="search" bind:value={search} maxlength="120" placeholder="Source, ROI index, ID or method" /></label>
 		<label>Method
 			<select bind:value={methodFilter}>
@@ -614,6 +626,9 @@
 		{#if search || methodFilter || labelFilter || annotationState !== 'any'}
 			<button type="button" onclick={() => { search = ''; searchTerm = ''; methodFilter = ''; labelFilter = ''; annotationState = 'any'; }}>Clear filters</button>
 		{/if}
+		<FrozenObservationSelections {scope} {selectedIds} projectKey={page.params.project ?? ''} ready={!loading && !error && search.trim() === searchTerm}
+			bind:open={frozenSelectionsOpen} bind:active={frozenSelection}
+			onfocus={(id) => { focusObservation(id); inspectorOpen = true; if (window.matchMedia('(max-width: 900px)').matches) filterOpen = false; }} />
 		{#if generation}
 		<details class="provenance">
 			<summary>Generation provenance</summary>
@@ -635,6 +650,7 @@
 		</details>
 		{/if}
 	</div>
+	</WorkspaceRail>
 {/snippet}
 
 {#snippet classification()}
@@ -668,7 +684,7 @@
 							{selectedIds.size ? `Export ${selectedIds.size} selected` : generationId ? 'Export geometry' : 'Export focused generation'}
 						</a>
 					{:else if selectedIds.size && !loading && !error}
-						<span class="scope-label">Geometry export requires a selection from one loaded generation.</span>
+						<span class="scope-label">Freeze selected in Filters to export across generations.</span>
 					{/if}
 					<button type="button" onclick={() => { plotRevision++; void reload(); }} disabled={loading}>Refresh</button>
 				</div>

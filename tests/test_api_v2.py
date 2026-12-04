@@ -1,10 +1,13 @@
 """Exercise the v2 contract with real authorization, persistence and worker execution."""
 
 from struct import unpack
+from datetime import datetime
 from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg.errors import ForeignKeyViolation
+import pytest
 
 from Pelagia.api.routes.v2 import router
 from Pelagia.domain import PipelineStage
@@ -313,3 +316,181 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     assert integrity.status_code == 200, integrity.text
     assert integrity.json()["missing_count"] == integrity.json()["size_conflict_count"] == 0
     assert integrity.json()["present_count"] > 0
+
+    # Archiving removes this asset from the live Production workspace without
+    # erasing direct scientific history or its annotations.
+    registration_path = f"/v2/assets/{asset}/registration"
+    archived = client.delete(registration_path, headers=manager)
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["status"] == "archived"
+    assert client.post("/v2/query/observations", headers=viewer, json={}).json() == {
+        "observations": [], "next_cursor": None, "methods": [],
+    }
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "generation_id": completed["id"],
+    }).json()["observations"] == [context]
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "asset_id": str(asset),
+    }).json()["observations"] == [context]
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "run_id": reused_run,
+    }).json()["observations"] == [context]
+    assert client.get(context_path, headers=viewer).json() == context
+    assert client.post(f"{registration_path}/restore", headers=manager).status_code == 200
+    assert client.post(
+        "/v2/query/observations", headers=viewer, json={},
+    ).json()["observations"] == [context]
+
+
+def test_frozen_observation_selection_preserves_membership_and_owner_scope(postgres_repo):
+    project, asset, _, _ = _candidate(postgres_repo)
+    manager = _authorization(postgres_repo, project, "manager")
+    viewer = _authorization(postgres_repo, project, "viewer")
+    second_viewer = _authorization(postgres_repo, project, "viewer")
+    app = FastAPI()
+    app.include_router(router)
+    app.state.context = AppContext(config=postgres_repo.config, repository=postgres_repo)
+    client = TestClient(app)
+
+    accepted = client.post("/v2/processing-runs", headers=manager, json={
+        "request_id": str(uuid4()), "asset_ids": [str(asset)], "policy": "experiment",
+    })
+    assert accepted.status_code == 202, accepted.text
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+    [generation] = client.get(f"/v2/processing-runs/{accepted.json()['id']}", headers=viewer).json()["generations"]
+    assert client.put(f"/v2/profiles/production/assets/{asset}", headers=manager, json={
+        "generation_id": generation["id"], "expected_revision": 0,
+    }).status_code == 200
+    [observation] = client.post("/v2/query/observations", headers=viewer, json={}).json()["observations"]
+    label = client.post("/v2/labels", headers=manager, json={"name": "selection-label"}).json()
+    annotation_path = f"/v2/observations/{observation['id']}/annotations"
+    annotation = client.post(annotation_path, headers=manager, json={
+        "label_id": label["id"], "expected_current_id": None,
+    })
+    assert annotation.status_code == 201, annotation.text
+
+    request = {"request_id": str(uuid4()), "annotation_state": "annotated"}
+    frozen = client.post("/v2/selections/observations", headers=viewer, json=request)
+    assert frozen.status_code == 200, frozen.text
+    selection = frozen.json()
+    assert selection["selection_mode"] == "matching"
+    assert selection["member_count"] == 1
+    assert client.post("/v2/selections/observations", headers=viewer, json=request).json() == selection
+    assert client.post("/v2/selections/observations", headers=viewer, json={
+        **request, "annotation_state": "any",
+    }).status_code == 409
+    items = client.get(f"/v2/selections/{selection['id']}/items", headers=viewer).json()
+    assert items["next_after_position"] is None
+    [item] = items["items"]
+    assert (item["position"], item["observation_id"], item["generation_id"], item["annotation_id"]) == (
+        0, observation["id"], generation["id"], annotation.json()["id"],
+    )
+    snapshot = dict(item["annotation_snapshot"])
+    snapshot_created_at = snapshot.pop("created_at")
+    assert datetime.fromisoformat(snapshot_created_at) == datetime.fromisoformat(annotation.json()["created_at"])
+    assert snapshot == {
+        "id": annotation.json()["id"], "label_id": label["id"], "label_name": "selection-label",
+        "status": "accepted", "actor_user_id": annotation.json()["actor_user_id"],
+        "actor_username": annotation.json()["actor_username"], "method": "human",
+        "parent_annotation_id": None, "notes": None,
+    }
+    # A later label revision makes the original live filter empty, but cannot
+    # rewrite frozen membership or the reviewed assertion snapshot.
+    replacement_label = client.post("/v2/labels", headers=manager, json={"name": "replacement-selection-label"}).json()
+    assert client.post(annotation_path, headers=manager, json={
+        "label_id": replacement_label["id"], "expected_current_id": annotation.json()["id"], "notes": "revised",
+    }).status_code == 201
+    assert client.post("/v2/query/observations", headers=viewer, json={
+        "annotation_state": "annotated", "label_id": label["id"],
+    }).json()["observations"] == []
+    assert client.get(f"/v2/selections/{selection['id']}/items", headers=viewer).json()["items"] == items["items"]
+    assert client.get(f"/v2/selections/{selection['id']}", headers=second_viewer).status_code == 404
+    assert client.get(f"/v2/selections/{selection['id']}/items", headers=second_viewer).status_code == 404
+
+    explicit = client.post("/v2/selections/observations", headers=viewer, json={
+        "request_id": str(uuid4()), "observation_ids": [observation["id"]],
+    })
+    assert explicit.status_code == 200
+    assert explicit.json()["selection_mode"] == "explicit"
+    assert client.post("/v2/selections/observations", headers=viewer, json={
+        "request_id": str(uuid4()), "observation_ids": [],
+    }).status_code == 422
+
+
+def test_frozen_selection_search_exclusions_and_paging(postgres_repo):
+    from dataclasses import replace
+
+    project, asset, _, record = _candidate(postgres_repo)
+    postgres_repo.replace_detections(record.run_id, asset, [replace(record, roi_index=index) for index in range(260)])
+    editor = _authorization(postgres_repo, project, "editor")
+    app = FastAPI(); app.include_router(router); app.state.context = AppContext(config=postgres_repo.config, repository=postgres_repo)
+    client = TestClient(app)
+    accepted = client.post("/v2/processing-runs", headers=editor, json={
+        "request_id": str(uuid4()), "asset_ids": [str(asset)], "policy": "experiment",
+    })
+    assert accepted.status_code == 202
+    assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+    [generation] = client.get(f"/v2/processing-runs/{accepted.json()['id']}", headers=editor).json()["generations"]
+    queried = client.post("/v2/query/observations", headers=editor, json={
+        "generation_id": generation["id"], "search": "incremental.avi", "limit": 250,
+    }).json()
+    assert len(queried["observations"]) == 250
+    excluded = queried["observations"][0]["id"]
+    selection = client.post("/v2/selections/observations", headers=editor, json={
+        "request_id": str(uuid4()), "generation_id": generation["id"], "search": "incremental.avi",
+        "exclude_ids": [excluded],
+    })
+    assert selection.status_code == 200, selection.text
+    frozen = selection.json()
+    assert frozen["member_count"] == 259
+    assert frozen["requested_exclusion_count"] == 1
+    assert frozen["requested_excluded_observation_ids"] == [excluded]
+    # Membership cannot claim an observation belongs to a different immutable
+    # generation, even through direct SQL outside the v2 route.
+    with pytest.raises(ForeignKeyViolation), postgres_repo.connect() as connection:
+        connection.execute(
+            f"""INSERT INTO {postgres_repo.schema}.scientific_selection_observations
+            (selection_id, project_id, position, observation_id, generation_id)
+            VALUES (%s, %s, %s, %s, %s)""",
+            (frozen["id"], project, 999_999, excluded, uuid4()),
+        )
+    first = client.get(f"/v2/selections/{frozen['id']}/items?limit=250", headers=editor).json()
+    assert len(first["items"]) == 250 and first["next_after_position"] == 249
+    second = client.get(f"/v2/selections/{frozen['id']}/items?after_position=249", headers=editor).json()
+    assert len(second["items"]) == 9 and second["next_after_position"] is None
+    explicit = client.post("/v2/selections/observations", headers=editor, json={
+        "request_id": str(uuid4()), "observation_ids": [excluded],
+    }).json()
+    first_page = client.get("/v2/selections?limit=1", headers=editor).json()
+    assert len(first_page["selections"]) == 1 and first_page["next_after_id"] is not None
+    second_page = client.get(f"/v2/selections?limit=1&after_id={first_page['next_after_id']}", headers=editor).json()
+    assert len(second_page["selections"]) == 1
+    assert second_page["selections"][0]["id"] in {frozen["id"], explicit["id"]}
+    assert second_page["selections"][0]["id"] != first_page["selections"][0]["id"]
+    assert explicit["selection_mode"] == "explicit"
+
+
+def test_frozen_selection_supports_configured_auth_disabled_project(postgres_repo):
+    project, asset, _, _ = _candidate(postgres_repo)
+    project_row = postgres_repo.get_project(str(project))
+    postgres_repo.config.auth.enabled = False
+    postgres_repo.config.auth.dev_project_key = project_row["project_key"]
+    app = FastAPI()
+    app.include_router(router)
+    app.state.context = AppContext(config=postgres_repo.config, repository=postgres_repo)
+    app.state.config = postgres_repo.config
+    client = TestClient(app)
+
+    request = {"request_id": str(uuid4()), "asset_id": str(asset), "method": "not-present"}
+    created = client.post("/v2/selections/observations", json=request)
+    assert created.status_code == 200, created.text
+    selection = created.json()
+    assert client.post("/v2/selections/observations", json=request).json() == selection
+    assert client.get("/v2/selections").json()["selections"] == [selection]
+    assert client.get(f"/v2/selections/{selection['id']}").json() == selection
+    assert client.get(f"/v2/selections/{selection['id']}/items").json()["items"] == []
+    assert client.get(f"/v2/selections/{selection['id']}/geometry-summary").json()["observation_count"] == 0
+    assert client.get(f"/v2/selections/{selection['id']}/geometry-export").status_code == 200
+
+    signed = _authorization(postgres_repo, project, "viewer")
+    assert client.get(f"/v2/selections/{selection['id']}", headers=signed).status_code == 404

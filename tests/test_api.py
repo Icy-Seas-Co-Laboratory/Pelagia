@@ -1386,7 +1386,7 @@ def test_project_datastore_update_queues_saved_policy_with_management_scope():
     assert queued[0]["project_id"] == "project-2"
     assert queued[0]["policy"] == {
         "frame_encoding": "jpg", "frame_quality": 75,
-        "small_roi_encoding": "zstd", "large_roi_encoding": "jpg",
+        "small_roi_encoding": "jpg", "large_roi_encoding": "jpg",
         "large_roi_min_pixels": 1000, "roi_quality": 75,
         "mask_encoding": "zstd",
     }
@@ -2220,10 +2220,10 @@ def test_api_exposes_system_config():
     assert "roi_assembly" in body["effective"]["processing"]
     assert "roi_filter" in body["effective"]["processing"]
     assert "roi_recording" in body["effective"]["processing"]
-    assert body["effective"]["processing"]["roi_recording"]["small_roi_encoding"] == "zstd"
+    assert body["effective"]["processing"]["roi_recording"]["small_roi_encoding"] == "jpg"
     assert body["effective"]["processing"]["roi_recording"]["large_roi_encoding"] == "jpg"
     assert body["effective"]["kvstore"]["directory"]
-    assert body["defaults"]["processing"]["video_ingest"]["n_tile"] == 4
+    assert body["defaults"]["processing"]["video_ingest"]["n_tile"] == 1
     assert body["defaults"]["processing"]["preprocessing"]["mask_path"] is None
 
 
@@ -3130,7 +3130,7 @@ def test_api_roi_refinement_uses_project_size_policy_without_override():
     body = response.json()
     assert body["stored_count"] == 1
     assert body["resolved_options"]["encoding"] is None
-    assert body["refined_detections"][0]["roi_encoding"] == "zstd"
+    assert body["refined_detections"][0]["roi_encoding"] == "jpg"
 
 
 def test_api_queue_roi_refinement_job():
@@ -3585,7 +3585,7 @@ def test_api_segmentation_options_are_ui_ready():
     assert "erode" in body["supported"]["mask_augmentation_steps"]
     assert "connected_components" in body["supported"]["roi_assembly_methods"]
     assert body["defaults"]["roi_filter"]["min_perimeter"] is None
-    assert body["defaults"]["roi_recording"]["small_roi_encoding"] == "zstd"
+    assert body["defaults"]["roi_recording"]["small_roi_encoding"] == "jpg"
     assert body["defaults"]["roi_recording"]["large_roi_encoding"] == "jpg"
     assert body["defaults"]["roi_recording"]["large_roi_min_pixels"] == 1_000
     assert body["defaults"]["preprocessing"]["min_field_value"] is None
@@ -4440,6 +4440,35 @@ def test_api_validate_segmentation_resolves_without_queueing():
     assert body["resolved_options"]["mask_augmentation"]["mask_augmentation_enabled"] is True
     assert body["resolved_options"]["mask_augmentation"]["open_iterations"] == 2
     assert repository.created_jobs == []
+
+
+def test_api_validate_segmentation_accepts_ordered_mask_layers_and_rejects_mixed_legacy_fields():
+    client, repository, _ = make_client()
+    layers = [{
+        "id": "grow-a", "operation": "dilate", "enabled": True,
+        "parameters": {"kernel_w": 5, "kernel_h": 3, "iterations": 2},
+    }, {
+        "id": "grow-b", "operation": "dilate", "enabled": False,
+        "parameters": {"kernel_w": 3, "kernel_h": 3, "iterations": 1},
+    }]
+
+    response = client.post(
+        "/segmentation/validate",
+        json={"asset_id": "asset-1", "frame_ids": ["frame-1"],
+              "mask_augmentation_layers": layers},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["payload"]["mask_augmentation_layers"] == layers
+    assert repository.created_jobs == []
+
+    mixed = client.post(
+        "/segmentation/validate",
+        json={"asset_id": "asset-1", "mask_augmentation_layers": layers,
+              "mask_augmentation_steps": ["dilate"]},
+    )
+    assert mixed.status_code == 422
+    assert "cannot be combined with legacy" in mixed.json()["detail"]
 
 
 def test_api_queue_segmentation_dry_run_does_not_create_job():
@@ -5977,7 +6006,7 @@ def test_api_queues_video_ingestion(tmp_path, monkeypatch):
         headers=headers,
         json={
             "source_path": str(video_path),
-            "n_tile": 2,
+            "n_tile": 1,
             "source_foreground_polarity": "dark",
             "enqueue_segment": True,
             "roi_padding": 4,
@@ -6223,14 +6252,8 @@ def test_api_queues_one_interchange_job_per_shard_without_scanning(tmp_path, mon
             "background_window_stride": 1,
         }]},
     )
-    assert tiled.status_code == 200
-    assert len(tiled.json()["jobs"]) == 2
-    tiled_payloads = [job["payload"] for job in repository.created_jobs[-2:]]
-    assert [payload["interchange_shard_uuid"] for payload in tiled_payloads] == shard_ids
-    assert all(payload["n_tile"] == 2 for payload in tiled_payloads)
-    assert all(payload["generate_backgrounds"] is True for payload in tiled_payloads)
-    assert all(payload["background_window_width"] == 3 for payload in tiled_payloads)
-    assert all(payload["background_window_stride"] == 1 for payload in tiled_payloads)
+    assert tiled.status_code == 422
+    assert tiled.json()["detail"] == "n_tile must be 1; input-frame tiling has been retired."
 
     line_scan = client.post(
         "/ingestion/assets", headers=headers,

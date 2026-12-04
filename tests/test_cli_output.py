@@ -35,3 +35,10 @@ def test_cleanup_output_compresses_without_connecting_to_postgres(tmp_path, monk
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["compressed"] > 0
     assert len(store.list_logs(project_id="p1")) == 3
+
+
+def test_cli_rejects_retired_input_frame_tiling():
+    with pytest.raises(cli_module.typer.BadParameter, match="input-frame tiling has been retired"):
+        cli_module._require_full_frame_ingest(2)
+
+    assert cli_module._require_full_frame_ingest(None) == 1

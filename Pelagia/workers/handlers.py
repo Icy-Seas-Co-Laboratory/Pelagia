@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from functools import lru_cache
 import hashlib
@@ -52,6 +53,7 @@ from ..processing.segmentation_options import resolve_segmentation_options, segm
 from ..processing.timing import collect_result_timings, measure_phase
 from ..services.context import AppContext
 from ..services.project_settings import resolve_project_storage_settings, validate_allowed_storage_encodings
+from ..services import processing_queue as processing_queue_module
 from ..services.roi_connection_assessment import assess_asset_roi_connections, assess_refined_roi_connections
 from ..storage.postgres import RefinementPublicationLeaseLost
 from ..services.job_commands import (
@@ -126,6 +128,42 @@ def _payload_frame_ids(payload: dict[str, Any]) -> list[str]:
     if frame_id:
         return [str(frame_id)]
     return []
+
+
+def _verified_source_checksum(
+    source_path: Path,
+    *,
+    asset_kind: str,
+    recursive: bool,
+    checkpoint: Any | None = None,
+) -> str:
+    """Hash a preparation source incrementally before any frame publication."""
+    digest = hashlib.sha256()
+    completed = 0
+
+    def consume(file_path: Path, *, relative_name: str | None = None) -> None:
+        nonlocal completed
+        if relative_name is not None:
+            digest.update(relative_name.encode("utf-8"))
+        with file_path.open("rb") as stream:
+            while chunk := stream.read(4 * 1024 * 1024):
+                digest.update(chunk)
+                completed += len(chunk)
+                if checkpoint is not None and completed % (64 * 1024 * 1024) < len(chunk):
+                    checkpoint(completed)
+
+    if source_path.is_file():
+        consume(source_path)
+    elif asset_kind == AssetKind.IMAGE_SEQUENCE.value and source_path.is_dir():
+        for file_path in ingest_module.list_image_frame_files(source_path, recursive=recursive):
+            consume(file_path, relative_name=str(file_path.relative_to(source_path)))
+    else:
+        raise ValueError(
+            f"Preparation checksum verification does not support source {source_path!s}."
+        )
+    if checkpoint is not None:
+        checkpoint(completed)
+    return f"sha256:{digest.hexdigest()}"
 
 
 def _job_project_id(job: dict[str, Any], context: AppContext) -> str | None:
@@ -265,6 +303,44 @@ def extract_frames_handler(job: dict[str, Any], context: AppContext) -> dict[str
     source_path = payload.get("source_path") or asset.get("path")
     if not source_path:
         raise ValueError(f"Raw asset {asset_id!r} does not include a source path.")
+    requested_n_tile = payload.get("n_tile")
+    if requested_n_tile is not None:
+        try:
+            tiling_is_retired = int(requested_n_tile) != 1
+        except (TypeError, ValueError):
+            tiling_is_retired = True
+        if tiling_is_retired:
+            raise ValueError(
+                "Stored extract-frames job requests n_tile="
+                f"{requested_n_tile!r}; input-frame tiling has been retired and jobs must use n_tile=1."
+            )
+
+    expected_checksum = payload.get("expected_source_checksum")
+    if expected_checksum is not None:
+        source = Path(str(source_path))
+        checksum_progress = JobProgressReporter(
+            job,
+            context,
+            stage="verify_source_checksum",
+            unit="bytes",
+            total=int(asset.get("size_bytes") or 0),
+            emit_every=64 * 1024 * 1024,
+        )
+        checksum_progress.start(f"Verifying registered source {source.name}")
+        observed_checksum = _verified_source_checksum(
+            source,
+            asset_kind=str(asset.get("kind") or payload.get("kind") or "").lower(),
+            recursive=bool(payload.get("recursive", False)),
+            checkpoint=lambda completed: checksum_progress.update(
+                completed,
+                message=f"Verified {completed} source bytes",
+            ),
+        )
+        if observed_checksum != str(expected_checksum):
+            raise ValueError(
+                "Registered source checksum changed before extraction: "
+                f"expected {expected_checksum}, observed {observed_checksum}."
+            )
 
     metadata = {**dict(asset.get("metadata") or {}), **dict(payload.get("metadata") or {})}
     collections = normalize_collections(payload.get("collections") or asset.get("collections"))
@@ -272,7 +348,6 @@ def extract_frames_handler(job: dict[str, Any], context: AppContext) -> dict[str
     metadata.setdefault("worker_job_id", str(job.get("id")))
     metadata.setdefault("worker_stage", PipelineStage.EXTRACT_FRAMES.value)
     asset_kind = str(asset.get("kind") or payload.get("kind") or "").lower()
-    ingest_defaults = context.config.processing.video_ingest
     preprocessing_defaults = context.config.processing.preprocessing
     flatfield_defaults = context.config.processing.flatfield
     generate_backgrounds = bool(
@@ -408,7 +483,7 @@ def extract_frames_handler(job: dict[str, Any], context: AppContext) -> dict[str
     if asset_kind == AssetKind.INTERCHANGE.value:
         frame_rows = ingest_module.ingest_interchange_dataset(
             source_path,
-            n_tile=int(payload.get("n_tile", ingest_defaults.n_tile)),
+            n_tile=1,
             context=context,
             run_id=run_id,
             asset_id=asset_id,
@@ -434,7 +509,7 @@ def extract_frames_handler(job: dict[str, Any], context: AppContext) -> dict[str
     else:
         frame_rows = ingest_module.ingest_video_file(
             source_path,
-            n_tile=int(payload.get("n_tile", ingest_defaults.n_tile)),
+            n_tile=1,
             context=context,
             run_id=run_id,
             asset_id=asset_id,
@@ -512,6 +587,23 @@ def extract_frames_handler(job: dict[str, Any], context: AppContext) -> dict[str
         "frame_count": len(frame_rows),
         "frame_ids": [row.get("id") for row in frame_rows],
     }
+    if asset_kind == AssetKind.VIDEO.value:
+        reported_source_frame_count = int(ingest_progress_state["source_frame_count"]) or None
+        decoded_source_frame_count = int(ingest_progress_state["source_frames_read"]) or len(frame_rows)
+        result.update({
+            "reported_source_frame_count": reported_source_frame_count,
+            "decoded_source_frame_count": decoded_source_frame_count,
+            "warnings": [],
+        })
+        if (
+            reported_source_frame_count is not None
+            and decoded_source_frame_count != reported_source_frame_count
+        ):
+            result["warnings"].append(
+                "Video container reported "
+                f"{reported_source_frame_count} source frames, but decoding produced "
+                f"{decoded_source_frame_count}; the decoded frame population was preserved."
+            )
     if asset_kind == AssetKind.INTERCHANGE.value and payload.get("interchange_shard_uuid"):
         result["interchange_shard_uuid"] = payload["interchange_shard_uuid"]
     if background_result is not None and background_result["updated_frame_count"]:
@@ -549,36 +641,89 @@ def extract_frames_handler(job: dict[str, Any], context: AppContext) -> dict[str
                 "Queued segmentation requires a leased worker and durable successor dispatch support."
             )
         roi_recording_defaults = context.config.processing.roi_recording
-        segment_dispatch = enqueue_dispatch(
-            parent_job_id=str(job["id"]),
-            worker_id=str(worker_id),
-            lease_token=str(lease_token),
-            stage=PipelineStage.SEGMENT,
-            project_id=project_id,
-            run_id=run_id,
-            asset_id=asset_id,
-            payload=SegmentFramesCommand(
-                selection=FrameSelection(frame_ids=tuple(result["frame_ids"])),
-                options={
-                    "padding": payload.get("padding", roi_recording_defaults.padding),
-                    "roi_encoding": payload.get("roi_encoding"),
-                    "small_roi_encoding": payload.get("small_roi_encoding", roi_recording_defaults.small_roi_encoding),
-                    "large_roi_encoding": payload.get("large_roi_encoding", roi_recording_defaults.large_roi_encoding),
-                    "large_roi_min_pixels": payload.get("large_roi_min_pixels", roi_recording_defaults.large_roi_min_pixels),
-                    "roi_quality": payload.get("roi_quality", roi_recording_defaults.roi_quality),
-                    "mask_encoding": payload.get("mask_encoding", roi_recording_defaults.mask_encoding),
-                    "collections": collections,
-                },
-            ).to_payload(),
-            depends_on=[str(job["id"])],
-            summary=f"segment queued for {len(frame_rows)} extracted frames",
-            submitted_by_user_id=job.get("submitted_by_user_id"),
-            submitted_by_username=job.get("submitted_by_username"),
-            idempotency_key=f"legacy-extract-segment:{job['id']}",
-        )
-        if segment_dispatch is None:
-            raise RuntimeError("Lease was lost before segmentation dispatch could be recorded.")
-        result["segment_dispatch_id"] = str(segment_dispatch["id"])
+        frozen_segment_options = payload.get("segment_options")
+        if frozen_segment_options is not None and not isinstance(frozen_segment_options, dict):
+            raise ValueError("segment_options must be an object when supplied.")
+        preparation_pipeline = payload.get("preparation_pipeline")
+        if preparation_pipeline == "full_frame_extract_segment_v1":
+            prepared_frames = [{
+                "frame_id": str(row["id"]),
+                "input_bytes": processing_queue_module.decoded_array_input_bytes(
+                    row.get("payload_shape"), row.get("payload_dtype"),
+                ),
+            } for row in frame_rows]
+            segment_batches = processing_queue_module.batch_processing_units_by_limit(
+                prepared_frames,
+                processing_queue_module.SEGMENT_FRAMES_PER_JOB,
+                processing_queue_module.SEGMENT_INPUT_BYTES_PER_JOB,
+            )
+        else:
+            segment_batches = [[{"frame_id": frame_id} for frame_id in result["frame_ids"]]]
+
+        segment_dispatch_ids: list[str] = []
+        segment_batch_sizes: list[int] = []
+        for batch_index, batch in enumerate(segment_batches):
+            batch_frame_ids = tuple(
+                str(row["frame_id"]) if preparation_pipeline == "full_frame_extract_segment_v1"
+                else row["frame_id"]
+                for row in batch
+            )
+            batch_identity = hashlib.sha256(
+                "\0".join(str(frame_id) for frame_id in batch_frame_ids).encode("utf-8")
+            ).hexdigest()[:16]
+            idempotency_key = (
+                f"preparation-extract-segment:{job['id']}:{batch_index}:{batch_identity}"
+                if preparation_pipeline == "full_frame_extract_segment_v1"
+                else f"legacy-extract-segment:{job['id']}"
+            )
+            segment_dispatch = enqueue_dispatch(
+                parent_job_id=str(job["id"]),
+                worker_id=str(worker_id),
+                lease_token=str(lease_token),
+                stage=PipelineStage.SEGMENT,
+                project_id=project_id,
+                run_id=run_id,
+                asset_id=asset_id,
+                payload=SegmentFramesCommand(
+                    selection=FrameSelection(frame_ids=batch_frame_ids),
+                    options={
+                        "padding": payload.get("padding", roi_recording_defaults.padding),
+                        "roi_encoding": payload.get("roi_encoding"),
+                        "small_roi_encoding": payload.get("small_roi_encoding", roi_recording_defaults.small_roi_encoding),
+                        "large_roi_encoding": payload.get("large_roi_encoding", roi_recording_defaults.large_roi_encoding),
+                        "large_roi_min_pixels": payload.get("large_roi_min_pixels", roi_recording_defaults.large_roi_min_pixels),
+                        "roi_quality": payload.get("roi_quality", roi_recording_defaults.roi_quality),
+                        "mask_encoding": payload.get("mask_encoding", roi_recording_defaults.mask_encoding),
+                        **dict(frozen_segment_options or {}),
+                        **({
+                            "preparation_pipeline": preparation_pipeline,
+                            "preparation_root_job_id": str(job["id"]),
+                            "preparation_batch_index": batch_index,
+                        } if preparation_pipeline == "full_frame_extract_segment_v1" else {}),
+                        "collections": collections,
+                    },
+                ).to_payload(),
+                depends_on=[str(job["id"])],
+                summary=(
+                    f"segment preparation batch {batch_index + 1}/{len(segment_batches)} "
+                    f"for {len(batch_frame_ids)} extracted frames"
+                    if preparation_pipeline == "full_frame_extract_segment_v1"
+                    else f"segment queued for {len(frame_rows)} extracted frames"
+                ),
+                submitted_by_user_id=job.get("submitted_by_user_id"),
+                submitted_by_username=job.get("submitted_by_username"),
+                idempotency_key=idempotency_key,
+            )
+            if segment_dispatch is None:
+                raise RuntimeError("Lease was lost before segmentation dispatch could be recorded.")
+            segment_dispatch_ids.append(str(segment_dispatch["id"]))
+            segment_batch_sizes.append(len(batch_frame_ids))
+        if segment_dispatch_ids:
+            result["segment_dispatch_id"] = segment_dispatch_ids[0]
+        if preparation_pipeline == "full_frame_extract_segment_v1":
+            result["segment_dispatch_ids"] = segment_dispatch_ids
+            result["segment_batch_count"] = len(segment_dispatch_ids)
+            result["segment_batch_sizes"] = segment_batch_sizes
 
     return result
 
@@ -836,11 +981,58 @@ def background_frames_handler(job: dict[str, Any], context: AppContext) -> dict[
     return result
 
 
+def _memory_recipe_units_handler(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
+    """Execute frozen frame work units through the existing leased job runtime."""
+    from ..services.processing_recipe_io import execute_frame_recipe
+
+    project_id = _job_project_id(job, context)
+    units = _job_payload(job).get("memory_recipe_units")
+    if not isinstance(units, list) or not units or any(not isinstance(unit, Mapping) for unit in units):
+        raise ValueError("memory_recipe_units must be a nonempty list of frozen frame manifests.")
+    progress = JobProgressReporter(
+        job, context, stage=PipelineStage.SEGMENT.value, unit="frames", total=len(units),
+    )
+    progress.start(f"Processing {len(units)} frozen frame recipe work units")
+    checkpoints = []
+    frame_ids = []
+    product_count = 0
+    for index, manifest in enumerate(units, start=1):
+        progress.checkpoint()
+        try:
+            saved = execute_frame_recipe(
+                context, project_id, manifest, job, checkpoint=lambda _phase: progress.checkpoint(),
+            )
+        except RefinementPublicationLeaseLost as exc:
+            _raise_refinement_publication_claim_lost(progress, exc)
+        checkpoints.append(str(saved["id"]))
+        frame_ids.append(str(manifest["frame_id"]))
+        product_count += int(saved["product_count"])
+        progress.update(index, current={"frame_id": frame_ids[-1]}, secondary={"products": product_count})
+    progress.finish(completed=len(units), secondary={"products": product_count})
+    return {
+        "stage": PipelineStage.SEGMENT.value,
+        "execution_contract": "pelagia-frame-recipe-io-v1",
+        "project_id": project_id, "frame_count": len(units), "frame_ids": frame_ids,
+        "checkpoint_ids": checkpoints, "product_count": product_count,
+    }
+
+
 @collect_result_timings()
 def roi_detection_handler(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
     """Worker handler for segmenting stored frames into ROI detections."""
     if context.repository is None:
         raise RuntimeError("ROI detection handler requires a PostgresRepository.")
+
+    if "registered_preset_recipe" in _job_payload(job):
+        from ..services.preset_recipe_execution import execute_registered_recipe
+        try:
+            return execute_registered_recipe(job, context)
+        except RefinementPublicationLeaseLost as exc:
+            progress = JobProgressReporter(job, context, stage=PipelineStage.SEGMENT.value, unit="frames", total=None)
+            _raise_refinement_publication_claim_lost(progress, exc)
+
+    if "memory_recipe_units" in _job_payload(job):
+        return _memory_recipe_units_handler(job, context)
 
     command = SegmentFramesCommand.from_payload(_job_payload(job))
     payload = command.to_payload()
@@ -884,6 +1076,9 @@ def roi_detection_handler(job: dict[str, Any], context: AppContext) -> dict[str,
             segmentation_payload[key] = value
     resolved_options = resolve_segmentation_options(segmentation_payload, context.config.processing)
     recording_options = resolved_options["roi_recording"]
+    candidate_intermediate_policy = payload.get("candidate_intermediate_policy")
+    if candidate_intermediate_policy is not None and not isinstance(candidate_intermediate_policy, Mapping):
+        raise ValueError("candidate_intermediate_policy must be an object when supplied.")
     validate_allowed_storage_encodings(
         context,
         *[
@@ -942,6 +1137,13 @@ def roi_detection_handler(job: dict[str, Any], context: AppContext) -> dict[str,
             **frame_kwargs,
             context=context,
         )
+        if candidate_intermediate_policy is not None:
+            frozen_policy = dict(candidate_intermediate_policy)
+            for detection in frame_detections:
+                detection.metadata = {
+                    **dict(detection.metadata or {}),
+                    "candidate_intermediate_policy": frozen_policy,
+                }
         detections.extend(frame_detections)
         detections_by_run[resolved_frame_run_id].extend(frame_detections)
         progress.update(
@@ -996,6 +1198,9 @@ def roi_detection_handler(job: dict[str, Any], context: AppContext) -> dict[str,
         "frame_ids": frame_ids,
         "detection_ids": [row.get("id") for row in inserted],
         "resolved_options": resolved_options,
+        "candidate_intermediate_policy": (
+            None if candidate_intermediate_policy is None else dict(candidate_intermediate_policy)
+        ),
     }
 
 
