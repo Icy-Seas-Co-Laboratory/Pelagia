@@ -27,7 +27,7 @@ def test_scatter_exposes_units_missingness_and_deterministic_clusters():
     )
     assert first["x"] == {"key": "area_px2", "label": "Area", "unit": "px²"}
     assert first["y"]["unit"] == "width / height"
-    assert first["sampling"] == "stable_hash_sample"
+    assert first["sampling"] == "stable_index_sample"
     assert (first["valid_observations"], first["missing_observations"]) == (5, 1)
     assert first["clustering"] == {
         "algorithm": "kmeans-zscore", "requested_clusters": 2, "clusters": 2,

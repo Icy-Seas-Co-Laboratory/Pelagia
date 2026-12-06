@@ -25,6 +25,9 @@ if APIRouter is not None:
     from ...processing.heuristic_refinement_v2 import (
         HEURISTIC_V2_METHOD_NAME, HeuristicV2RefinementBackend, HeuristicV2RefinementParameters,
     )
+    from ...processing.heuristic_refinement_v2b import (
+        HEURISTIC_V2B_METHOD_NAME, HeuristicV2bRefinementBackend,
+    )
     from ...processing.heuristic_refinement_v3 import (
         HEURISTIC_V3_METHOD_NAME, HeuristicV3RefinementBackend, HeuristicV3RefinementParameters,
     )
@@ -56,7 +59,7 @@ if APIRouter is not None:
         model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
         detection_ids: list[str] = Field(default_factory=list)
-        method: Literal["oracle", "identity", "heuristic_edge_v1", "heuristic_v2", "heuristic_v3"] = "heuristic_edge_v1"
+        method: Literal["oracle", "identity", "heuristic_edge_v1", "heuristic_v2", "heuristic_v2b", "heuristic_v3"] = "heuristic_edge_v1"
         model_ref: str | None = None
         max_iterations: int | None = None
         expansion_pixels: int | None = None
@@ -216,7 +219,7 @@ if APIRouter is not None:
                 "method": "identity",
                 "refinement_method": "identity",
             }
-        if body.method in {HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}:
+        if body.method in {HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}:
             return {
                 "inference_backend": "pelagia_builtin",
                 "model_ref": None,
@@ -256,14 +259,19 @@ if APIRouter is not None:
                 gradient_sigma=defaults.v3_gradient_sigma if body.v3_gradient_sigma is None else body.v3_gradient_sigma,
                 max_graph_pixels=defaults.v3_max_graph_pixels if body.v3_max_graph_pixels is None else body.v3_max_graph_pixels,
             ))
-        if body.method == HEURISTIC_V2_METHOD_NAME:
-            return HeuristicV2RefinementBackend(HeuristicV2RefinementParameters(
+        if body.method in {HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME}:
+            parameters = HeuristicV2RefinementParameters(
                 max_growth_pixels=defaults.v2_max_growth_pixels if body.v2_max_growth_pixels is None else body.v2_max_growth_pixels,
                 threshold_step=defaults.v2_threshold_step if body.v2_threshold_step is None else body.v2_threshold_step,
                 minimum_foreground_intensity=defaults.v2_minimum_foreground_intensity if body.v2_minimum_foreground_intensity is None else body.v2_minimum_foreground_intensity,
                 minimum_boundary_coverage=defaults.v2_minimum_boundary_coverage if body.v2_minimum_boundary_coverage is None else body.v2_minimum_boundary_coverage,
                 stable_area_growth_ratio=defaults.v2_stable_area_growth_ratio if body.v2_stable_area_growth_ratio is None else body.v2_stable_area_growth_ratio,
-            ))
+            )
+            return (
+                HeuristicV2RefinementBackend(parameters)
+                if body.method == HEURISTIC_V2_METHOD_NAME
+                else HeuristicV2bRefinementBackend(parameters)
+            )
         return HeuristicEdgeRefinementBackend(
             HeuristicEdgeRefinementParameters(
                 gradient_percentile=(
@@ -382,7 +390,7 @@ if APIRouter is not None:
             backend = (
                 None if body.method == "identity"
                 else _resolve_heuristic_backend(request, body)
-                if body.method in {HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}
+                if body.method in {HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}
                 else _resolve_backend(request, body)
             )
         except ValueError as exc:
@@ -393,6 +401,7 @@ if APIRouter is not None:
         if body.method in {
             HEURISTIC_EDGE_METHOD_NAME,
             HEURISTIC_V2_METHOD_NAME,
+            HEURISTIC_V2B_METHOD_NAME,
             HEURISTIC_V3_METHOD_NAME,
         }:
             frame_ids = sorted({record.frame_id for record in detection_records})
@@ -591,7 +600,7 @@ if APIRouter is not None:
             "detection_ids": body.detection_ids,
             "method": body.method,
             "model_ref": (
-                None if body.method in {"identity", HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}
+                None if body.method in {"identity", HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}
                 else body.model_ref or context.config.oracle.default_mask_model
             ),
             "model_fingerprint": model_fingerprint,

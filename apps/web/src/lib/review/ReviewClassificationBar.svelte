@@ -1,12 +1,13 @@
 <script lang="ts">
 	import type { Schema } from '@pelagia/api-client';
+	import HelpChip from '../help/HelpChip.svelte';
 
-	type Label = Schema['Label'];
+	type Label = Schema['Label'] & { searchText?: string };
 	const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 	const visibleOptionLimit = 12;
 
 	let { labels, target, targetLabel, preferenceScope, ready, busy, error, status, canPrevious, canNext,
-		stagedLabel = $bindable(''), shortcutsEnabled, onassign, onprevious, onnext, onclose }: {
+		stagedLabel = $bindable(''), embedded = false, autoAdvance = $bindable(true), shortcutsEnabled, onassign, onprevious, onnext, onclose }: {
 		labels: Label[];
 		target: string | null;
 		targetLabel: string | null;
@@ -18,6 +19,8 @@
 		canPrevious: boolean;
 		canNext: boolean;
 		stagedLabel?: string;
+		embedded?: boolean;
+		autoAdvance?: boolean;
 		shortcutsEnabled: boolean;
 		onassign: (labelId: string, advance: boolean) => void;
 		onprevious: () => void;
@@ -26,7 +29,6 @@
 	} = $props();
 
 	let hotkeys = $state<Record<string, string>>({});
-	let autoAdvance = $state(true);
 	let search = $state('');
 	let expanded = $state(false);
 	let highlighted = $state(0);
@@ -34,7 +36,7 @@
 
 	const options = $derived.by(() => {
 		const terms = search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-		return labels.filter((label) => terms.every((term) => `${label.display_name ?? ''} ${label.name} ${label.stable_concept_id ?? ''}`.toLocaleLowerCase().includes(term)));
+		return labels.filter((label) => terms.every((term) => `${label.display_name ?? ''} ${label.name} ${label.stable_concept_id ?? ''} ${label.searchText ?? ''}`.toLocaleLowerCase().includes(term)));
 	});
 	const shownOptions = $derived(options.slice(0, visibleOptionLimit));
 	const selected = $derived(labels.find((label) => label.id === stagedLabel));
@@ -104,14 +106,14 @@
 
 <svelte:window onkeydown={classifyByNumber} />
 
-<section class="classification" aria-label="Classification tools">
+<section class:embedded class="classification" aria-label="Classification tools">
 	<header>
-		<h3>Classification</h3>
-		<span class="target">{#if target}<strong>{target}</strong><span> · {targetLabel ?? 'Unlabeled'}</span>{:else}Focus an ROI to classify{/if}</span>
+		<h3>Assign human label</h3><HelpChip topic="keyboard-shortcuts" label="Classification keyboard shortcuts" />
+		<span class="target">{#if target}<span title={target}>{target}</span><strong>{targetLabel ?? 'Unlabeled'}</strong>{:else}No focused ROI{/if}</span>
 		<div class="navigation">
 			<button type="button" class="square" aria-label="Previous ROI to classify" disabled={!canPrevious || busy} onclick={onprevious}>‹</button>
 			<button type="button" class="square" aria-label="Next ROI to classify" disabled={!canNext || busy} onclick={onnext}>›</button>
-			<button type="button" class="square" aria-label="Collapse classification tools" onclick={onclose}>×</button>
+			{#if !embedded}<button type="button" class="square" aria-label="Collapse classification tools" onclick={onclose}>×</button>{/if}
 		</div>
 	</header>
 	<div class="controls">
@@ -120,7 +122,7 @@
 			aria-activedescendant={expanded && shownOptions.length ? `classification-option-${highlighted}` : undefined}
 			placeholder={selected ? selected.display_name ?? selected.name : 'Find label or concept ID'} autocomplete="off" bind:value={search}
 			onfocus={() => { expanded = true; highlighted = 0; }} oninput={() => { expanded = true; highlighted = 0; stagedLabel = ''; }} onkeydown={searchKey} />
-		<button type="button" class="record" disabled={!ready || busy || !selected} onclick={() => { if (selected) assign(selected); }}>{busy ? 'Recording…' : 'Assign label'}</button>
+		<button type="button" class="record" disabled={!ready || busy || !selected} onclick={() => { if (selected) assign(selected); }}>{busy ? 'Recording…' : 'Apply label'}</button>
 		<label class="advance"><input type="checkbox" bind:checked={autoAdvance} onchange={persist} /> Auto-advance</label>
 		<button type="button" onclick={() => { expanded = false; settings?.showModal(); }}>Shortcuts</button>
 	</div>
@@ -134,7 +136,7 @@
 				{/each}
 			</div>
 			{#if options.length > shownOptions.length}<p class="note">{options.length} matches. Refine the search to narrow the list.</p>{/if}
-		{:else}<p class="note" id="classification-options">{labels.length ? 'No labels match this search.' : 'Add a project label from the ROI inspector.'}</p>{/if}
+		{:else}<p class="note" id="classification-options">{labels.length ? 'No labels match.' : 'No project labels.'}</p>{/if}
 	{:else if shortcuts.length}
 		<div class="shortcuts" aria-label="Classification shortcuts">
 			{#each shortcuts as { digit, label } (digit)}<button type="button" aria-keyshortcuts={digit} disabled={!ready || busy} onclick={() => assign(label)}><kbd>{digit}</kbd> {label.display_name ?? label.name}</button>{/each}
@@ -156,6 +158,7 @@
 </dialog>
 
 <style>
+	.classification.embedded { padding: .6rem 0; margin-top: .5rem; border-top: 1px solid var(--wb-divider); }.embedded header { flex-wrap: wrap; }.embedded .controls { display: flex; flex-wrap: wrap; }.embedded .controls > input { flex: 1 1 100%; min-width: 0; width: 100%; }
 	.classification { container-type: inline-size; display: grid; gap: .35rem; padding: .45rem .7rem; color: var(--wb-text); }
 	header, .dialog-head, .controls, .navigation, .shortcuts { display: flex; align-items: center; gap: .35rem .55rem; }
 	header { min-width: 0; }

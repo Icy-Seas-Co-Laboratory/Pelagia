@@ -41,4 +41,43 @@ def test_cli_rejects_retired_input_frame_tiling():
     with pytest.raises(cli_module.typer.BadParameter, match="input-frame tiling has been retired"):
         cli_module._require_full_frame_ingest(2)
 
+
+@pytest.mark.parametrize("first_page_fails", [False, True])
+def test_recipe_observation_migration_advances_every_page_and_reports_failures(monkeypatch, first_page_fails):
+    from types import SimpleNamespace
+    from Pelagia.services import recipe_observation_projection
+
+    calls = []
+    closed = []
+    repository = object()
+    context = SimpleNamespace(repository=repository, close=lambda: closed.append(True))
+    monkeypatch.setattr(CoreConfig, "load", lambda: CoreConfig())
+    monkeypatch.setattr(cli_module.AppContext, "from_config", lambda config: context)
+
+    class Service:
+        def __init__(self, actual):
+            assert actual is repository
+
+        def backfill(self, **kwargs):
+            calls.append(kwargs)
+            return {
+                "examined_jobs": 1,
+                "projected_jobs": 0 if first_page_fails and len(calls) == 1 else 1,
+                "completed_jobs": 0 if first_page_fails and len(calls) == 1 else 1,
+                "failures": [{"job_id": "failed-first-page", "error": "retained source mismatch"}]
+                if first_page_fails and len(calls) == 1 else [],
+                "next_cursor": "next-page" if len(calls) == 1 else None,
+            }
+
+    monkeypatch.setattr(recipe_observation_projection, "RecipeObservationProjectionService", Service)
+    result = CliRunner().invoke(cli_module.app, ["migrate-recipe-observations", "--batch-size", "1"])
+    assert result.exit_code == int(first_page_fails), result.output
+    assert calls == [
+        {"project_id": None, "limit": 1, "cursor": None},
+        {"project_id": None, "limit": 1, "cursor": "next-page"},
+    ]
+    assert closed == [True]
+    assert '"examined_jobs": 2' in result.output
+    assert f'"failed_jobs": {int(first_page_fails)}' in result.output
+
     assert cli_module._require_full_frame_ingest(None) == 1

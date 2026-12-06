@@ -9,7 +9,7 @@ import subprocess
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 
@@ -23,6 +23,9 @@ from .ingest import (
 )
 from .frame_time import parse_filename_timestamp_utc
 
+BOUNDED_SOURCE_IDENTITY_SCHEME = "sha256-prefix16m-v1"
+BOUNDED_SOURCE_IDENTITY_PREFIX_BYTES = 16 * 1024 * 1024
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -30,6 +33,88 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: file.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def is_bounded_source_identity(value: str) -> bool:
+    """Return whether *value* is the v2 bounded raw-source identity format."""
+    prefix = f"{BOUNDED_SOURCE_IDENTITY_SCHEME}:"
+    if not value.startswith(prefix):
+        return False
+    try:
+        size, digest = value[len(prefix):].split(":", 1)
+    except ValueError:
+        return False
+    return (
+        bool(size)
+        and all("0" <= char <= "9" for char in size)
+        and (size == "0" or not size.startswith("0"))
+        and len(digest) == 64
+        and all(char in "0123456789abcdef" for char in digest)
+    )
+
+
+def bounded_source_identity(
+    path: Path,
+    kind: str,
+    *,
+    checkpoint: Callable[[], None] | None = None,
+) -> str:
+    """Return a bounded v2 identity for one source or deterministic sequence.
+
+    This is intentionally not a whole-file checksum.  One source asset reads at
+    most 16 MiB total. Every file contributes its byte size and relative name;
+    the deterministic sequence order receives the remaining content-read budget
+    until it is exhausted. The versioned scheme makes that limited collision
+    guarantee explicit in provenance and prevents it from being mistaken for
+    legacy ``sha256:``.
+    """
+    root = path.expanduser().resolve()
+
+    def prefix_digest(file: Path, budget: int) -> tuple[int, int, str]:
+        before = file.stat()
+        size = before.st_size
+        remaining = min(max(0, budget), size)
+        digest = hashlib.sha256()
+        sampled = remaining
+        if remaining:
+            with file.open("rb") as handle:
+                while remaining:
+                    chunk = handle.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                    if checkpoint is not None:
+                        checkpoint()
+            sampled -= remaining
+        after = file.stat()
+        if (
+            before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+        ) != (
+            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns
+        ):
+            raise ValueError(f"Source changed while its bounded identity was computed: {file}")
+        return size, sampled, digest.hexdigest()
+
+    if kind != AssetKind.IMAGE_SEQUENCE.value:
+        size, _sampled, digest = prefix_digest(root, BOUNDED_SOURCE_IDENTITY_PREFIX_BYTES)
+        return f"{BOUNDED_SOURCE_IDENTITY_SCHEME}:{size}:{digest}"
+
+    members = list_image_frame_files(root, recursive=False)
+    aggregate = hashlib.sha256(f"pelagia-source-identity:{BOUNDED_SOURCE_IDENTITY_SCHEME}\0".encode())
+    total_size = 0
+    remaining = BOUNDED_SOURCE_IDENTITY_PREFIX_BYTES
+    for member in members:
+        size, sampled, digest = prefix_digest(member, remaining)
+        remaining -= sampled
+        relative = member.relative_to(root).as_posix().encode("utf-8")
+        aggregate.update(len(relative).to_bytes(8, "big"))
+        aggregate.update(relative)
+        aggregate.update(size.to_bytes(16, "big"))
+        aggregate.update(sampled.to_bytes(8, "big"))
+        aggregate.update(bytes.fromhex(digest))
+        total_size += size
+    return f"{BOUNDED_SOURCE_IDENTITY_SCHEME}:{total_size}:{aggregate.hexdigest()}"
 
 
 @dataclass(slots=True)

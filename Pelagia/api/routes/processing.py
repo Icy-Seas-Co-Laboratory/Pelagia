@@ -248,7 +248,12 @@ if APIRouter is not None:
                 raise HTTPException(status_code=404, detail=f"Processing series {series_id!r} was not found.")
             return as_response(series)
         method = getattr(repository, f"{action}_processing_series")
-        series = method(series_id, project_id=auth.project_id, reason=reason)
+        try:
+            series = method(series_id, project_id=auth.project_id, reason=reason)
+        except ValueError as exc:
+            if action != "retry":
+                raise
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if series is None:
             raise HTTPException(status_code=404, detail=f"Processing series {series_id!r} was not found.")
         return as_response(series)

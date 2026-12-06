@@ -1,0 +1,15 @@
+{
+  "baseline_e2e_seconds": 165.9375024170149,
+  "candidate_e2e_seconds": 158.76650520798285,
+  "e2e_speedup": 1.0451669399640569,
+  "e2e_time_reduction_percent": 4.321504846451618,
+  "baseline_refinement_seconds": 95.067498,
+  "candidate_refinement_seconds": 54.594178,
+  "refinement_speedup": 1.7413486471029933,
+  "refinement_time_reduction_percent": 42.57324622133213,
+  "baseline_e2e_fps": 0.8738229627899472,
+  "candidate_e2e_fps": 0.913290872089495,
+  "baseline_worker_peak_rss_mib": 979.703125,
+  "candidate_worker_peak_rss_mib": 1007.1875,
+  "worker_sample_boundary_cpu_reduction_percent": 25.05517113150765
+}

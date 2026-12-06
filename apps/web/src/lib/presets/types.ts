@@ -32,7 +32,32 @@ export type PresetSettings = {
 	preprocessing?: Record<string, unknown>;
 	segmentation?: Record<string, unknown>;
 	roi_refinement?: Record<string, unknown>;
+	/**
+	 * Optional sealed-model stage. Its absence is the backwards-compatible
+	 * representation of a preset that does not request production evidence.
+	 */
+	ml_evidence?: MlEvidenceSettings;
 };
+
+export type MlEvidenceSettings = {
+	enabled: boolean;
+	model_ref?: string | null;
+	model_fingerprint_sha256?: string | null;
+};
+
+export function normalizedMlEvidenceSettings(settings: PresetSettings): MlEvidenceSettings {
+	const candidate = settings.ml_evidence;
+	if (!candidate || candidate.enabled !== true || typeof candidate.model_ref !== 'string' || !candidate.model_ref.trim()) {
+		return { enabled: false, model_ref: null, model_fingerprint_sha256: null };
+	}
+	return {
+		enabled: true,
+		model_ref: candidate.model_ref,
+		model_fingerprint_sha256: typeof candidate.model_fingerprint_sha256 === 'string' && candidate.model_fingerprint_sha256.trim()
+			? candidate.model_fingerprint_sha256
+			: null,
+	};
+}
 
 export type PresetCompatibility = {
 	scan_modes: ('area_scan' | 'line_scan')[];
@@ -258,6 +283,15 @@ function augmentationLayersValidationError(settings: PresetSettings, capabilitie
 }
 
 export function presetSettingsValidationError(settings: PresetSettings, capabilities?: CapabilityBundle): string | null {
+	const mlEvidence = settings.ml_evidence;
+	if (mlEvidence) {
+		if (mlEvidence.enabled !== true && mlEvidence.enabled !== false) return 'ML evidence must explicitly be enabled or disabled.';
+		if (!mlEvidence.enabled && (mlEvidence.model_ref != null || mlEvidence.model_fingerprint_sha256 != null)) return 'Disabled ML evidence cannot retain a model pin.';
+		if (mlEvidence.enabled) {
+			if (typeof mlEvidence.model_ref !== 'string' || !mlEvidence.model_ref.trim() || mlEvidence.model_ref.length > 512) return 'Enabled ML evidence needs a sealed Oracle model artifact.';
+			if (typeof mlEvidence.model_fingerprint_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(mlEvidence.model_fingerprint_sha256)) return 'Enabled ML evidence needs a lowercase 64-character artifact fingerprint.';
+		}
+	}
 	const preprocessing = settings.preprocessing;
 	if (!preprocessing) return 'A preprocessing stage is required so correction intent is explicit.';
 	const correction = preprocessing.correction_mode;
@@ -271,7 +305,7 @@ export function presetSettingsValidationError(settings: PresetSettings, capabili
 	if (augmentationError) return augmentationError;
 	// Validate the full snapshot, including fields in a different stage or a
 	// reopened experiment. Switching the visible stage cannot make it valid.
-	for (const stage of Object.keys(settings) as (keyof PresetSettings)[]) {
+	for (const stage of ['preprocessing', 'segmentation', 'roi_refinement'] as const) {
 		for (const [, fields] of editableFields(capabilities?.[stage] ?? null)) {
 			for (const field of fields) {
 				if (!field.type.includes('number') && !field.type.includes('integer')) continue;

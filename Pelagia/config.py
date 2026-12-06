@@ -180,6 +180,22 @@ class APIConfig:
 
 
 @dataclass(slots=True)
+class AdministrationConfig:
+    """Trusted, host-local administration state and process-start policy."""
+
+    state_directory: Path = Path("./.pelagia/administration")
+    worker_control_enabled: bool = False
+    worker_limit: int = 16
+    ml_worker_limit: int = 1
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.worker_limit <= 256:
+            raise ValueError("administration.worker_limit must be 1 through 256")
+        if not 0 <= self.ml_worker_limit <= self.worker_limit:
+            raise ValueError("administration.ml_worker_limit must be between 0 and worker_limit")
+
+
+@dataclass(slots=True)
 class OracleConfig:
     """Connection and batching policy for Oracle Builder inference."""
 
@@ -190,10 +206,16 @@ class OracleConfig:
     api_token: str | None = None
     connect_timeout_seconds: float = 5.0
     read_timeout_seconds: float = 120.0
-    max_items_per_request: int = 64
+    max_items_per_request: int = 1024
     max_payload_bytes: int = 32 * 1024 * 1024
     max_output_bytes_per_item: int = 32 * 1024 * 1024
     retry_attempts: int = 2
+    recovery_poll_seconds: float = 30.0
+    max_pending_observations: int = 0
+
+    def __post_init__(self) -> None:
+        if self.max_pending_observations < 0:
+            raise ValueError("oracle.max_pending_observations must be non-negative.")
 
 
 @dataclass(slots=True)
@@ -526,6 +548,7 @@ class CoreConfig:
     file_browser: FileBrowserConfig = field(default_factory=FileBrowserConfig)
     image_data_storage: ImageDataStorageConfig = field(default_factory=ImageDataStorageConfig)
     api: APIConfig = field(default_factory=APIConfig)
+    administration: AdministrationConfig = field(default_factory=AdministrationConfig)
     oracle: OracleConfig = field(default_factory=OracleConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
@@ -707,9 +730,18 @@ def _apply_env_overrides(settings: dict[str, Any]) -> None:
     _set_from_env(settings, "oracle", "connect_timeout_seconds", "PELAGIA_ORACLE_CONNECT_TIMEOUT_SECONDS", float)
     _set_from_env(settings, "oracle", "read_timeout_seconds", "PELAGIA_ORACLE_READ_TIMEOUT_SECONDS", float)
     _set_from_env(settings, "oracle", "max_items_per_request", "PELAGIA_ORACLE_MAX_ITEMS_PER_REQUEST", int)
+    _set_from_env(settings, "administration", "state_directory", "PELAGIA_ADMIN_STATE_DIRECTORY")
+    _set_from_env(settings, "administration", "worker_control_enabled", "PELAGIA_ADMIN_WORKER_CONTROL_ENABLED", _env_bool)
+    _set_from_env(settings, "administration", "worker_limit", "PELAGIA_ADMIN_WORKER_LIMIT", int)
+    _set_from_env(settings, "administration", "ml_worker_limit", "PELAGIA_ADMIN_ML_WORKER_LIMIT", int)
     _set_from_env(settings, "oracle", "max_payload_bytes", "PELAGIA_ORACLE_MAX_PAYLOAD_BYTES", int)
     _set_from_env(settings, "oracle", "max_output_bytes_per_item", "PELAGIA_ORACLE_MAX_OUTPUT_BYTES_PER_ITEM", int)
     _set_from_env(settings, "oracle", "retry_attempts", "PELAGIA_ORACLE_RETRY_ATTEMPTS", int)
+    _set_from_env(settings, "oracle", "max_pending_observations", "PELAGIA_ORACLE_MAX_PENDING_OBSERVATIONS", int)
+    _set_from_env(
+        settings, "oracle", "recovery_poll_seconds",
+        "PELAGIA_ORACLE_RECOVERY_POLL_SECONDS", float,
+    )
 
     _set_from_env(settings, "auth", "enabled", "PELAGIA_AUTH_ENABLED", _env_bool)
     _set_from_env(settings, "auth", "session_ttl_seconds", "PELAGIA_AUTH_SESSION_TTL_SECONDS", int)
@@ -907,6 +939,7 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
     image_data_storage = _section(settings, "image_data_storage")
     api = _section(settings, "api")
     oracle = _section(settings, "oracle")
+    administration = _section(settings, "administration")
     auth = _section(settings, "auth")
     logging = _section(settings, "logging")
     artifacts = _section(settings, "artifacts")
@@ -1015,6 +1048,12 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
                 api.get("cors_allow_origin_regex", APIConfig.cors_allow_origin_regex)
             ),
         ),
+        administration=AdministrationConfig(
+            state_directory=Path(administration.get("state_directory", AdministrationConfig.state_directory)),
+            worker_control_enabled=bool(administration.get("worker_control_enabled", AdministrationConfig.worker_control_enabled)),
+            worker_limit=int(administration.get("worker_limit", AdministrationConfig.worker_limit)),
+            ml_worker_limit=int(administration.get("ml_worker_limit", AdministrationConfig.ml_worker_limit)),
+        ),
         oracle=OracleConfig(
             enabled=bool(oracle.get("enabled", OracleConfig.enabled)),
             base_url=str(oracle.get("base_url", OracleConfig.base_url)).rstrip("/"),
@@ -1032,6 +1071,10 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
             max_payload_bytes=int(oracle.get("max_payload_bytes", OracleConfig.max_payload_bytes)),
             max_output_bytes_per_item=int(oracle.get("max_output_bytes_per_item", OracleConfig.max_output_bytes_per_item)),
             retry_attempts=int(oracle.get("retry_attempts", OracleConfig.retry_attempts)),
+            max_pending_observations=int(oracle.get("max_pending_observations", OracleConfig.max_pending_observations)),
+            recovery_poll_seconds=float(
+                oracle.get("recovery_poll_seconds", OracleConfig.recovery_poll_seconds)
+            ),
         ),
         auth=AuthConfig(
             enabled=bool(auth.get("enabled", AuthConfig.enabled)),

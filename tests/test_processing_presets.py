@@ -64,6 +64,55 @@ def _flatten_defaults(value):
     return result
 
 
+def test_ml_evidence_stage_requires_an_exact_artifact_pin(postgres_repo):
+    context = _context(postgres_repo)
+    base = {
+        **_settings(),
+        "roi_refinement": {"method": "identity"},
+    }
+    fingerprint = "a" * 64
+    normalized = normalize_preset_settings({
+        **base,
+        "ml_evidence": {
+            "enabled": True,
+            "model_ref": " oracle-artifact ",
+            "model_fingerprint_sha256": fingerprint,
+        },
+    }, context)
+    assert normalized["ml_evidence"] == {
+        "enabled": True,
+        "model_ref": "oracle-artifact",
+        "model_fingerprint_sha256": fingerprint,
+    }
+    assert normalize_preset_settings({
+        **base, "ml_evidence": {"enabled": False},
+    }, context)["ml_evidence"] == {"enabled": False}
+
+    with pytest.raises(ValueError, match="requires the ROI refinement stage"):
+        normalize_preset_settings({
+            **_settings(),
+            "ml_evidence": {
+                "enabled": True,
+                "model_ref": "oracle-artifact",
+                "model_fingerprint_sha256": fingerprint,
+            },
+        }, context)
+    with pytest.raises(ValueError, match="lowercase SHA-256"):
+        normalize_preset_settings({
+            **base,
+            "ml_evidence": {
+                "enabled": True,
+                "model_ref": "oracle-artifact",
+                "model_fingerprint_sha256": "A" * 64,
+            },
+        }, context)
+    with pytest.raises(ValueError, match="must not retain model fields"):
+        normalize_preset_settings({
+            **base,
+            "ml_evidence": {"enabled": False, "model_ref": "stale"},
+        }, context)
+
+
 def test_preset_options_are_filtered_and_round_trip_normalized_revisions(postgres_repo):
     context = _context(postgres_repo)
     configured_apply_mask = context.config.processing.preprocessing.apply_mask
@@ -204,12 +253,41 @@ def test_preset_capabilities_mark_refinement_method_applicability(postgres_repo)
 
     assert by_group["heuristic_edge"]["heuristic_max_growth_pixels"]["refinement_methods"] == ["heuristic_edge_v1"]
     assert by_group["heuristic_v2"]["v2_threshold_step"]["refinement_methods"] == ["heuristic_v2"]
+    assert by_group["heuristic_v2b"]["v2_threshold_step"]["refinement_methods"] == ["heuristic_v2b"]
     assert by_group["heuristic_v3"]["v3_gradient_sigma"]["refinement_methods"] == ["heuristic_v3"]
     assert by_group["model_selection"]["model_ref"]["refinement_methods"] == ["oracle"]
     assert "identity" not in by_group["expansion"]["allow_frame_expansion"]["refinement_methods"]
     assert "identity" not in by_group["residual_discovery"]["residual_discovery_enabled"]["refinement_methods"]
     # identity promotion still calls overlap reconciliation; expose that fact.
     assert "identity" in by_group["reconciliation"]["overlap_reconciliation_enabled"]["refinement_methods"]
+
+
+def test_preset_accepts_v2b_without_changing_v2_parameters(postgres_repo):
+    normalized = normalize_preset_settings({
+        **_settings(),
+        "roi_refinement": {"method": "heuristic_v2b", "v2_threshold_step": 3.0},
+    }, _context(postgres_repo))
+
+    assert normalized["roi_refinement"]["method"] == "heuristic_v2b"
+    assert normalized["roi_refinement"]["v2_threshold_step"] == 3.0
+
+
+def test_new_v2_preset_defaults_to_v2b_without_reinterpreting_explicit_methods(postgres_repo):
+    context = _context(postgres_repo)
+    configured_default = context.config.processing.roi_refinement.default_method
+
+    capabilities = preset_option_capabilities(context)
+    new_draft = normalize_preset_settings({
+        **_settings(), "roi_refinement": {},
+    }, context)
+    historical_v2 = normalize_preset_settings({
+        **_settings(), "roi_refinement": {"method": "heuristic_v2"},
+    }, context)
+
+    assert capabilities["roi_refinement"]["defaults"]["roi_refinement"]["method"] == "heuristic_v2b"
+    assert new_draft["roi_refinement"]["method"] == "heuristic_v2b"
+    assert historical_v2["roi_refinement"]["method"] == "heuristic_v2"
+    assert context.config.processing.roi_refinement.default_method == configured_default
 
 
 def test_preset_capabilities_keep_auto_otsu_maximum_visible(postgres_repo):
@@ -373,7 +451,9 @@ def test_v2_preset_api_resolves_read_only_storage_and_blocks_declared_asset_mism
 
     options_response = client.get("/v2/preset-options", headers=viewer)
     assert options_response.status_code == 200
-    assert set(options_response.json()) == {"preprocessing", "segmentation", "roi_refinement"}
+    assert set(options_response.json()) == {
+        "preprocessing", "segmentation", "roi_refinement", "ml_evidence",
+    }
     correction_fields = {
         item["key"]: item
         for item in options_response.json()["preprocessing"]["fields"]["correction"]

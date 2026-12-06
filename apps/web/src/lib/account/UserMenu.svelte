@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { getWorkspace, type TextSize, type Theme } from '#lib/workspace.svelte';
+	import { openHelp } from '../help/topics';
 
 	const workspace = getWorkspace();
 	let menuButton = $state<HTMLButtonElement>();
@@ -66,6 +67,7 @@
 		style:left={`${menuPosition.left}px`} style:top={`${menuPosition.top}px`} style:width={`${menuPosition.width}px`} style:max-height={`${menuPosition.height}px`}>
 		<p class="signed-in-as">Signed in as <strong>{userLabel}</strong></p>
 		<button type="button" class="menu-item" onclick={openPreferences}>Preferences</button>
+		<button type="button" class="menu-item" onclick={() => { closeMenu(); openHelp('getting-started', menuButton); }}>Help &amp; guides</button>
 		{#if canAdministrate}<a class="menu-item" href="/administration" onclick={closeMenu}>Administration</a>{/if}
 		<a class="menu-item" href="/?projects=choose" onclick={closeMenu}>Projects</a>
 		{#if workspace.canCreateProject}<a class="menu-item" href="/?create=project" onclick={closeMenu}>New project</a>{/if}

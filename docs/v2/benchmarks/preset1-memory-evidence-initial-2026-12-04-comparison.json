@@ -1,0 +1,11 @@
+{
+  "workload": "145 analyzed and ML-completed frames; latest Preset1 revision 6",
+  "previous_seconds": 338.65778662503,
+  "current_seconds": 162.31165520800278,
+  "speedup": 2.086466225675779,
+  "current_e2e_fps": 0.8933431170681005,
+  "previous_worker_peak_rss_bytes": 1214038016,
+  "current_worker_peak_rss_bytes": 1062731776,
+  "baseline_total_seconds": 595.368,
+  "methodology": "Informal sequential shared-host trials; no causal isolation or cache flush. Scientific parity checked against previous pass. See report for KNN arithmetic differences."
+}

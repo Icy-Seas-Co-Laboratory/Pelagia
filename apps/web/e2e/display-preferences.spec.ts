@@ -11,7 +11,8 @@ async function signIn(page: Page): Promise<void> {
 	await page.getByLabel('Password').fill('fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
-	await expect(page).toHaveURL(`/projects/${project}/process`);
+	await expect(page).toHaveURL(`/projects/${project}`);
+	await page.goto(`/projects/${project}/process`);
 }
 
 async function openPreferences(page: Page): Promise<void> {

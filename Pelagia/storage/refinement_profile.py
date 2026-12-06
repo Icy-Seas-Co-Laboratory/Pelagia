@@ -58,10 +58,25 @@ class RefinementProfileRepository:
         search: str | None = None,
         kind: str | None = None,
         archived: bool = False,
+        sort: str = "id",
+        direction: str = "asc",
     ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
         """Return one bounded page plus exact count and bounded kind facets."""
         if not 1 <= limit <= 251:
             raise ValueError("Invalid asset page size.")
+        frame_values = []
+        for key in ("source_frame_count", "opencv_source_frame_count"):
+            text = f"asset.metadata->>'{key}'"
+            frame_values.append(f"CASE WHEN ({text}) ~ '^[0-9]{{1,15}}([.]0+)?$' THEN nullif(({text})::numeric,0) END")
+        frames = f"CASE WHEN asset.kind::text='image' THEN 1 ELSE coalesce({', '.join(frame_values)}) END"
+        fields = {"id": "asset.id", "filename": "lower(asset.filename)",
+                  "kind": "asset.kind::text", "size": "asset.size_bytes",
+                  "frames": frames, "created_at": "asset.created_at"}
+        if sort not in fields or direction not in {"asc", "desc"}:
+            raise ValueError("Unsupported asset ordering.")
+        expression = fields[sort]
+        comparison = ">" if direction == "asc" else "<"
+        order = direction.upper()
         schema = self.repository.schema
         preference_join = "JOIN" if preferred_only else "LEFT JOIN"
         archive_clause = (
@@ -89,9 +104,6 @@ class RefinementProfileRepository:
             matching_params.append(kind)
         page_clauses = list(matching_clauses)
         page_params = list(matching_params)
-        if after_id is not None:
-            page_clauses.append("asset.id > %s")
-            page_params.append(after_id)
         lateral = f"""{preference_join} LATERAL (
             SELECT revision, generation_id FROM {schema}.preferred_refinement_revisions
             WHERE project_id = asset.project_id AND asset_id = asset.id
@@ -101,6 +113,20 @@ class RefinementProfileRepository:
             # This remains a live query rather than a frozen population. Keep
             # its page, exact count, and facets coherent at one DB snapshot.
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            if after_id is not None:
+                cursor.execute(
+                    f"SELECT {expression} AS value FROM {schema}.raw_assets asset WHERE asset.id=%s AND asset.project_id=%s",
+                    (after_id, project_id),
+                )
+                anchor = cursor.fetchone()
+                if anchor is None:
+                    raise ValueError("Asset cursor is unavailable in this project.")
+                if anchor["value"] is None:
+                    page_clauses.append(f"({expression}) IS NULL AND asset.id {comparison} %s")
+                    page_params.append(after_id)
+                else:
+                    page_clauses.append(f"(({expression}) IS NULL OR (({expression}),asset.id) {comparison} (%s,%s))")
+                    page_params.extend([anchor["value"], after_id])
             cursor.execute(
                 f"""SELECT asset.id, asset.run_id AS acquisition_run_id, asset.filename,
                            asset.kind::text, asset.collections, asset.size_bytes, captured.revision,
@@ -109,7 +135,7 @@ class RefinementProfileRepository:
                 FROM {schema}.raw_assets AS asset
                 {lateral}
                 WHERE {' AND '.join(page_clauses)}
-                ORDER BY asset.id LIMIT %s""",
+                ORDER BY {expression} {order} NULLS LAST, asset.id {order} LIMIT %s""",
                 (*page_params, limit),
             )
             rows = cursor.fetchall()

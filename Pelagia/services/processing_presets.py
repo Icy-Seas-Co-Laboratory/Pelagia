@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict
 from typing import Any, Mapping, Sequence
 from uuid import UUID
@@ -32,8 +33,12 @@ PRESET_SETTINGS_SCHEMA_VERSION = "pelagia.processing-settings.v1"
 # to deployment configuration or thresholding itself: an explicit value in an
 # existing immutable revision always wins.
 _NEW_PRESET_OTSU_MAXIMUM_THRESHOLD = 255.0
+# New v2 drafts use the exact-output optimized implementation. Existing
+# revisions always carry their explicit method and are never reinterpreted.
+# The deployment/v1 refinement fallback remains unchanged.
+_NEW_PRESET_REFINEMENT_METHOD = "heuristic_v2b"
 
-_STAGES = frozenset({"preprocessing", "segmentation", "roi_refinement"})
+_STAGES = frozenset({"preprocessing", "segmentation", "roi_refinement", "ml_evidence"})
 _PREPROCESSING_KEYS = frozenset({
     "apply_mask", "crop_enabled", "crop_x", "crop_y", "crop_w", "crop_h",
     "invert_intensity", "correction_mode", "correction_window_size",
@@ -73,6 +78,10 @@ _REFINEMENT_KEYS = frozenset({
     "v3_max_graph_pixels",
 })
 _COMPATIBILITY_KEYS = frozenset({"scan_modes", "foreground_polarities"})
+_ML_EVIDENCE_KEYS = frozenset({
+    "enabled", "model_ref", "model_fingerprint_sha256",
+})
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _mapping(value: Any, *, name: str) -> dict[str, Any]:
@@ -315,7 +324,8 @@ def normalize_preset_settings(settings: Mapping[str, Any], context: AppContext) 
             refinement_request, _field_map(capabilities), name="settings.roi_refinement",
         )
         defaults = asdict(context.config.processing.roi_refinement)
-        defaults["method"] = defaults.pop("default_method")
+        defaults.pop("default_method")
+        defaults["method"] = _NEW_PRESET_REFINEMENT_METHOD
         defaults["model_ref"] = context.config.oracle.default_mask_model
         defaults["allow_frame_expansion"] = True
         defaults.pop("encoding", None)
@@ -343,6 +353,40 @@ def normalize_preset_settings(settings: Mapping[str, Any], context: AppContext) 
             )
         })
         result["roi_refinement"] = normalized
+
+    if "ml_evidence" in requested:
+        evidence_request = _mapping(
+            requested["ml_evidence"], name="settings.ml_evidence",
+        )
+        _reject_unknown(evidence_request, _ML_EVIDENCE_KEYS, name="ml_evidence")
+        enabled = evidence_request.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ValueError("settings.ml_evidence.enabled must be a boolean.")
+        if not enabled:
+            stale = sorted(set(evidence_request) - {"enabled"})
+            if stale:
+                raise ValueError(
+                    "Disabled ML evidence must not retain model fields: " + ", ".join(stale) + "."
+                )
+            result["ml_evidence"] = {"enabled": False}
+        else:
+            if "roi_refinement" not in requested:
+                raise ValueError("Enabled ML evidence requires the ROI refinement stage.")
+            model_ref = evidence_request.get("model_ref")
+            if not isinstance(model_ref, str) or not 1 <= len(model_ref.strip()) <= 512:
+                raise ValueError(
+                    "settings.ml_evidence.model_ref must contain between 1 and 512 characters."
+                )
+            fingerprint = evidence_request.get("model_fingerprint_sha256")
+            if not isinstance(fingerprint, str) or not _SHA256.fullmatch(fingerprint):
+                raise ValueError(
+                    "settings.ml_evidence.model_fingerprint_sha256 must be a lowercase SHA-256 digest."
+                )
+            result["ml_evidence"] = {
+                "enabled": True,
+                "model_ref": model_ref.strip(),
+                "model_fingerprint_sha256": fingerprint,
+            }
     return result
 
 
@@ -440,13 +484,14 @@ def preset_option_capabilities(context: AppContext) -> dict[str, Any]:
         "model_selection": {"model_ref": ["oracle"]},
         "heuristic_edge": {"*": ["heuristic_edge_v1"]},
         "heuristic_v2": {"*": ["heuristic_v2"]},
+        "heuristic_v2b": {"*": ["heuristic_v2b"]},
         "heuristic_v3": {"*": ["heuristic_v3"]},
-        "expansion": {"*": ["heuristic_edge_v1", "heuristic_v2", "heuristic_v3", "oracle"]},
-        "residual_discovery": {"*": ["heuristic_edge_v1", "heuristic_v2", "heuristic_v3", "oracle"]},
+        "expansion": {"*": ["heuristic_edge_v1", "heuristic_v2", "heuristic_v2b", "heuristic_v3", "oracle"]},
+        "residual_discovery": {"*": ["heuristic_edge_v1", "heuristic_v2", "heuristic_v2b", "heuristic_v3", "oracle"]},
         # Identity promotion still calls reconcile_overlapping_refinements, so
         # reconciliation stays applicable.  Do not hide a control that the
         # actual implementation still consumes.
-        "reconciliation": {"*": ["heuristic_edge_v1", "heuristic_v2", "heuristic_v3", "oracle", "identity"]},
+        "reconciliation": {"*": ["heuristic_edge_v1", "heuristic_v2", "heuristic_v2b", "heuristic_v3", "oracle", "identity"]},
     }
     for group, fields in refinement_fields.items():
         applicability = refinement_applicability.get(group, {})
@@ -457,6 +502,29 @@ def preset_option_capabilities(context: AppContext) -> dict[str, Any]:
     refinement_defaults = normalize_preset_settings(
         {"roi_refinement": {}}, context,
     )["roi_refinement"]
+
+    ml_evidence_fields = {
+        "model": [{
+            "key": "enabled",
+            "label": "ML evidence",
+            "type": "boolean",
+            "request_field_name": "enabled",
+        }, {
+            "key": "model_ref",
+            "label": "Oracle model artifact",
+            "type": "string",
+            "max_length": 512,
+            "required_when": {"enabled": True},
+            "request_field_name": "model_ref",
+        }, {
+            "key": "model_fingerprint_sha256",
+            "label": "Artifact fingerprint",
+            "type": "sha256",
+            "read_only": True,
+            "required_when": {"enabled": True},
+            "request_field_name": "model_fingerprint_sha256",
+        }],
+    }
 
     def document(
         stage: str, fields: Mapping[str, list[dict[str, Any]]], defaults: Mapping[str, Any],
@@ -476,6 +544,9 @@ def preset_option_capabilities(context: AppContext) -> dict[str, Any]:
         ),
         "roi_refinement": document(
             "roi_refinement", refinement_fields, refinement_defaults,
+        ),
+        "ml_evidence": document(
+            "ml_evidence", ml_evidence_fields, {"enabled": False},
         ),
     }
 
@@ -553,6 +624,16 @@ class ProcessingPresetService:
         )
         from .preset_recipe_execution import execution_support
         stages = [{**stage, "explorer_preview_supported": preview_by_stage.get(stage["stage"], {}).get("supported", False)} for stage in execution_support(revision["settings"])]
+        ml_evidence = revision["settings"].get("ml_evidence") or {"enabled": False}
+        if ml_evidence.get("enabled"):
+            stages.append({
+                "stage": "ml_evidence",
+                "supported": True,
+                "reason": None,
+                "explorer_preview_supported": True,
+                "model_ref": ml_evidence["model_ref"],
+                "model_fingerprint_sha256": ml_evidence["model_fingerprint_sha256"],
+            })
         production_supported = bool(stages) and all(stage["supported"] for stage in stages)
         storage = resolve_project_storage_settings(self.context, project_id).as_dict()
         return {
@@ -579,7 +660,7 @@ class ProcessingPresetService:
                 "reason": next((stage["reason"] for stage in stages if not stage["supported"]), None) or (compatibility["issues"][0]["message"] if compatibility["issues"] else None),
                 "contract": "pelagia-registered-preset-recipe-v1",
                 "publication": "immutable_frame_recipe_checkpoints",
-                "review_projection": False,
+                "review_projection": "roi_refinement" in revision["settings"],
             },
             "modeling": {
                 "configured_stages": list(revision["settings"]),
@@ -601,10 +682,10 @@ class ProcessingPresetService:
                             "flatfield_generation",
                             "Centered correction_window_size and acquisition scan axis bind each generated profile.",
                         ),
-                        (
+                        *(() if "ml_evidence" in revision["settings"] else ((
                             "classification",
-                            "Classification and embedding stages are not yet represented by this preset schema.",
-                        ),
+                            "This legacy preset revision has no saved ML evidence stage.",
+                        ),)),
                     )
                 ],
             },

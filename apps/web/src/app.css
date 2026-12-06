@@ -2,6 +2,7 @@
   --wb-bg: #f3f7f8; --wb-surface: #fff; --wb-surface-subtle: #f7fafb; --wb-surface-raised: #fff; --wb-stage: #101a18;
   --wb-text: #1d2b30; --wb-text-secondary: #52666d; --wb-text-muted: #5a6f76; --wb-divider: #d9e3e6; --wb-divider-strong: #bdcdd1;
   --wb-accent: #197997; --wb-accent-strong: #125f77; --wb-accent-soft: #e4f2f5; --wb-good: #267a5c; --wb-warn: #9a681c; --wb-bad: #a4433b;
+  --wb-focused-bg: var(--wb-accent-soft); --wb-selection-bg: color-mix(in srgb, var(--wb-accent) 20%, var(--wb-surface));
   --wb-focus: 0 0 0 3px color-mix(in srgb, var(--wb-accent) 24%, transparent); --wb-radius-control: 4px; --wb-radius-overlay: 8px;
   --wb-button-text: #fff; --wb-space-1: .25rem; --wb-space-2: .5rem; --wb-space-3: .75rem; --wb-space-4: 1rem; --wb-space-6: 1.5rem;
   --wb-control-compact: 2rem; --wb-control-standard: 2.25rem; --wb-font-micro: .7rem; --wb-font-caption: .75rem; --wb-font-small: .8125rem; --wb-font-body: .875rem; --wb-font-heading: 1rem; --wb-line-compact: 1.3; --wb-line-reading: 1.5;
@@ -19,7 +20,7 @@ body { color: var(--wb-text); background: var(--wb-bg); font-size: var(--wb-font
 button, input, select { font: inherit; }
 button, select, input { min-height: var(--wb-control-standard); border: 1px solid var(--wb-divider-strong); border-radius: var(--wb-radius-control); padding: .45rem .65rem; background: var(--wb-surface-raised); color: var(--wb-text); }
 button { cursor: pointer; border-color: var(--wb-accent-strong); background: var(--wb-accent-strong); color: var(--wb-button-text); font-weight: 700; }
-button:disabled { opacity: .6; cursor: wait; }
+button:disabled { opacity: .6; cursor: not-allowed; }
 button.quiet { color: inherit; background: transparent; border-color: transparent; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: none; box-shadow: var(--wb-focus); }
 a { color: inherit; }
@@ -35,6 +36,7 @@ label { display: grid; gap: .35rem; font-size: var(--wb-font-small); font-weight
 .workspace-header { display: grid; grid-template-columns: minmax(13rem, auto) minmax(20rem, 1fr) auto; align-items: stretch; gap: var(--wb-space-3); min-height: 3.25rem; padding: .25rem var(--wb-space-4); border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface); }
 .wordmark { display: inline-flex; align-items: center; gap: .55rem; min-width: 0; color: var(--wb-text); text-decoration: none; }.wordmark img { width: 2.05rem; height: 2.05rem; object-fit: contain; }.wordmark strong { display: block; font-size: 1rem; letter-spacing: -.02em; }
 .workspace-shell.explorer-shell { grid-template-rows: auto minmax(0, 1fr); }
+.workspace-help { min-height: var(--wb-control-compact); padding: .2rem .5rem; color: var(--wb-text-secondary); border-color: var(--wb-divider-strong); background: var(--wb-surface); font-size: var(--wb-font-caption); }.workspace-help:hover { color: var(--wb-accent-strong); background: var(--wb-accent-soft); }.explorer-tools { gap: .5rem; }
 .workspace-header.explorer-header { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; min-height: 3rem; }
 .explorer-wordmark { width: fit-content; }.explorer-return { display: inline-flex; align-items: center; min-height: var(--wb-control-compact); padding: .25rem .45rem; border: 1px solid var(--wb-divider-strong); border-radius: var(--wb-radius-control); color: var(--wb-text-secondary); font-size: var(--wb-font-small); font-weight: 700; text-decoration: none; white-space: nowrap; }.explorer-return:hover { color: var(--wb-accent-strong); background: var(--wb-surface-subtle); }.explorer-tools { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
 .mode-tabs { display: flex; align-items: stretch; justify-content: center; gap: .2rem; min-width: 0; }.mode-tabs a { display: grid; align-content: center; gap: .04rem; min-width: 5.5rem; padding: .35rem .7rem; border-radius: var(--wb-radius-control); color: var(--wb-text-secondary); text-align: center; text-decoration: none; }.mode-tabs a strong { font-size: var(--wb-font-small); text-transform: capitalize; }.mode-tabs a:hover { color: var(--wb-accent-strong); background: var(--wb-surface-subtle); }.mode-tabs a.active { color: var(--wb-accent-strong); background: var(--wb-accent-soft); box-shadow: inset 0 -2px 0 var(--wb-accent); }
@@ -50,3 +52,11 @@ label { display: grid; gap: .35rem; font-size: var(--wb-font-small); font-weight
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 :root[data-theme="system"] { color-scheme: light dark; }
+
+.workspace-tools .project-settings{color:var(--wb-text-secondary);background:var(--wb-surface);border-color:var(--wb-divider-strong)}
+
+button.secondary{background:var(--wb-surface-raised);color:var(--wb-text);border-color:var(--wb-divider-strong)}button.secondary:hover:not(:disabled){background:var(--wb-accent-soft);color:var(--wb-accent-strong)}
+
+/* Record tables focus on row clicks while embedded controls retain their action. */
+tbody tr[data-focusable-row] { cursor: pointer; }
+tbody tr[data-focusable-row]:hover:not(.focused):not(.selected):not(.chosen) { background: var(--wb-surface-subtle); }

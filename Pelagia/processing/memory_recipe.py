@@ -32,6 +32,10 @@ from .heuristic_refinement_v2 import (
     HeuristicV2RefinementBackend,
     HeuristicV2RefinementParameters,
 )
+from .heuristic_refinement_v2b import (
+    HEURISTIC_V2B_METHOD_NAME,
+    HeuristicV2bRefinementBackend,
+)
 from .heuristic_refinement_v3 import (
     HEURISTIC_V3_METHOD_NAME,
     HeuristicV3RefinementBackend,
@@ -52,7 +56,7 @@ class InMemoryCorrectionArtifacts:
 
 @dataclass(slots=True)
 class InMemoryRecipeResult:
-    source: np.ndarray
+    source: np.ndarray | None
     preprocessed: np.ndarray
     effective_preprocessing: dict[str, Any]
     threshold_mask: np.ndarray | None = None
@@ -100,6 +104,7 @@ def memory_recipe_capabilities(
             method = refinement.get("method") if isinstance(refinement, Mapping) else None
             supported = method in {
                 "identity", HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME,
+                HEURISTIC_V2B_METHOD_NAME,
                 HEURISTIC_V3_METHOD_NAME,
             } or (method == "oracle" and oracle_backend_bound)
             stages.append({
@@ -125,12 +130,16 @@ def execute_in_memory_recipe(
     target_stage: Literal["preprocessing", "segmentation", "roi_refinement"] | None = None,
     reuse_preprocessing: InMemoryRecipeResult | None = None,
     reuse_segmentation: InMemoryRecipeResult | None = None,
+    return_source: bool = True,
 ) -> InMemoryRecipeResult:
     """Execute production array functions, optionally reusing exact upstream output.
 
     Reuse inputs are trusted only after their scientific operation keys have been
     matched by the caller.  Arrays are copied at this boundary so a downstream
     operation or response consumer cannot mutate a resident upstream artifact.
+    Registered production execution may set ``return_source=False`` after it has
+    durably handled the immutable input; the default preserves the Explorer and
+    public in-memory result contract.
     """
     original = np.asarray(source)
     if max_candidates is not None and (
@@ -143,6 +152,8 @@ def execute_in_memory_recipe(
         raise InMemoryRecipeError(f"Unsupported source dtype {original.dtype}.")
     immutable_source = np.array(original, copy=True, order="C")
     immutable_source.flags.writeable = False
+    del original
+    del source
     if max_total_bytes is not None and immutable_source.nbytes > max_total_bytes:
         raise InMemoryRecipeError("Source array exceeds the in-memory recipe byte budget.")
 
@@ -209,7 +220,12 @@ def execute_in_memory_recipe(
     if reuse_segmentation is not None:
         if resolved_target == "preprocessing":
             raise InMemoryRecipeError("Segmentation reuse is invalid for a preprocessing target.")
-        result = _copy_recipe_result(reuse_segmentation, include_refinements=False)
+        result = _copy_recipe_result(
+            reuse_segmentation,
+            include_refinements=False,
+            fallback_source=immutable_source,
+            return_source=return_source,
+        )
         if resolved_target == "roi_refinement":
             refinement_started = time.perf_counter()
             result.refinements = _refine(
@@ -237,11 +253,24 @@ def execute_in_memory_recipe(
         )
         preprocessing_ms = (time.perf_counter() - started) * 1000
 
+    # Corrections, masking, cropping, and inversion normally allocate an
+    # independent processed array. Production callers that do not return the
+    # source can release our immutable source snapshot before segmentation. If
+    # preprocessing is a no-op, the processed frame aliases that snapshot and
+    # remains its sole necessary owner until downstream work finishes.
+    if (
+        not return_source
+        and not np.shares_memory(np.asarray(processed.read()), immutable_source)
+    ):
+        frame.clear_data()
+        immutable_source = None
+
     if resolved_target == "preprocessing":
         return _result_without_segmentation(
             immutable_source,
             processed,
             max_total_bytes,
+            return_source=return_source,
             preprocessing_ms=(
                 reuse_preprocessing.stage_durations_ms.get("preprocessing", 0.0)
                 if reuse_preprocessing is not None else preprocessing_ms
@@ -284,7 +313,7 @@ def execute_in_memory_recipe(
         stage_counts["refined_detection_count"] = len(refinements)
         stage_durations_ms["roi_refinement"] = round(refinement_ms, 3)
     result = InMemoryRecipeResult(
-        source=np.array(immutable_source, copy=True, order="C"),
+        source=_retained_source(immutable_source, return_source=return_source),
         preprocessed=np.array(capture.gray, copy=True, order="C"),
         effective_preprocessing=_effective_preprocessing(capture.processed_frame),
         threshold_mask=np.array(capture.threshold_mask, copy=True, order="C"),
@@ -400,14 +429,15 @@ def _has_partial_frame_context(preprocessing: Mapping[str, Any]) -> bool:
 
 
 def _result_without_segmentation(
-    source: np.ndarray,
+    source: np.ndarray | None,
     processed: FrameData,
     max_total_bytes: int | None,
     *,
     preprocessing_ms: float,
+    return_source: bool,
 ) -> InMemoryRecipeResult:
     result = InMemoryRecipeResult(
-        source=np.array(source, copy=True, order="C"),
+        source=_retained_source(source, return_source=return_source),
         preprocessed=np.array(processed.read(), copy=True, order="C"),
         effective_preprocessing=_effective_preprocessing(processed),
         stage_durations_ms={"preprocessing": round(preprocessing_ms, 3)},
@@ -415,6 +445,16 @@ def _result_without_segmentation(
     )
     _enforce_result_budget(result, max_total_bytes)
     return result
+
+
+def _retained_source(
+    source: np.ndarray | None, *, return_source: bool,
+) -> np.ndarray | None:
+    if not return_source:
+        return None
+    if source is None:
+        raise RuntimeError("The source snapshot was released before it was retained.")
+    return np.array(source, copy=True, order="C")
 
 
 def _processed_frame_from_reuse(
@@ -443,11 +483,22 @@ def _processed_frame_from_reuse(
 
 
 def _copy_recipe_result(
-    source: InMemoryRecipeResult, *, include_refinements: bool,
+    source: InMemoryRecipeResult,
+    *,
+    include_refinements: bool,
+    fallback_source: np.ndarray,
+    return_source: bool,
 ) -> InMemoryRecipeResult:
     """Copy a resident result so reuse never exposes mutable cached arrays."""
     result = InMemoryRecipeResult(
-        source=np.array(source.source, copy=True, order="C"),
+        source=(
+            np.array(
+                source.source if source.source is not None else fallback_source,
+                copy=True,
+                order="C",
+            )
+            if return_source else None
+        ),
         preprocessed=np.array(source.preprocessed, copy=True, order="C"),
         effective_preprocessing=deepcopy(source.effective_preprocessing),
         threshold_mask=(
@@ -493,9 +544,10 @@ def _refine(
     frame_loader = None
     if allow_expansion:
         immutable_processed = np.array(processed, copy=True, order="C")
+        immutable_processed.flags.writeable = False
 
         def frame_loader(_frame_id: str) -> np.ndarray:
-            return np.array(immutable_processed, copy=True, order="C")
+            return immutable_processed
 
     if method == "identity":
         return identity_refine_detections(detections, frame_loader=frame_loader, options=options)
@@ -513,14 +565,19 @@ def _refine(
             axis_exclusion_degrees=float(settings["heuristic_axis_exclusion_degrees"]),
             max_growth_pixels=int(settings["heuristic_max_growth_pixels"]),
         ))
-    elif method == HEURISTIC_V2_METHOD_NAME:
-        backend = HeuristicV2RefinementBackend(HeuristicV2RefinementParameters(
+    elif method in {HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME}:
+        parameters = HeuristicV2RefinementParameters(
             max_growth_pixels=int(settings["v2_max_growth_pixels"]),
             threshold_step=float(settings["v2_threshold_step"]),
             minimum_foreground_intensity=settings.get("v2_minimum_foreground_intensity"),
             minimum_boundary_coverage=float(settings["v2_minimum_boundary_coverage"]),
             stable_area_growth_ratio=float(settings["v2_stable_area_growth_ratio"]),
-        ))
+        )
+        backend = (
+            HeuristicV2RefinementBackend(parameters)
+            if method == HEURISTIC_V2_METHOD_NAME
+            else HeuristicV2bRefinementBackend(parameters)
+        )
     elif method == HEURISTIC_V3_METHOD_NAME:
         backend = HeuristicV3RefinementBackend(HeuristicV3RefinementParameters(
             max_growth_pixels=int(settings["v3_max_growth_pixels"]),

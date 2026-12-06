@@ -1,0 +1,1330 @@
+{
+  "manifest": {
+    "schema": "pelagia_avi_bench_20261205_045105_dc34",
+    "source_schema": "pelagia",
+    "project_id": "a40821c2-2fb9-4a99-97fc-15e8a585c7f4",
+    "project_key": "test1",
+    "preset_id": "2e919ec4-6ee6-4652-bea0-02f8896c7e65",
+    "preset_name": "Preset1",
+    "preset_revision_id": "995b17e4-7fd0-4e12-b796-693964f27288",
+    "revision_number": 6,
+    "config_hash": "875b670c53a986635de538c7479988111827eb221158b1a547af9b678c79bbfa",
+    "settings": {
+      "ml_evidence": {
+        "enabled": true,
+        "model_ref": "8d0e9b97-6cb6-49c7-94bf-407ce3865d82",
+        "model_fingerprint_sha256": "0dc41404d647261ebd34eafd521e99ea2d8a060a9c62f9ac6085454750cdf356"
+      },
+      "segmentation": {
+        "padding": 50,
+        "max_area": null,
+        "min_area": null,
+        "max_width": null,
+        "min_width": 10,
+        "adaptive_c": 5.0,
+        "max_height": null,
+        "min_height": 10,
+        "canny_enabled": false,
+        "max_perimeter": null,
+        "min_perimeter": null,
+        "sobel_threshold": null,
+        "manual_threshold": 100.0,
+        "sobel_percentile": 90.0,
+        "threshold_method": "manual",
+        "canny_blur_kernel": 5,
+        "sobel_kernel_size": 3,
+        "adaptive_block_size": 31,
+        "canny_low_threshold": 60.0,
+        "roi_assembly_method": "connected_components",
+        "canny_high_threshold": 120.0,
+        "max_width_plus_height": null,
+        "min_width_plus_height": null,
+        "hysteresis_connectivity": 8,
+        "percentile_min_contrast": 50.0,
+        "hysteresis_low_threshold": 30.0,
+        "mask_augmentation_layers": [
+          {
+            "id": "legacy-001-fill_holes",
+            "enabled": true,
+            "operation": "fill_holes",
+            "parameters": {}
+          }
+        ],
+        "bounded_otsu_min_contrast": 50.0,
+        "hysteresis_high_threshold": 80.0,
+        "roi_assembly_connectivity": 8,
+        "thresholding_maximum_value": 100.0,
+        "percentile_background_percentile": 50.0,
+        "bounded_otsu_max_foreground_fraction": 0.5
+      },
+      "preprocessing": {
+        "crop_h": null,
+        "crop_w": null,
+        "crop_x": null,
+        "crop_y": null,
+        "apply_mask": false,
+        "crop_enabled": false,
+        "correction_mode": "flatfield_profile",
+        "max_field_value": 255,
+        "min_field_value": 20,
+        "invert_intensity": true,
+        "correction_window_size": 3
+      },
+      "roi_refinement": {
+        "method": "heuristic_v2",
+        "model_ref": null,
+        "max_iterations": 5,
+        "expansion_pixels": 256,
+        "residual_padding": null,
+        "edge_touch_margin": 2,
+        "residual_min_area": null,
+        "v2_threshold_step": 4,
+        "v3_gradient_sigma": null,
+        "v3_growth_penalty": 0.2,
+        "residual_min_width": null,
+        "v3_boundary_weight": 3,
+        "residual_min_height": null,
+        "v3_intensity_weight": 2,
+        "v3_max_graph_pixels": 100000,
+        "v2_max_growth_pixels": 32,
+        "v3_max_growth_pixels": 32,
+        "allow_frame_expansion": true,
+        "overlap_iou_threshold": 0.5,
+        "v3_foreground_fraction": 0.1,
+        "residual_max_iterations": 1,
+        "residual_discovery_enabled": true,
+        "heuristic_max_growth_pixels": 32,
+        "v2_stable_area_growth_ratio": 0.35,
+        "residual_roi_assembly_method": null,
+        "v2_minimum_boundary_coverage": 0.55,
+        "heuristic_gradient_percentile": 90,
+        "overlap_containment_threshold": 0.8,
+        "overlap_reconciliation_enabled": true,
+        "residual_min_width_plus_height": null,
+        "v2_minimum_foreground_intensity": null,
+        "heuristic_axis_exclusion_degrees": 10,
+        "residual_roi_assembly_connectivity": 8
+      }
+    },
+    "compatibility": {
+      "scan_modes": [],
+      "foreground_polarities": []
+    },
+    "source_context": {
+      "scan_mode": "line_scan",
+      "source_foreground_polarity": "dark",
+      "line_scan_axis": "y"
+    },
+    "source_context_from_asset_id": "aee33f32-5553-58d7-ac0e-c47847931c8d",
+    "input": "data/import/test1/camera1-101-2025-06-27 00-05-29.471.avi",
+    "input_bytes": 4248842240,
+    "server": {
+      "version": "PostgreSQL 18.4 (Homebrew) on aarch64-apple-darwin25.4.0, compiled by Apple clang version 21.0.0 (clang-2100.0.123.102), 64-bit",
+      "database": "pelagia"
+    },
+    "postgres_settings": {
+      "block_size": "8192",
+      "max_connections": "100",
+      "shared_buffers": "16384",
+      "track_io_timing": "off",
+      "track_wal_io_timing": "off",
+      "work_mem": "4096"
+    },
+    "postmaster_pid": 4238,
+    "prepared_utc": "2026-12-05T04:51:05.398566+00:00",
+    "implementation_sha256": {
+      "Pelagia/services/preset_recipe_execution.py": "d90aa91d2aabe65b18b4c10700c7c50906e8e9a8ea8f5d9542a8b2231619ce2e",
+      "Pelagia/services/preset_ml_evidence.py": "43e4e6177de368f4eb7639a239ef3ffc25097b89f11175aaada2607d8a5abe60",
+      "Pelagia/storage/preset_ml_evidence.py": "74505106e8270d75cf6bb548f5198d82fb7f834a4e9f148a7fe93731a4106b6f",
+      "Pelagia/storage/recipe_observation_projection.py": "fce5dcf4499c9d51d05c15878140f04289c0e9e8680ce41ca5f4523a1128644f",
+      "Pelagia/storage/processing_recipe_products.py": "b9ba8405ad2ae9a9a15189b1fb3c68a592c6c94301184de106f662d413e5aa63",
+      "Pelagia/services/scientific_array_io.py": "e7b33fdc6ff8952e43d0b31bc271ee72b7d659f76d45497673a8443ee7906b31",
+      "Pelagia/services/processing_recipe_io.py": "8436b7ac7549d544858acb10b73e6bec40ada3cd68926760e1805b485a0ee29e",
+      "Pelagia/workers/progress.py": "4ddc9210db9b3ffe00224750adcb3575a9e0c24a7c7387820ca7759e48c7b9ec",
+      "Pelagia/processing/heuristic_refinement_v2.py": "e20d3d73244e1b5b9423b9d1dddec42df03763e431cd058b223a1a2b91fe19b3",
+      "Pelagia/processing/oracle_client.py": "8279f0cd28aaef459978c85991aa123f0c8328054f194d6546d410ed7228c3a7",
+      "Pelagia/processing/memory_recipe.py": "6a3e021bcadebd9f627f1aed3faa375cb1717f8d3786f171ac18fad9fe26b759",
+      "Pelagia/services/recipe_pipeline.py": "55cbb9311c5071219ca9ac9d8d55525e6c6b1c47ef314e0cb05dbd2d59c0f1eb"
+    },
+    "oracle_implementation_sha256": {
+      "oracle_builder/inference/bundle.py": "56a7dc7847252e0cfdb29a928d4bbeaa6461bdad1107a1444596d3b10923e6e2",
+      "oracle_builder/inference/resident.py": "7a79f3413924d5ea3dec88d53ec9908db19bbf6d9ca91a60e1fcd1ad74db9914",
+      "oracle_builder/classification/evidence.py": "e89d7f1f14b5b042c7c58b3ad3411fdd1cb0179a3057647c5390c074f5e55f63"
+    },
+    "environment": {
+      "platform": "darwin",
+      "logical_cpus": 16,
+      "physical_cpus": 16,
+      "ram_bytes": 137438953472,
+      "python": "3.12.2",
+      "video_ingest": "VideoIngestProcessingConfig(n_tile=1, prefer_software_decode=True, opencv_threads=1, decoder_threads=1)"
+    },
+    "methodology": {
+      "sample_interval_seconds": 1,
+      "baseline_seconds": 5,
+      "cache_flush": false,
+      "schema_isolated": true,
+      "shared_postgres_and_storage": true,
+      "http": "real route handlers via in-process ASGI in isolated dev-auth mode; excludes login/browser/network latency",
+      "worker_processes": 1,
+      "frame_limit": 145,
+      "sample_boundary": "producer bounded to requested frames; cancel after completed ML checkpoints; full-source correction context retained",
+      "timers": "inclusive nested spans; recipe native stage timers reported separately"
+    }
+  },
+  "status": "sample_completed",
+  "started_utc": "2026-12-05T04:51:11.719304+00:00",
+  "finished_utc": "2026-12-05T04:53:54.032192+00:00",
+  "end_to_end_seconds": 162.31165520800278,
+  "counts": {
+    "decoded_frames": 146,
+    "blob_put_batch_items": 47388,
+    "blob_put_batch_payload_bytes": 212630217,
+    "recipe_threshold_foreground_pixels": 5206127,
+    "recipe_augmented_foreground_pixels": 5728621,
+    "recipe_source_component_count": 365153,
+    "recipe_assembled_candidate_count": 11702,
+    "recipe_materialized_candidate_count": 11702,
+    "recipe_filtered_before_materialization_count": 353451,
+    "recipe_filtered_candidate_count": 11702,
+    "recipe_recordable_candidate_count": 11702,
+    "recipe_recorded_detection_count": 11702,
+    "recipe_refined_detection_count": 11702,
+    "retained_result_array_bytes_peak": 21509842,
+    "source_retained_in_result_frames": 0,
+    "analyzed_frames": 145,
+    "candidate_rois": 11702,
+    "refined_rois": 11702,
+    "ml_handoff_bytes_peak": 330261,
+    "ml_stored_reloads": 0,
+    "ml_checkpoints": 145
+  },
+  "sample_frame_limit": 145,
+  "sql_targets": {
+    "SELECT:projects": {
+      "calls": 6,
+      "wall_seconds": 0.006010583019815385
+    },
+    "SELECT:session": {
+      "calls": 6,
+      "wall_seconds": 0.0029573741485364735
+    },
+    "SELECT:runs": {
+      "calls": 3,
+      "wall_seconds": 0.002476374967955053
+    },
+    "SELECT:raw_assets": {
+      "calls": 149,
+      "wall_seconds": 0.1451802951632999
+    },
+    "INSERT:runs": {
+      "calls": 1,
+      "wall_seconds": 0.0044072080054320395
+    },
+    "SELECT:processing_submissions": {
+      "calls": 9,
+      "wall_seconds": 0.010093331977259368
+    },
+    "SELECT:processing_preset_revisions": {
+      "calls": 1,
+      "wall_seconds": 0.0025420000310987234
+    },
+    "SELECT:processing_presets": {
+      "calls": 1,
+      "wall_seconds": 0.00041391601553186774
+    },
+    "INSERT:processing_submissions": {
+      "calls": 1,
+      "wall_seconds": 0.002416459028609097
+    },
+    "INSERT:processing_submission_jobs": {
+      "calls": 4,
+      "wall_seconds": 0.004291416029445827
+    },
+    "WITH:processing_submissions": {
+      "calls": 6,
+      "wall_seconds": 0.010620375047437847
+    },
+    "WITH:processing_submission_units": {
+      "calls": 3,
+      "wall_seconds": 0.0047093749744817615
+    },
+    "INSERT:processing_population_assets": {
+      "calls": 1,
+      "wall_seconds": 0.0013571670278906822
+    },
+    "SELECT:processing_population_assets": {
+      "calls": 4,
+      "wall_seconds": 0.0019009170355275273
+    },
+    "UPDATE:processing_submissions": {
+      "calls": 2,
+      "wall_seconds": 0.0011132920044474304
+    },
+    "SELECT:processing_jobs": {
+      "calls": 1294,
+      "wall_seconds": 1.725952341745142
+    },
+    "SELECT:recipe_analysis_reuse_index": {
+      "calls": 1,
+      "wall_seconds": 0.002552624966483563
+    },
+    "SELECT:project_asset_lifecycle": {
+      "calls": 1,
+      "wall_seconds": 0.00028916698647662997
+    },
+    "INSERT:processing_jobs": {
+      "calls": 1,
+      "wall_seconds": 0.0023761250195093453
+    },
+    "UPDATE:processing_population_assets": {
+      "calls": 1,
+      "wall_seconds": 0.00046391598880290985
+    },
+    "SELECT:processing_submission_jobs": {
+      "calls": 2,
+      "wall_seconds": 0.0009590419940650463
+    },
+    "SELECT:worker_sessions": {
+      "calls": 1,
+      "wall_seconds": 0.0005011659814044833
+    },
+    "INSERT:worker_sessions": {
+      "calls": 3,
+      "wall_seconds": 0.0015958330477587879
+    },
+    "WITH:processing_jobs": {
+      "calls": 1000,
+      "wall_seconds": 3.4014011309482157
+    },
+    "UPDATE:processing_jobs": {
+      "calls": 153,
+      "wall_seconds": 0.0834433680283837
+    },
+    "UPDATE:worker_sessions": {
+      "calls": 6,
+      "wall_seconds": 0.0051944589940831065
+    },
+    "SELECT:classification_inference_runs": {
+      "calls": 283,
+      "wall_seconds": 0.12400145980063826
+    },
+    "INSERT:classification_inference_runs": {
+      "calls": 1,
+      "wall_seconds": 0.002283999987412244
+    },
+    "INSERT:model_artifacts": {
+      "calls": 1,
+      "wall_seconds": 0.0011565419845283031
+    },
+    "UPDATE:classification_inference_runs": {
+      "calls": 1,
+      "wall_seconds": 0.000887166999746114
+    },
+    "SELECT:processing_recipe_checkpoints": {
+      "calls": 726,
+      "wall_seconds": 0.24183403013739735
+    },
+    "SELECT:frames": {
+      "calls": 435,
+      "wall_seconds": 0.13304635067470372
+    },
+    "INSERT:frames": {
+      "calls": 145,
+      "wall_seconds": 0.048605664051137865
+    },
+    "INSERT:processing_recipe_checkpoints": {
+      "calls": 145,
+      "wall_seconds": 0.20192375051556155
+    },
+    "WITH:jsonb_to_recordset": {
+      "calls": 1000,
+      "wall_seconds": 20.261753936996683
+    },
+    "SELECT:processing_recipe_products": {
+      "calls": 290,
+      "wall_seconds": 1.5403633617097512
+    },
+    "SELECT:recipe_observation_projection_checkpoints": {
+      "calls": 145,
+      "wall_seconds": 0.023029835138004273
+    },
+    "INSERT:processing_runs": {
+      "calls": 145,
+      "wall_seconds": 0.04112012020777911
+    },
+    "INSERT:processing_run_targets": {
+      "calls": 145,
+      "wall_seconds": 0.021855165134184062
+    },
+    "INSERT:refinement_generations": {
+      "calls": 145,
+      "wall_seconds": 0.01987769961124286
+    },
+    "SELECT:refinement_generations": {
+      "calls": 145,
+      "wall_seconds": 0.016161957755684853
+    },
+    "INSERT:refinement_run_results": {
+      "calls": 145,
+      "wall_seconds": 0.01797979458933696
+    },
+    "INSERT:recipe_observation_projection_checkpoints": {
+      "calls": 145,
+      "wall_seconds": 0.03631162992678583
+    },
+    "SELECT:versioned_refined_rois": {
+      "calls": 426,
+      "wall_seconds": 4.763191822974477
+    },
+    "SELECT:classification_inference_batch_items": {
+      "calls": 571,
+      "wall_seconds": 0.7559639381943271
+    },
+    "SELECT:classification_inference_batches": {
+      "calls": 843,
+      "wall_seconds": 0.3946324887801893
+    },
+    "INSERT:classification_inference_batches": {
+      "calls": 281,
+      "wall_seconds": 0.08365521085215732
+    },
+    "INSERT:classification_inference_batch_items": {
+      "calls": 281,
+      "wall_seconds": 0.41505967237753794
+    },
+    "UPDATE:classification_inference_batch_items": {
+      "calls": 281,
+      "wall_seconds": 1.4188944271882065
+    },
+    "UPDATE:classification_inference_batches": {
+      "calls": 281,
+      "wall_seconds": 0.15320621110731736
+    },
+    "SELECT:recipe_analysis_reuse_consumers": {
+      "calls": 1,
+      "wall_seconds": 0.0014631670201197267
+    },
+    "WITH:processing_population_assets": {
+      "calls": 1,
+      "wall_seconds": 0.0010360419983044267
+    }
+  },
+  "oracle_remote_phases": {
+    "evidence": {
+      "calls": 281,
+      "wall_seconds": 41.12977899663383,
+      "max_seconds": 0.25112445798004046
+    },
+    "model": {
+      "calls": 281,
+      "wall_seconds": 30.268293370842002,
+      "max_seconds": 0.21499245800077915
+    },
+    "prepare": {
+      "calls": 281,
+      "wall_seconds": 0.4725823720218614,
+      "max_seconds": 0.003038249968085438
+    }
+  },
+  "oracle_resident_batch_sizes": {
+    "64": 139,
+    "6": 7,
+    "24": 9,
+    "13": 5,
+    "2": 4,
+    "12": 6,
+    "20": 7,
+    "63": 2,
+    "7": 5,
+    "61": 1,
+    "10": 1,
+    "3": 3,
+    "39": 1,
+    "22": 6,
+    "23": 5,
+    "21": 3,
+    "1": 1,
+    "16": 6,
+    "8": 6,
+    "25": 3,
+    "37": 3,
+    "15": 3,
+    "17": 7,
+    "18": 3,
+    "28": 3,
+    "32": 2,
+    "14": 3,
+    "5": 3,
+    "19": 5,
+    "11": 2,
+    "60": 2,
+    "26": 3,
+    "62": 1,
+    "9": 3,
+    "33": 3,
+    "4": 3,
+    "35": 2,
+    "30": 1,
+    "40": 1,
+    "34": 1,
+    "27": 2,
+    "38": 1,
+    "47": 1,
+    "31": 2,
+    "29": 1
+  },
+  "timings": {
+    "sql_execute_roundtrip": {
+      "calls": 9668,
+      "wall_seconds": 36.221237019170076,
+      "cpu_seconds": 19.372835000000595,
+      "max_seconds": 0.12640145898330957
+    },
+    "import_preview": {
+      "calls": 1,
+      "wall_seconds": 1.7199544160393998,
+      "cpu_seconds": 1.6754040000000001,
+      "max_seconds": 1.7199544160393998
+    },
+    "sql_executemany_roundtrip": {
+      "calls": 2,
+      "wall_seconds": 0.003018624964170158,
+      "cpu_seconds": 0.0005230000000002732,
+      "max_seconds": 0.0028474999708123505
+    },
+    "import_register": {
+      "calls": 1,
+      "wall_seconds": 1.6595542499562725,
+      "cpu_seconds": 1.6199189999999999,
+      "max_seconds": 1.6595542499562725
+    },
+    "submit_preset": {
+      "calls": 1,
+      "wall_seconds": 0.015646833984646946,
+      "cpu_seconds": 0.00527100000000047,
+      "max_seconds": 0.015646833984646946
+    },
+    "dispatch_submission": {
+      "calls": 1,
+      "wall_seconds": 0.03976962500018999,
+      "cpu_seconds": 0.0068950000000000955,
+      "max_seconds": 0.03976962500018999
+    },
+    "source_revision_verify": {
+      "calls": 3,
+      "wall_seconds": 8.633401012048125e-05,
+      "cpu_seconds": 8.900000000000574e-05,
+      "max_seconds": 6.183399818837643e-05
+    },
+    "video_open": {
+      "calls": 1,
+      "wall_seconds": 0.000594375014770776,
+      "cpu_seconds": 0.0005959999999998189,
+      "max_seconds": 0.000594375014770776
+    },
+    "video_decode": {
+      "calls": 146,
+      "wall_seconds": 0.6331999956164509,
+      "cpu_seconds": 1.3972179999999712,
+      "max_seconds": 0.005663957970682532
+    },
+    "ml_prepare_model": {
+      "calls": 1,
+      "wall_seconds": 2.7430745830060914,
+      "cpu_seconds": 0.015483999999999831,
+      "max_seconds": 2.7430745830060914
+    },
+    "blob_put_batch_http": {
+      "calls": 432,
+      "wall_seconds": 2.7796385429101065,
+      "cpu_seconds": 0.8868460000001042,
+      "max_seconds": 0.034529709024354815
+    },
+    "source_frame_store": {
+      "calls": 145,
+      "wall_seconds": 1.5090062869130634,
+      "cpu_seconds": 1.4403470000000427,
+      "max_seconds": 0.033142208005301654
+    },
+    "frame_analysis": {
+      "calls": 145,
+      "wall_seconds": 102.78246212220984,
+      "cpu_seconds": 104.87360200000003,
+      "max_seconds": 1.000335749995429
+    },
+    "product_encode_store": {
+      "calls": 145,
+      "wall_seconds": 9.464139169256669,
+      "cpu_seconds": 7.641100999999962,
+      "max_seconds": 0.10156937496503815
+    },
+    "checkpoint_publish": {
+      "calls": 145,
+      "wall_seconds": 14.394033872755244,
+      "cpu_seconds": 7.004465000000038,
+      "max_seconds": 0.16895058401860297
+    },
+    "review_projection": {
+      "calls": 145,
+      "wall_seconds": 8.548313919105567,
+      "cpu_seconds": 3.874057999999992,
+      "max_seconds": 0.12155195802915841
+    },
+    "oracle_predict_http": {
+      "calls": 281,
+      "wall_seconds": 108.31647137756227,
+      "cpu_seconds": 92.59918100000021,
+      "max_seconds": 9.33321758301463
+    },
+    "ml_checkpoint": {
+      "calls": 145,
+      "wall_seconds": 138.94042988255387,
+      "cpu_seconds": 119.74228599999995,
+      "max_seconds": 9.732225125015248
+    },
+    "worker_execute": {
+      "calls": 1,
+      "wall_seconds": 158.86494387499988,
+      "cpu_seconds": 130.963413,
+      "max_seconds": 158.86494387499988
+    },
+    "reconcile": {
+      "calls": 1,
+      "wall_seconds": 0.009914082998875529,
+      "cpu_seconds": 0.0016290000000083182,
+      "max_seconds": 0.009914082998875529
+    }
+  },
+  "native_stage_seconds": {
+    "preprocessing": 1.0536159999999997,
+    "grayscale": 0.0002969999999999994,
+    "thresholding": 0.3642269999999999,
+    "configuration_resolution": 0.0018240000000000018,
+    "mask_augmentation": 1.372042,
+    "connected_component_labeling": 1.0425139999999997,
+    "connected_component_materialization": 0.601782,
+    "roi_assembly": 1.904128999999999,
+    "roi_filter": 0.0004049999999999999,
+    "roi_recording": 1.2341379999999995,
+    "roi_refinement": 95.59673299999999
+  },
+  "resources": {
+    "host_cpu_percent": {
+      "mean": 15.30125,
+      "p50": 15.1,
+      "p95": 19.5,
+      "max": 24.3
+    },
+    "host_memory_used_gib": {
+      "mean": 60.7326135635376,
+      "p50": 63.95960998535156,
+      "p95": 64.39755249023438,
+      "max": 64.63632202148438
+    },
+    "host_available_gib": {
+      "mean": 61.39062423706055,
+      "p50": 58.1676025390625,
+      "p95": 74.66110229492188,
+      "max": 75.19174194335938
+    },
+    "host_swap_gib": {
+      "mean": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "disk_read_mib_s": {
+      "mean": 0.15973705824930579,
+      "p50": 0.007776985048708612,
+      "p95": 0.32308574226078607,
+      "max": 8.5664391388896
+    },
+    "disk_write_mib_s": {
+      "mean": 8.644291438880241,
+      "p50": 3.754252323262051,
+      "p95": 14.11384681791279,
+      "max": 176.30412070677718
+    },
+    "disk_read_iops": {
+      "mean": 10.763971203574938,
+      "p50": 1.9801581147164655,
+      "p95": 27.72245662603007,
+      "max": 324.74345896807307
+    },
+    "disk_write_iops": {
+      "mean": 210.59986364068465,
+      "p50": 53.10216078297539,
+      "p95": 763.3547472438265,
+      "max": 1672.2581871915995
+    },
+    "pg_active_sessions": {
+      "mean": 0.19375,
+      "p50": 0.0,
+      "p95": 1,
+      "max": 2
+    },
+    "worker_cpu_percent": {
+      "mean": 82.76272495537118,
+      "p50": 90.41705215117281,
+      "p95": 95.80150213011571,
+      "max": 99.60675802358374
+    },
+    "worker_rss_mib": {
+      "mean": 881.03876953125,
+      "p50": 972.0234375,
+      "p95": 1013.328125,
+      "max": 1013.390625
+    },
+    "worker_threads": {
+      "mean": 22.525,
+      "p50": 23.0,
+      "p95": 23,
+      "max": 24
+    },
+    "postgres_cpu_percent": {
+      "mean": 20.704060853153734,
+      "p50": 21.2437493939864,
+      "p95": 30.286632702880855,
+      "max": 51.68945680426113
+    },
+    "postgres_rss_mib": {
+      "mean": 1881.36357421875,
+      "p50": 1918.2109375,
+      "p95": 2088.4375,
+      "max": 2123.171875
+    },
+    "postgres_threads": {
+      "mean": 28.13125,
+      "p50": 28.0,
+      "p95": 29,
+      "max": 29
+    },
+    "oracle_cpu_percent": {
+      "mean": 55.58860348103315,
+      "p50": 53.78953785301631,
+      "p95": 99.75115749456263,
+      "max": 101.03864284506156
+    },
+    "oracle_rss_mib": {
+      "mean": 3918.20078125,
+      "p50": 4370.34375,
+      "p95": 4744.71875,
+      "max": 4747.453125
+    },
+    "oracle_threads": {
+      "mean": 42.1375,
+      "p50": 46.0,
+      "p95": 46,
+      "max": 46
+    },
+    "storage_cpu_percent": {
+      "mean": 0.9791704055465402,
+      "p50": 1.082502364444062,
+      "p95": 1.3445228082026843,
+      "max": 2.0836960692964253
+    },
+    "storage_rss_mib": {
+      "mean": 714.7146484375,
+      "p50": 714.953125,
+      "p95": 714.953125,
+      "max": 714.953125
+    },
+    "storage_threads": {
+      "mean": 37.95625,
+      "p50": 45.0,
+      "p95": 45,
+      "max": 45
+    }
+  },
+  "baseline_resources": {
+    "host_cpu_percent": {
+      "mean": 11.633333333333333,
+      "p50": 10.45,
+      "p95": 18.3,
+      "max": 18.3
+    },
+    "host_memory_used_gib": {
+      "mean": 47.13032531738281,
+      "p50": 47.11316680908203,
+      "p95": 47.5322265625,
+      "max": 47.5322265625
+    },
+    "host_available_gib": {
+      "mean": 74.99384307861328,
+      "p50": 75.01065063476562,
+      "p95": 75.3258056640625,
+      "max": 75.3258056640625
+    },
+    "host_swap_gib": {
+      "mean": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "disk_read_mib_s": {
+      "mean": 0.01427781618768836,
+      "p50": 0.007810398346734674,
+      "p95": 0.0388672777876544,
+      "max": 0.0388672777876544
+    },
+    "disk_write_mib_s": {
+      "mean": 18.939342247231878,
+      "p50": 4.52798525453699,
+      "p95": 86.85281894429252,
+      "max": 86.85281894429252
+    },
+    "disk_read_iops": {
+      "mean": 2.657398619408015,
+      "p50": 0.9977223246402054,
+      "p95": 9.950023113639526,
+      "max": 9.950023113639526
+    },
+    "disk_write_iops": {
+      "mean": 160.14684247833355,
+      "p50": 54.72296860495961,
+      "p95": 693.516611020675,
+      "max": 693.516611020675
+    },
+    "pg_active_sessions": {
+      "mean": 0,
+      "p50": 0.0,
+      "p95": 0,
+      "max": 0
+    },
+    "worker_cpu_percent": {
+      "mean": 12.533157828743127,
+      "p50": 0.12484914963583474,
+      "p95": 74.62816472724532,
+      "max": 74.62816472724532
+    },
+    "worker_rss_mib": {
+      "mean": 151.66666666666666,
+      "p50": 151.65625,
+      "p95": 151.71875,
+      "max": 151.71875
+    },
+    "worker_threads": {
+      "mean": 5,
+      "p50": 5.0,
+      "p95": 5,
+      "max": 5
+    },
+    "postgres_cpu_percent": {
+      "mean": 2.781200566558789,
+      "p50": 1.9325864917481912,
+      "p95": 6.463192634341386,
+      "max": 6.463192634341386
+    },
+    "postgres_rss_mib": {
+      "mean": 1517.1770833333333,
+      "p50": 1517.1484375,
+      "p95": 1517.4375,
+      "max": 1517.4375
+    },
+    "postgres_threads": {
+      "mean": 26,
+      "p50": 26.0,
+      "p95": 26,
+      "max": 26
+    },
+    "oracle_cpu_percent": {
+      "mean": 91.24360994268892,
+      "p50": 99.3193174774812,
+      "p95": 100.98019744407776,
+      "max": 100.98019744407776
+    },
+    "oracle_rss_mib": {
+      "mean": 1281.7109375,
+      "p50": 1202.2421875,
+      "p95": 1875.171875,
+      "max": 1875.171875
+    },
+    "oracle_threads": {
+      "mean": 3.1666666666666665,
+      "p50": 3.0,
+      "p95": 4,
+      "max": 4
+    },
+    "storage_cpu_percent": {
+      "mean": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "storage_rss_mib": {
+      "mean": 714.15625,
+      "p50": 714.15625,
+      "p95": 714.15625,
+      "max": 714.15625
+    },
+    "storage_threads": {
+      "mean": 21,
+      "p50": 21.0,
+      "p95": 21,
+      "max": 21
+    }
+  },
+  "sample_count": 160,
+  "sample_boundary_cpu_seconds": {
+    "worker": 134.185397576,
+    "postgres": 33.49149412700035,
+    "oracle": 89.53158049199999,
+    "storage": 1.5772221440001886
+  },
+  "profiler_event_count": 1053,
+  "worker_peak_rss_bytes": 1062731776,
+  "frame_interval_seconds_excluding_first": {
+    "mean": 0.9967814024930703,
+    "p50": 0.9684911039948929,
+    "p95": 1.4003582920413464,
+    "max": 1.63774541701423
+  },
+  "postgres": {
+    "database_delta_shared": {
+      "datid": 0,
+      "numbackends": 1,
+      "xact_commit": 7799,
+      "xact_rollback": 1,
+      "blks_read": 102404,
+      "blks_hit": 7225010,
+      "tup_returned": 11266054,
+      "tup_fetched": 3364289,
+      "tup_inserted": 247514,
+      "tup_updated": 13109,
+      "tup_deleted": 44,
+      "conflicts": 0,
+      "temp_files": 0,
+      "temp_bytes": 0,
+      "deadlocks": 0,
+      "checksum_failures": 0,
+      "blk_read_time": 0,
+      "blk_write_time": 0,
+      "session_time": 2975817.771,
+      "active_time": 26667.38,
+      "idle_in_transaction_time": 15698.148,
+      "sessions": 2,
+      "sessions_abandoned": 0,
+      "sessions_fatal": 0,
+      "sessions_killed": 0,
+      "parallel_workers_to_launch": 0,
+      "parallel_workers_launched": 0
+    },
+    "wal_delta_cluster_shared": {
+      "wal_records": 1009301,
+      "wal_fpi": 573,
+      "wal_bytes": 417847892,
+      "wal_buffers_full": 0
+    },
+    "checkpointer_delta_cluster_shared": {
+      "num_timed": 0,
+      "num_requested": 0,
+      "num_done": 0,
+      "restartpoints_timed": 0,
+      "restartpoints_req": 0,
+      "restartpoints_done": 0,
+      "write_time": 0,
+      "sync_time": 0,
+      "buffers_written": 725,
+      "slru_written": 0
+    },
+    "wal_lsn_bytes_cluster_shared": 419658472,
+    "schema_table_deltas": [
+      {
+        "table": "classification_evidence",
+        "n_tup_ins": 11702,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 23404,
+        "total_bytes": 173096960
+      },
+      {
+        "table": "processing_recipe_products",
+        "n_tup_ins": 47243,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 290,
+        "total_bytes": 137781248
+      },
+      {
+        "table": "versioned_refined_rois",
+        "n_tup_ins": 11702,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 205,
+        "seq_tup_read": 1082850,
+        "idx_scan": 45928,
+        "total_bytes": 47824896
+      },
+      {
+        "table": "refinement_generation_inputs",
+        "n_tup_ins": 11702,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 55,
+        "seq_tup_read": 159275,
+        "idx_scan": 30793,
+        "total_bytes": 17948672
+      },
+      {
+        "table": "classification_inference_batch_items",
+        "n_tup_ins": 11702,
+        "n_tup_upd": 11702,
+        "n_tup_del": 0,
+        "n_dead_tup": 343,
+        "seq_scan": 707,
+        "seq_tup_read": 4954086,
+        "idx_scan": 4803,
+        "total_bytes": 8527872
+      },
+      {
+        "table": "processing_recipe_checkpoints",
+        "n_tup_ins": 145,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 1,
+        "seq_tup_read": 145,
+        "idx_scan": 48394,
+        "total_bytes": 1048576
+      },
+      {
+        "table": "frames",
+        "n_tup_ins": 145,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 725,
+        "total_bytes": 303104
+      },
+      {
+        "table": "classification_inference_batches",
+        "n_tup_ins": 281,
+        "n_tup_upd": 281,
+        "n_tup_del": 0,
+        "n_dead_tup": 19,
+        "seq_scan": 10456,
+        "seq_tup_read": 1594576,
+        "idx_scan": 2553,
+        "total_bytes": 204800
+      },
+      {
+        "table": "processing_jobs",
+        "n_tup_ins": 1,
+        "n_tup_upd": 155,
+        "n_tup_del": 0,
+        "n_dead_tup": 12,
+        "seq_scan": 1399,
+        "seq_tup_read": 1398,
+        "idx_scan": 1496,
+        "total_bytes": 172032
+      },
+      {
+        "table": "raw_assets",
+        "n_tup_ins": 1,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 735,
+        "total_bytes": 81920
+      },
+      {
+        "table": "recipe_observation_projection_checkpoints",
+        "n_tup_ins": 145,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 271,
+        "seq_tup_read": 24565,
+        "idx_scan": 309,
+        "total_bytes": 81920
+      },
+      {
+        "table": "processing_submissions",
+        "n_tup_ins": 1,
+        "n_tup_upd": 5,
+        "n_tup_del": 0,
+        "n_dead_tup": 5,
+        "seq_scan": 9,
+        "seq_tup_read": 9,
+        "idx_scan": 17,
+        "total_bytes": 57344
+      },
+      {
+        "table": "refinement_generations",
+        "n_tup_ins": 1,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 35542,
+        "total_bytes": 57344
+      },
+      {
+        "table": "processing_runs",
+        "n_tup_ins": 1,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 146,
+        "total_bytes": 49152
+      },
+      {
+        "table": "runs",
+        "n_tup_ins": 1,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 441,
+        "total_bytes": 40960
+      },
+      {
+        "table": "processing_run_targets",
+        "n_tup_ins": 1,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 147,
+        "total_bytes": 40960
+      },
+      {
+        "table": "classification_inference_runs",
+        "n_tup_ins": 1,
+        "n_tup_upd": 1,
+        "n_tup_del": 0,
+        "n_dead_tup": 1,
+        "seq_scan": 135,
+        "seq_tup_read": 135,
+        "idx_scan": 24541,
+        "total_bytes": 32768
+      },
+      {
+        "table": "processing_population_assets",
+        "n_tup_ins": 1,
+        "n_tup_upd": 1,
+        "n_tup_del": 0,
+        "n_dead_tup": 1,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 10,
+        "total_bytes": 32768
+      },
+      {
+        "table": "processing_submission_jobs",
+        "n_tup_ins": 1,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 4,
+        "total_bytes": 24576
+      },
+      {
+        "table": "model_artifacts",
+        "n_tup_ins": 1,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 2,
+        "total_bytes": 24576
+      },
+      {
+        "table": "refinement_run_results",
+        "n_tup_ins": 1,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 145,
+        "total_bytes": 24576
+      },
+      {
+        "table": "worker_sessions",
+        "n_tup_ins": 1,
+        "n_tup_upd": 8,
+        "n_tup_del": 0,
+        "n_dead_tup": 8,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 10,
+        "total_bytes": 16384
+      },
+      {
+        "table": "projects",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 71088,
+        "total_bytes": 0
+      },
+      {
+        "table": "processing_job_dependencies",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 1,
+        "total_bytes": 0
+      },
+      {
+        "table": "processing_submission_units",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 1,
+        "total_bytes": 0
+      },
+      {
+        "table": "processing_job_dispatches",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 4,
+        "seq_tup_read": 0,
+        "idx_scan": 2,
+        "total_bytes": 0
+      },
+      {
+        "table": "model_class_mappings",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 281,
+        "seq_tup_read": 0,
+        "idx_scan": 0,
+        "total_bytes": 0
+      },
+      {
+        "table": "processing_presets",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 2,
+        "total_bytes": 0
+      },
+      {
+        "table": "processing_preset_revisions",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 2,
+        "total_bytes": 0
+      },
+      {
+        "table": "recipe_analysis_reuse_index",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 1,
+        "total_bytes": 0
+      },
+      {
+        "table": "recipe_analysis_reuse_consumers",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 1,
+        "total_bytes": 0
+      },
+      {
+        "table": "project_asset_lifecycle",
+        "n_tup_ins": 0,
+        "n_tup_upd": 0,
+        "n_tup_del": 0,
+        "n_dead_tup": 0,
+        "seq_scan": 0,
+        "seq_tup_read": 0,
+        "idx_scan": 107336,
+        "total_bytes": 0
+      }
+    ],
+    "schema_buffer_accesses": {
+      "heap_blks_read": 4270,
+      "heap_blks_hit": 2191974,
+      "idx_blks_read": 316,
+      "idx_blks_hit": 1507590,
+      "toast_blks_read": 5114,
+      "toast_blks_hit": 1169546,
+      "tidx_blks_read": 11,
+      "tidx_blks_hit": 2258274
+    },
+    "sampled_session_states": {
+      "('idle', 'Client', 'ClientRead')": 262,
+      "('active', None, None)": 28,
+      "('idle in transaction', 'Client', 'ClientRead')": 21,
+      "('active', 'Lock', 'transactionid')": 3
+    }
+  },
+  "host_disk_delta_including_boundary_samples": {
+    "read_count": 1740,
+    "write_count": 34002,
+    "read_bytes": 27086848,
+    "write_bytes": 1463889920,
+    "read_time": 347,
+    "write_time": 1473
+  },
+  "phase_starts": {
+    "import_preview": 0.00014495797222480178,
+    "import_register": 1.7204284999752417,
+    "submit_preset": 3.3803748329519294,
+    "dispatch_submission": 3.3964471659855917,
+    "worker_execute": 3.4362272499711253,
+    "reconcile": 162.30118704098277
+  },
+  "notes": [
+    "Requested frame window completed via controlled cancellation. No cache flush or instrumentation-overhead correction. JSONL and throttled progress writes are included in E2E.",
+    "CPU process-group percentages: 100% equals one fully used logical CPU; host CPU is normalized across all CPUs.",
+    "Postgres CPU and database/WAL counters include other work on the same server. Monitor increments database counters. PG snapshots extend to approximately 3 seconds after worker exit.",
+    "Postgres RSS is a sum with repeated shared pages, not unique physical memory.",
+    "Host disk counters cover all processes/devices and OS caching; they are not attributed physical writes for this asset.",
+    "Nested spans overlap. SQL execute timing includes the call round trip, excludes fetch/commit, and is not server-only execution time.",
+    "CPU production and ML can overlap; remote phase timings are per resident batch, not additive to worker wall time. Array/handoff byte counters describe retained arrays/payloads, not total RSS.",
+    "Per-process I/O bytes and GPU utilization were not collected by this unprivileged macOS sampler. Static service PID lists can miss subprocesses/restarts.",
+    "Cold model startup inside the first inference is included; service startup and schema setup are outside E2E. CPU/RSS sample maxima may miss sub-second peaks; process-lifetime peak RSS includes setup. CPU and disk boundary totals have about one-second uncertainty."
+  ]
+}

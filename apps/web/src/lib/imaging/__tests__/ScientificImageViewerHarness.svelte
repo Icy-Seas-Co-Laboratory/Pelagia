@@ -2,6 +2,7 @@
 	import ScientificImageViewer from '../ScientificImageViewer.svelte';
 
 	let token = $state('accepted-a');
+	let observation = $state('stable-observation');
 	let title = $state('Accepted A');
 	let origin = $state({ x: 10, y: 20 });
 	let failNext = $state(false);
@@ -49,19 +50,39 @@
 		color = '#4f7f38';
 		token = 'accepted-c';
 	}
+
+	function changeObservation() {
+		observation = 'next-observation';
+		failNext = false;
+		title = 'Accepted D';
+		origin = { x: 500, y: 600 };
+		color = '#6b4b8a';
+		token = 'accepted-d';
+	}
+
+	function changeObservationAgain() {
+		observation = 'last-observation';
+		failNext = false;
+		title = 'Accepted E';
+		origin = { x: 700, y: 800 };
+		color = '#9a6324';
+		token = 'accepted-e';
+	}
 </script>
 
 <main>
 	<nav aria-label="Harness controls">
 		<button type="button" onclick={rejectRefresh}>Reject refresh</button>
 		<button type="button" onclick={acceptRefresh}>Accept refresh</button>
+		<button type="button" onclick={changeObservation}>Change observation</button>
+		<button type="button" onclick={changeObservationAgain}>Change observation again</button>
 		<button type="button" onclick={() => narrow = !narrow}>Resize viewer</button>
 	</nav>
 	<div class:narrow class="viewer">
 		<ScientificImageViewer
 			embedded
 			showInspector={false}
-			observationId="stable-observation"
+			observationId={observation}
 			updateToken={token}
 			{title}
 			coordinateOrigin={origin}

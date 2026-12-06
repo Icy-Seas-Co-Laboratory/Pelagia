@@ -1,0 +1,67 @@
+{
+  "method": "5 initial source frames, original AVI/three-frame correction context/latest Preset1 settings; CPU only, no persistence or ML; cProfile and wrappers add overhead; inclusive spans overlap.",
+  "source_sha256": "426f3b6abd7b1d9303f0375007ebf18b417f864b55c8a154c5b701385b89ec11",
+  "preset_revision_id": "995b17e4-7fd0-4e12-b796-693964f27288",
+  "preset_config_hash": "875b670c53a986635de538c7479988111827eb221158b1a547af9b678c79bbfa",
+  "frame_indices": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "roi_backend_calls": 377,
+  "function_timings_inclusive": {
+    "_estimate_noise_floor": {
+      "calls": 377,
+      "seconds": 0.05293531820643693
+    },
+    "_threshold_sequence": {
+      "calls": 377,
+      "seconds": 0.03890172025421634
+    },
+    "_axial_mean_angle": {
+      "calls": 9937,
+      "seconds": 0.18541075295070186
+    },
+    "_boundary_metrics": {
+      "calls": 9937,
+      "seconds": 2.336452885181643
+    },
+    "_seed_connected_mask": {
+      "calls": 9644,
+      "seconds": 0.5406891960301436
+    },
+    "finalize_heuristic_mask": {
+      "calls": 377,
+      "seconds": 0.0696316859102808
+    },
+    "heuristic_v2_refine": {
+      "calls": 377,
+      "seconds": 3.404204089194536
+    },
+    "discover_residual_refinements": {
+      "calls": 5,
+      "seconds": 0.009203874971717596
+    },
+    "reconcile_overlapping_refinements": {
+      "calls": 5,
+      "seconds": 6.966700311750174e-05
+    }
+  },
+  "plateau_recheck": {
+    "connected_unchanged": 65,
+    "boundary_unchanged": 60
+  },
+  "weighted_permitted_bbox_with_halo_fraction": 0.5077564250984024,
+  "source_file_sha256": {
+    "Pelagia/processing/heuristic_refinement_v2.py": "e20d3d73244e1b5b9423b9d1dddec42df03763e431cd058b223a1a2b91fe19b3",
+    "Pelagia/processing/detection_refinement.py": "c1355793def092524cc487de0d2eea69114ca9abacc1a721271365402fc4054d"
+  },
+  "limitations": [
+    "Five initial frames only, not all145.",
+    "cProfile/wrappers add overhead; spans overlap and are not production throughput.",
+    "No code or parameter changes and no optimization speedup is claimed.",
+    "Active bounds must preserve original noise/competitor/halo/hole semantics."
+  ]
+}

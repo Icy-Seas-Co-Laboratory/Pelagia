@@ -41,6 +41,37 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
         if callable(update):
             update(export_id, project_id=project_id, attempt_number=attempt_number, product=product, status=status, detail=detail)
     try:
+        artifact_request = dict(artifact.get("request") or {})
+        if artifact_request.get("kind") == "frozen_selection_geometry":
+            reporter = JobProgressReporter(
+                job, context, stage=PipelineStage.EXPORT_BUNDLE.value,
+                unit="observation",
+                total=int(artifact_request.get("selection_member_count") or 0),
+                emit_every=1_000,
+            )
+            reporter.start("Writing frozen selection geometry export")
+            from ...services.selection_products import publish_selection_geometry_export
+
+            result = publish_selection_geometry_export(
+                job=job, context=context, artifact=artifact, reporter=reporter,
+            )
+            context.repository.update_export_artifact(
+                export_id, project_id=project_id, status="succeeded",
+                manifest=result["manifest"], artifact_path=result["path"],
+                artifact_sha256=result["sha256"], size_bytes=result["size_bytes"],
+                snapshot_at=result["snapshot_at"],
+            )
+            finish_attempt = getattr(context.repository, "finish_export_attempt", None)
+            if callable(finish_attempt):
+                finish_attempt(
+                    export_id, project_id=project_id,
+                    attempt_number=attempt_number, status="succeeded",
+                )
+            reporter.finish(message="Frozen selection geometry export published")
+            return {
+                "operation": "export_bundle", "export_id": export_id,
+                "selection_id": artifact_request["selection_id"], **result,
+            }
         # Submission only persists a small request and queues this job.  The
         # potentially large selection/fingerprint pass belongs to the worker.
         from ...services.exports.snapshot import prepare_export_snapshot

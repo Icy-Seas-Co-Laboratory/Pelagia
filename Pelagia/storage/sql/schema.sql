@@ -777,10 +777,18 @@ CREATE TABLE IF NOT EXISTS {schema}.processing_jobs (
     summary text,
     control_reason text,
     error_message text,
+    archived_at timestamptz,
+    archived_by_user_id text,
+    archived_by_username text,
+    archive_reason text,
     created_at timestamptz NOT NULL DEFAULT NOW(),
     updated_at timestamptz NOT NULL DEFAULT NOW(),
     started_at timestamptz,
-    finished_at timestamptz
+    finished_at timestamptz,
+    CONSTRAINT processing_jobs_archived_terminal_check CHECK (
+        archived_at IS NULL
+        OR status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
+    )
 );
 
 ALTER TABLE {schema}.processing_jobs
@@ -789,6 +797,29 @@ ALTER TABLE {schema}.processing_jobs
 
 ALTER TABLE {schema}.processing_jobs
     ADD COLUMN IF NOT EXISTS lease_token uuid;
+
+ALTER TABLE {schema}.processing_jobs
+    ADD COLUMN IF NOT EXISTS archived_at timestamptz,
+    ADD COLUMN IF NOT EXISTS archived_by_user_id text,
+    ADD COLUMN IF NOT EXISTS archived_by_username text,
+    ADD COLUMN IF NOT EXISTS archive_reason text;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'processing_jobs_archived_terminal_check'
+          AND connamespace = '{schema}'::regnamespace
+          AND conrelid = '{schema}.processing_jobs'::regclass
+    ) THEN
+        ALTER TABLE {schema}.processing_jobs
+            ADD CONSTRAINT processing_jobs_archived_terminal_check
+            CHECK (
+                archived_at IS NULL
+                OR status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
+            ) NOT VALID;
+    END IF;
+END $$;
 
 -- Keep the base schema executable against databases that predate migration
 -- 0023.  The indexes below require these columns before the migration ledger
@@ -920,6 +951,8 @@ CREATE TABLE IF NOT EXISTS {schema}.processing_submission_jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_{schema}_psu_active ON {schema}.processing_submission_units (project_id, stage, unit_id) WHERE released_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_{schema}_psu_submission ON {schema}.processing_submission_units (submission_id, job_id);
 CREATE INDEX IF NOT EXISTS idx_{schema}_psu_unreleased ON {schema}.processing_submission_units (created_at, id) WHERE released_at IS NULL;
+CREATE INDEX IF NOT EXISTS processing_submission_units_unit_lookup_idx
+    ON {schema}.processing_submission_units (unit_id, stage, job_id);
 CREATE INDEX IF NOT EXISTS idx_{schema}_psj_submission ON {schema}.processing_submission_jobs (submission_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_{schema}_frames_seek ON {schema}.frames (created_at, id);
 CREATE INDEX IF NOT EXISTS idx_{schema}_dc_seek ON {schema}.detection_candidate (created_at, id);
@@ -1280,6 +1313,15 @@ CREATE INDEX IF NOT EXISTS idx_{schema}_frame_processing_status_collections
     ON {schema}.frame_processing_status USING gin (collections);
 CREATE INDEX IF NOT EXISTS idx_{schema}_job_events_job_id ON {schema}.job_events (job_id, id);
 CREATE INDEX IF NOT EXISTS idx_{schema}_job_events_created_at ON {schema}.job_events (created_at, id);
+CREATE INDEX IF NOT EXISTS processing_jobs_dashboard_active_idx
+    ON {schema}.processing_jobs (project_id, updated_at DESC, id DESC)
+    WHERE archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS processing_jobs_dashboard_archived_idx
+    ON {schema}.processing_jobs (project_id, archived_at DESC, id DESC)
+    WHERE archived_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS processing_jobs_asset_stage_history_idx
+    ON {schema}.processing_jobs (project_id, asset_id, stage, created_at DESC, id DESC)
+    WHERE asset_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_{schema}_processing_job_dispatches_pending
     ON {schema}.processing_job_dispatches (available_at, created_at) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_{schema}_logs_created_at ON {schema}.logs (created_at DESC, id DESC);

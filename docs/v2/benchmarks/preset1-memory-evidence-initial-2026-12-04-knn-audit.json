@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "scope": "Read-only scalar-GEMV versus blocked batch-GEMM evidence comparison for the same 145 frames",
+  "baseline_schema": "pelagia_avi_bench_20261205_040946_5053",
+  "candidate_schema": "pelagia_avi_bench_20261205_045105_dc34",
+  "artifact_id": "8d0e9b97-6cb6-49c7-94bf-407ce3865d82",
+  "artifact_fingerprint_sha256": "0dc41404d647261ebd34eafd521e99ea2d8a060a9c62f9ac6085454750cdf356",
+  "compared_evidence_rows": 11702,
+  "ordered_neighbor_rows_different": 21,
+  "ordered_neighbor_difference_rate": 0.0017945650316185267,
+  "difference_kinds": {
+    "same_top5_set_near_tie_reordering": 17,
+    "rank5_membership_swap": 4
+  },
+  "field_discrepancy_rows": {
+    "nearest_neighbor_uuid": 2,
+    "nearest_neighbor_label": 0,
+    "label_counts": 2,
+    "strongest_label": 0,
+    "label_agreement": 0,
+    "k_used": 0,
+    "k_requested": 0,
+    "metric": 0
+  },
+  "float32_arithmetic": {
+    "max_common_neighbor_similarity_absolute_difference": 9.5367431640625e-7,
+    "same_set_inversion_gap_min": 0.0,
+    "same_set_inversion_gap_max": 5.960464477539063e-7,
+    "same_set_inversion_gap_median": 1.4901161193847656e-7,
+    "rank5_swap_score_separation_min": 5.960464477539063e-8,
+    "rank5_swap_score_separation_max": 6.556510925292969e-7,
+    "rank5_swap_score_separation_median": 1.7881393432617188e-7,
+    "max_weighted_support_drift_with_same_neighbor_set": 4.418359100810676e-8,
+    "max_weighted_support_drift_for_same_label_rank5_replacement": 5.254154378242504e-8
+  },
+  "rank5_boundary_swaps": [
+    {
+      "unit_key": "source-frame:56",
+      "roi_index": 63,
+      "scalar_label": 17,
+      "batch_label": 17,
+      "canonical_float64_gap_5_6": 3.975073203932311e-8,
+      "canonical_float64_winner": "batch"
+    },
+    {
+      "unit_key": "source-frame:104",
+      "roi_index": 36,
+      "scalar_label": 22,
+      "batch_label": 22,
+      "canonical_float64_gap_5_6": 3.833797966867891e-7,
+      "canonical_float64_winner": "scalar"
+    },
+    {
+      "unit_key": "source-frame:110",
+      "roi_index": 2,
+      "scalar_label": 27,
+      "batch_label": 17,
+      "canonical_float64_gap_5_6": 2.2686236111901792e-8,
+      "canonical_float64_winner": "batch",
+      "strongest_label": 22,
+      "label_agreement": 0.6,
+      "scalar_label_counts": {"17": 1, "22": 3, "27": 1},
+      "batch_label_counts": {"17": 2, "22": 3},
+      "scalar_support_margin": 0.40013000141204946,
+      "batch_support_margin": 0.20017841403462472
+    },
+    {
+      "unit_key": "source-frame:114",
+      "roi_index": 97,
+      "scalar_label": 13,
+      "batch_label": 22,
+      "canonical_float64_gap_5_6": 1.9633783354677803e-7,
+      "canonical_float64_winner": "scalar",
+      "strongest_label": 17,
+      "label_agreement": 0.8,
+      "scalar_label_counts": {"13": 1, "17": 4},
+      "batch_label_counts": {"17": 4, "22": 1}
+    }
+  ],
+  "canonical_check": {
+    "method": "Float64 multiplication over the sealed float32 reference index and persisted normalized query embedding, ordered by similarity then reference index",
+    "minimum_gap_5_6": 2.2686236111901792e-8,
+    "maximum_gap_5_6": 3.833797966867891e-7,
+    "scalar_winners": 2,
+    "batch_winners": 2,
+    "interpretation": "Neither float32 execution shape was uniformly closer to the higher-precision ordering; every membership change was a numerical near-tie."
+  },
+  "compatibility_trigger_estimate": {
+    "gap_threshold": 2e-6,
+    "queries_with_internal_top5_adjacent_gap_at_or_below_threshold": 290,
+    "query_count": 11702,
+    "observed_internal_trigger_rate": 0.024782088531874893,
+    "qualification": "Lower-bound estimate: persisted packets omit the sixth neighbor needed to count rank5/rank6 boundary triggers."
+  },
+  "conclusion": {
+    "scientific_assessment": "Primary classes, prototype classes, probabilities, strongest KNN labels, and label agreement were unchanged. The differences are float32 near-tie effects, but two minority label-count packets changed and one support margin changed materially.",
+    "correctness_action": "Retain k+1 blocked candidates and recompute the whole established scalar packet when an adjacent top-k or rank-k boundary gap is at most 2e-6.",
+    "tolerance_caveat": "The 2e-6 value is an empirical compatibility trigger based on measured scalar-versus-batch drift, not a scientific tie threshold or platform-independent numerical error guarantee."
+  }
+}

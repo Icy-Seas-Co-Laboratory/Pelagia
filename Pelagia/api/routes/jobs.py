@@ -20,6 +20,7 @@ if APIRouter is not None:
     from ..auth import require_project_write, scoped_project_id
     from ...services.pipeline import PipelineService
     from ...services.queue_status import QueueStatusService
+    from ...storage.postgres import ProjectAssetsFinalized
     from ._common import as_response, get_context, get_repository
 
     def _bounded_limit(limit: int | None) -> int:
@@ -259,6 +260,8 @@ if APIRouter is not None:
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ProjectAssetsFinalized as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"job": as_response(job)}

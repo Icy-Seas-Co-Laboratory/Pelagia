@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -23,6 +24,21 @@ from .timing import measure_phase
 
 NPZ_MEDIA_TYPE = "application/vnd.oracle-builder.inference.v2+npz"
 _MAX_RESPONSE_BYTES = 256 * 1024 * 1024
+ORACLE_PROTOCOL_MAX_ITEMS = 1024
+
+
+def oracle_image_admission_bytes(image: np.ndarray, metadata: dict[str, Any]) -> int:
+    """Bound decoded input plus NPZ/manifest overhead before assembling a batch.
+
+    The final encoded request still enforces the exact wire limit. Small ROI
+    requests need room for their actual metadata and archive headers, rather
+    than the former 64 KiB allowance per image that halved 1024-item batches.
+    The extra byte per KiB covers worst-case DEFLATE expansion; 8 KiB covers
+    array headers, source references and the surrounding manifest/frame.
+    """
+    metadata_bytes = len(json.dumps(metadata, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+    image_bytes = int(image.nbytes)
+    return image_bytes + (image_bytes + 1023) // 1024 + metadata_bytes + 8 * 1024
 
 
 class OracleInferenceError(RuntimeError):
@@ -54,10 +70,26 @@ class OracleInferenceItem:
 class OracleInferenceResult:
     transport_request_id: str
     result: dict[str, Any]
+    batch_parameters: dict[str, Any] = field(default_factory=dict)
 
 
 def _detail(response: httpx.Response) -> str:
     return response.text.strip()[:1000] or "no detail supplied"
+
+
+def _is_fingerprint_mismatch(payload: bytes) -> bool:
+    """Recognize the Oracle contract's exact pinned-identity conflicts."""
+    try:
+        decoded = json.loads(payload)
+    except (TypeError, ValueError):
+        decoded = payload.decode("utf-8", errors="replace")
+    detail = decoded.get("detail") if isinstance(decoded, dict) else decoded
+    code = detail.get("code") if isinstance(detail, dict) else None
+    message = detail.get("message") if isinstance(detail, dict) else detail
+    normalized = str(message or "").strip().casefold()
+    return code in {"artifact_fingerprint_mismatch", "fingerprint_mismatch"} or (
+        "fingerprint changed" in normalized or "fingerprint mismatch" in normalized
+    )
 
 
 @dataclass
@@ -66,10 +98,17 @@ class OracleInferenceClient:
 
     config: OracleConfig
     _client: httpx.Client | None = field(default=None, init=False, repr=False)
+    _effective_item_limits: dict[tuple[str, str], int] = field(
+        default_factory=dict, init=False, repr=False,
+    )
 
     def __post_init__(self) -> None:
         if self.config.max_items_per_request < 1:
             raise ValueError("oracle.max_items_per_request must be at least 1")
+        if self.config.max_items_per_request > ORACLE_PROTOCOL_MAX_ITEMS:
+            raise ValueError(
+                f"oracle.max_items_per_request cannot exceed {ORACLE_PROTOCOL_MAX_ITEMS}"
+            )
         if self.config.max_payload_bytes < 1:
             raise ValueError("oracle.max_payload_bytes must be at least 1")
 
@@ -109,13 +148,19 @@ class OracleInferenceClient:
                 raise OracleUnavailableError(f"Oracle Builder request failed: {exc}") from exc
             else:
                 if response.status_code == 409:
-                    raise OracleFingerprintMismatchError(
-                        f"Oracle Builder rejected the pinned artifact fingerprint: {_detail(response)}"
+                    if _is_fingerprint_mismatch(response.content):
+                        raise OracleFingerprintMismatchError(
+                            f"Oracle Builder rejected the pinned artifact fingerprint: {_detail(response)}"
+                        )
+                    raise OracleRejectedError(
+                        f"Oracle Builder rejected request (409): {_detail(response)}"
                     )
-                if response.status_code in {400, 404, 413, 415, 422}:
+                if 400 <= response.status_code < 500:
                     raise OracleRejectedError(
                         f"Oracle Builder rejected request ({response.status_code}): {_detail(response)}"
                     )
+                if response.status_code < 500:
+                    return response
                 if response.status_code != 503:
                     try:
                         response.raise_for_status()
@@ -135,8 +180,10 @@ class OracleInferenceClient:
         try:
             response = self._request("GET", "/v2/inference/models")
             models = list(response.json().get("models") or [])
-        except (ValueError, OracleInferenceError) as exc:
+        except OracleUnavailableError as exc:
             raise OracleUnavailableError(f"Oracle Builder model catalog is unavailable: {exc}") from exc
+        except ValueError as exc:
+            raise OracleInferenceError("Oracle Builder returned an invalid model catalog") from exc
         return models if task is None else [model for model in models if model.get("task") == task]
 
     def get_model(self, model_ref: str) -> dict[str, Any]:
@@ -154,6 +201,86 @@ class OracleInferenceClient:
 
     model_detail = get_model
 
+    def get_pca(self, model_ref: str, fingerprint: str) -> dict[str, Any] | None:
+        """Read a sealed PCA basis without loading a resident inference model."""
+        return self._model_asset_json(model_ref, fingerprint, "pca", "pca_unavailable")
+
+    def get_model_labels(self, model_ref: str, fingerprint: str) -> dict[str, Any] | None:
+        """Read the complete sealed label catalog, independently of predictions."""
+        result = self._model_asset_json(model_ref, fingerprint, "labels", "labels_unavailable")
+        if result is not None and not isinstance(result.get("labels"), list):
+            raise OracleInferenceError("Oracle returned an invalid model label catalog")
+        return result
+
+    def _model_asset_json(self, model_ref: str, fingerprint: str, asset: str, unavailable: str) -> dict[str, Any] | None:
+        url = f"/v2/inference/models/{quote(model_ref, safe='')}/{asset}"
+        attempts = self._retry_attempts() + 1
+        failure: Exception | None = None
+        status = 0
+        body = b""
+        for attempt in range(attempts):
+            try:
+                with self._http().stream(
+                    "GET", url, headers={"X-Artifact-Fingerprint": fingerprint},
+                ) as response:
+                    status = response.status_code
+                    if status == 503:
+                        failure = OracleUnavailableError(
+                            "Oracle Builder resident runtime is unavailable (503)"
+                        )
+                    else:
+                        bounded = bytearray()
+                        for chunk in response.iter_bytes():
+                            if len(bounded) + len(chunk) > 16 * 1024 * 1024:
+                                raise OracleInferenceError(
+                                    "Oracle model asset response exceeds the bounded read limit"
+                                )
+                            bounded.extend(chunk)
+                        body = bytes(bounded)
+            except httpx.TimeoutException as exc:
+                failure = exc
+            except httpx.HTTPError as exc:
+                raise OracleUnavailableError(f"Oracle Builder request failed: {exc}") from exc
+            if status != 503 and failure is None:
+                break
+            if attempt + 1 == attempts:
+                raise OracleUnavailableError(
+                    f"Oracle Builder request failed after {attempts} attempts: {failure}"
+                )
+            failure = None
+
+        detail = body.decode("utf-8", errors="replace").strip()[:1000] or "no detail supplied"
+        if status == 409:
+            if _is_fingerprint_mismatch(body):
+                raise OracleFingerprintMismatchError(
+                    f"Oracle Builder rejected the pinned artifact fingerprint: {detail}"
+                )
+            raise OracleRejectedError(
+                f"Oracle Builder rejected request (409): {detail}"
+            )
+        if 400 <= status < 500 and status != 404:
+            raise OracleRejectedError(
+                f"Oracle Builder rejected request ({status}): {detail}"
+            )
+        if status >= 500:
+            raise OracleUnavailableError(
+                f"Oracle Builder request failed ({status}): {detail}"
+            )
+        try:
+            payload = json.loads(body)
+        except ValueError as exc:
+            raise OracleInferenceError("Oracle model asset response is not valid JSON") from exc
+        if status == 404 and isinstance(payload, dict):
+            detail = payload.get("detail", {})
+            if isinstance(detail, dict) and detail.get("code") == unavailable:
+                return None
+            raise OracleRejectedError(
+                f"Oracle Builder rejected request (404): {body.decode('utf-8', errors='replace')[:1000]}"
+            )
+        if not isinstance(payload, dict) or payload.get("artifact_id") != model_ref or payload.get("artifact_fingerprint_sha256") != fingerprint:
+            raise OracleInferenceError("Oracle model asset identity does not match the frozen model artifact")
+        return payload
+
     def warm_model(self, model_ref: str, fingerprint: str) -> dict[str, Any]:
         response = self._request(
             "POST", f"/v2/inference/models/{quote(model_ref, safe='')}:warm",
@@ -165,15 +292,32 @@ class OracleInferenceClient:
             raise OracleInferenceError("Oracle Builder returned invalid warm response") from exc
         if not isinstance(payload, dict):
             raise OracleInferenceError("Oracle Builder returned invalid warm response")
+        self._effective_item_limits[(model_ref, fingerprint)] = resolved_oracle_max_items(
+            payload, configured_limit=self.config.max_items_per_request,
+        )
         return payload
+
+    def effective_max_items(self, model_ref: str, fingerprint: str) -> int:
+        """Return the warmed per-artifact limit, bounded by client policy."""
+        return self._effective_item_limits.get(
+            (model_ref, fingerprint),
+            min(self.config.max_items_per_request, ORACLE_PROTOCOL_MAX_ITEMS),
+        )
 
     def health(self) -> dict[str, Any]:
         if not self.config.enabled:
             return {"enabled": False, "status": "disabled"}
         try:
-            response = self._http().get("/health/ready")
-            return {"enabled": True, "status": "ready" if response.is_success else "unavailable"}
-        except httpx.HTTPError as exc:
+            response = self._http().get(
+                "/health/ready",
+                timeout=min(5.0, max(0.1, self.config.connect_timeout_seconds)),
+            )
+            if not response.is_success:
+                return {"enabled": True, "status": "unavailable"}
+            payload = response.json()
+            ready = isinstance(payload, dict) and payload.get("status") == "ready"
+            return {"enabled": True, "status": "ready" if ready else "unavailable"}
+        except (httpx.HTTPError, ValueError) as exc:
             return {"enabled": True, "status": "unavailable", "error": str(exc)}
 
     @staticmethod
@@ -237,7 +381,7 @@ class OracleInferenceClient:
         while pending:
             frame_request_id = request_id or str(uuid.uuid4())
             candidates = [self._v2_item(item, frame_request_id)
-                          for item in pending[:min(self.config.max_items_per_request, 64)]]
+                          for item in pending[:self.effective_max_items(model_ref, fingerprint)]]
 
             def encoded_prefix(count: int) -> bytes:
                 with measure_phase("oracle_transport.request_encode"):
@@ -298,13 +442,36 @@ class OracleInferenceClient:
                 indexed[item_id] = row
             if set(indexed) != expected:
                 raise OracleInferenceError("Oracle Builder returned incomplete item results")
-            complete.extend(OracleInferenceResult(frame_request_id, indexed[item.item_id]) for item in selected)
+            parameters = result_set.get("parameters") or {}
+            # Keep operational batch timing separate from per-ROI scientific
+            # evidence. Resident timings can cover multiple merged requests.
+            batch_parameters = {key: parameters[key] for key in (
+                "resident_batch_item_count", "resident_batch_request_count",
+                "resident_scheduling", "batch_diagnostics",
+            ) if key in parameters}
+            complete.extend(OracleInferenceResult(frame_request_id, indexed[item.item_id], batch_parameters) for item in selected)
         return complete
 
     def close(self) -> None:
         if self._client is not None:
             self._client.close()
             self._client = None
+
+
+def resolved_oracle_max_items(
+    warm_response: dict[str, Any], *, configured_limit: int,
+) -> int:
+    """Read the runtime's OOM-resolved lane limit with old-server fallback."""
+    candidate = warm_response.get("effective_max_batch_size")
+    if candidate is None:
+        runtime = warm_response.get("runtime")
+        if isinstance(runtime, dict):
+            diagnostics = runtime.get("runtime")
+            if isinstance(diagnostics, dict):
+                candidate = diagnostics.get("max_batch_size")
+    if isinstance(candidate, bool) or not isinstance(candidate, int) or candidate < 1:
+        candidate = configured_limit
+    return min(int(configured_limit), ORACLE_PROTOCOL_MAX_ITEMS, candidate)
 
 
 @dataclass(slots=True)

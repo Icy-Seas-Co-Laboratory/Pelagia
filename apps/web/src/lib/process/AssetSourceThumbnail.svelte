@@ -1,5 +1,5 @@
 <script module lang="ts">
-	import type { PelagiaClient } from '@pelagia/api-client';
+	import { PelagiaApiError, type PelagiaClient } from '@pelagia/api-client';
 
 	export type SourcePreviewInfo = {
 		data_url: string;
@@ -17,11 +17,38 @@
 		resolve: (value: SourcePreviewInfo) => void; reject: (reason: Error) => void;
 	};
 	const cacheByClient = new WeakMap<PelagiaClient, Map<string, CacheEntry>>();
-	const queue: { entry: CacheEntry; client: PelagiaClient; assetId: string; maxEdge: number }[] = [];
+	const queue: { entry: CacheEntry; client: PelagiaClient; assetId: string; frameIndex: number; maxEdge: number }[] = [];
 	let activeRequests = 0;
 	const maxConcurrentRequests = 2;
 	const maxCacheEntries = 128;
 	const maxCacheBytes = 32 * 1024 * 1024;
+	const capacityRetryDelays = [150, 300, 600, 1200, 1500];
+
+	function waitForCapacity(milliseconds: number, signal: AbortSignal): Promise<void> {
+		return new Promise((resolve, reject) => {
+			if (signal.aborted) { reject(signal.reason); return; }
+			const abort = () => { clearTimeout(timer); reject(signal.reason); };
+			const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, milliseconds);
+			signal.addEventListener('abort', abort, { once: true });
+		});
+	}
+
+	async function requestPreview(client: PelagiaClient, assetId: string, frameIndex: number, maxEdge: number, signal: AbortSignal): Promise<SourcePreviewInfo> {
+		for (let attempt = 0; ; attempt += 1) {
+			signal.throwIfAborted();
+			try {
+				return await client.request<SourcePreviewInfo>('/v2/explorer/source-preview', {
+					method: 'POST', signal,
+					body: JSON.stringify({ registered_asset_id: assetId, frame_index: frameIndex, max_edge: maxEdge }),
+				});
+			} catch (error) {
+				// Cancelling the previous HTTP request need not finish its decoder.
+				// A temporary capacity rejection must not strand the focused image.
+				if (!(error instanceof PelagiaApiError) || error.status !== 429 || attempt >= capacityRetryDelays.length) throw error;
+				await waitForCapacity(capacityRetryDelays[attempt], signal);
+			}
+		}
+	}
 
 	function evict(entries: Map<string, CacheEntry>): void {
 		let retained = [...entries.entries()].filter(([, entry]) => entry.result && entry.refs === 0 && !entry.controller);
@@ -36,16 +63,14 @@
 	function startQueued(): void {
 		while (activeRequests < maxConcurrentRequests && queue.length) {
 			const item = queue.shift()!;
-			const { entry, client, assetId, maxEdge } = item;
+			const { entry, client, assetId, frameIndex, maxEdge } = item;
 			if (!entry.queued) continue;
 			if (entry.refs === 0) { entry.queued = false; continue; }
 			entry.queued = false;
 			entry.controller = new AbortController();
 			activeRequests += 1;
-			void client.request<SourcePreviewInfo>('/v2/explorer/source-preview', {
-				method: 'POST', signal: entry.controller.signal,
-				body: JSON.stringify({ registered_asset_id: assetId, frame_index: 0, max_edge: maxEdge }),
-			}).then((result) => { entry.result = result; entry.bytes = (result.data_url.length * 2) + (JSON.stringify(result.source).length * 2); entry.lastUsed = Date.now(); entry.resolve(result); })
+			void requestPreview(client, assetId, frameIndex, maxEdge, entry.controller.signal)
+				.then((result) => { entry.result = result; entry.bytes = (result.data_url.length * 2) + (JSON.stringify(result.source).length * 2); entry.lastUsed = Date.now(); entry.resolve(result); })
 				.catch((reason: unknown) => {
 					const error = reason instanceof Error ? reason : new Error('First source frame is unavailable.');
 					entry.error = error; entry.reject(error);
@@ -59,11 +84,12 @@
 	 * source endpoint returns the unmodified registered frame; no display or
 	 * polarity preference is applied here.
 	 */
-	export function acquireSourcePreview(client: PelagiaClient, assetId: string, maxEdge = 256): { promise: Promise<SourcePreviewInfo>; release: () => void } {
+	export function acquireSourcePreview(client: PelagiaClient, assetId: string, maxEdge = 256, frameIndex = 0): { promise: Promise<SourcePreviewInfo>; release: () => void } {
 		const boundedEdge = Math.max(32, Math.min(1024, Math.round(maxEdge)));
+		const boundedFrameIndex = Math.max(0, Math.round(frameIndex));
 		let entries = cacheByClient.get(client);
 		if (!entries) { entries = new Map(); cacheByClient.set(client, entries); }
-		const cacheKey = `${assetId}:${boundedEdge}`;
+		const cacheKey = `${assetId}:${boundedFrameIndex}:${boundedEdge}`;
 		let entry = entries.get(cacheKey);
 		if (entry && (entry.error || entry.controller?.signal.aborted)) { entries.delete(cacheKey); entry = undefined; }
 		if (!entry) {
@@ -72,7 +98,7 @@
 			const promise = new Promise<SourcePreviewInfo>((nextResolve, nextReject) => { resolve = nextResolve; reject = nextReject; });
 			entry = { refs: 0, queued: true, controller: null, result: null, error: null, bytes: 0, lastUsed: Date.now(), promise, resolve, reject };
 			entries.set(cacheKey, entry);
-			queue.push({ entry, client, assetId, maxEdge: boundedEdge });
+			queue.push({ entry, client, assetId, frameIndex: boundedFrameIndex, maxEdge: boundedEdge });
 		}
 		entry.refs += 1;
 		entry.lastUsed = Date.now();
@@ -99,8 +125,8 @@
 </script>
 
 <script lang="ts">
-	let { assetId, client, signal, alt = '', size = 152, maxEdge = 256 }: {
-		assetId: string; client: PelagiaClient | null; signal: AbortSignal; alt?: string; size?: number; maxEdge?: number;
+	let { assetId, client, signal, frameIndex = 0, alt = '', size = 152, maxEdge = 256 }: {
+		assetId: string; client: PelagiaClient | null; signal: AbortSignal; frameIndex?: number; alt?: string; size?: number; maxEdge?: number;
 	} = $props();
 	let host = $state<HTMLElement>();
 	let visible = $state(false);
@@ -117,7 +143,7 @@
 		dataUrl = null; unavailable = false;
 		if (!visible || !client) return;
 		let alive = true;
-		const request = acquireSourcePreview(client, assetId, maxEdge);
+		const request = acquireSourcePreview(client, assetId, maxEdge, frameIndex);
 		void request.promise.then((result) => { if (alive && !signal.aborted) dataUrl = result.data_url; })
 			.catch(() => { if (alive && !signal.aborted) unavailable = true; });
 		return () => { alive = false; request.release(); };

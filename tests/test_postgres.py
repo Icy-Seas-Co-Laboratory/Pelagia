@@ -31,6 +31,7 @@ from Pelagia.storage.postgres import (
     RefinementPublicationLeaseLost,
     hash_session_token,
 )
+from Pelagia.storage.oracle_job_recovery import OracleJobRecoveryRepository
 from Pelagia.services.taxonomy import default_taxonomy_dictionary
 from Pelagia.services.registry_transfer import export_sqlite_workspace, load_sqlite_workspace
 from Pelagia.services.registry_workspace import RegistryWorkspaceService, migrate_registry_assets_to_hot_storage
@@ -570,10 +571,42 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0049_processing_preset_revisions",
             "0050_explorer_experiment_revisions",
             "0051_processing_recipe_products",
+            "0052_job_archive",
+            "0053_dashboard_submission_unit_lookup",
+            "0054_archived_job_terminal_invariant",
+            "0055_preference_promotion_provenance",
+            "0056_recipe_observation_projection_markers",
+            "0057_review_generation_job_lookup",
+            "0058_versioned_observation_ml_evidence",
+            "0059_recipe_stage_reuse",
+            "0060_review_query_foundation",
+            "0061_project_asset_finalization",
+            "0062_review_vocabulary_and_selection_operations",
+            "0063_versioned_evidence_scalar_backfill",
+            "0064_annotation_label_snapshots",
+            "0065_review_collections",
+            "0066_roi_interchange",
+            "0067_assetless_finalization",
+            "0068_frozen_roi_history",
+            "0069_model_embedding_artifacts",
+        "0070_project_descriptor_terms",
+        "0071_project_preset_targets",
+        "0072_preset_ml_handoffs",
+        "0073_registered_asset_checksum_lookup",
+        "0074_preset_ml_checkpoint_roi_lookup",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered
     assert "{schema}" not in rendered
+    duplicate_lookup = postgres.render_migration(next(migration for migration in migrations if migration["migration_id"] == "0073_registered_asset_checksum_lookup"), "pelagia_unit")
+    assert "idx_raw_assets_project_checksum_id" in duplicate_lookup
+    assert "(project_id, checksum, id)" in duplicate_lookup
+    assert "{schema}" not in duplicate_lookup
+    checkpoint_lookup = postgres.render_migration(migrations[-1], "pelagia_unit")
+    assert "idx_versioned_refined_rois_project_checkpoint_roi_order" in checkpoint_lookup
+    assert "(project_id, (metadata->>'recipe_checkpoint_id'), roi_index, id)" in checkpoint_lookup
+    assert "WHERE metadata->>'recipe_checkpoint_id' IS NOT NULL" in checkpoint_lookup
+    assert "{schema}" not in checkpoint_lookup
 
     gc_migration = next(migration for migration in migrations if migration["migration_id"] == "0038_object_gc_candidates")
     gc_candidates = postgres.render_migration(gc_migration, "pelagia_unit")
@@ -656,12 +689,40 @@ def test_packaged_migrations_are_discoverable_and_rendered():
     assert "oracle_artifact_fingerprint_sha256" in inference_v2_schema
     assert "classification_inference_batch_items" in inference_v2_schema
     assert "{schema}" not in inference_v2_schema
+    versioned_evidence_schema = postgres.render_migration(
+        next(
+            migration
+            for migration in migrations
+            if migration["migration_id"] == "0058_versioned_observation_ml_evidence"
+        ),
+        "pelagia_unit",
+    )
+    assert "versioned_observation_id" in versioned_evidence_schema
+    assert "classification_evidence_one_target_check" in versioned_evidence_schema
+    assert "recipe_checkpoint_id" in versioned_evidence_schema
+    assert "ALTER COLUMN artifact_id TYPE text" in versioned_evidence_schema
+    assert "{schema}" not in versioned_evidence_schema
+    reuse_schema = postgres.render_migration(
+        next(migration for migration in migrations if migration["migration_id"] == "0059_recipe_stage_reuse"),
+        "pelagia_unit",
+    )
+    assert "recipe_analysis_reuse_index" in reuse_schema
+    assert "recipe_analysis_reuse_consumers" in reuse_schema
+    assert "FOREIGN KEY (asset_id, project_id)" in reuse_schema
+    assert "{schema}" not in reuse_schema
     incremental_schema = postgres.render_migration(migrations[31], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.processing_submission_units" in incremental_schema
     assert "idx_pelagia_unit_psu_active" in incremental_schema
     assert "idx_pelagia_unit_ps_series_unique" in incremental_schema
     assert "planning_complete" in incremental_schema
     assert "{schema}" not in incremental_schema
+    review_vocabulary_schema = postgres.render_migration(
+        next(migration for migration in migrations if migration["migration_id"] == "0062_review_vocabulary_and_selection_operations"),
+        "pelagia_unit",
+    )
+    assert "project_vocabulary_revisions" in review_vocabulary_schema
+    assert "selection_operation_results" in review_vocabulary_schema
+    assert "{schema}" not in review_vocabulary_schema
     external_roi_schema = postgres.render_migration(migrations[33], "pelagia_unit")
     assert "roi_payload_ref text" in external_roi_schema
     assert "{schema}" not in external_roi_schema
@@ -673,6 +734,61 @@ def test_packaged_migrations_are_discoverable_and_rendered():
     assert "idx_pelagia_unit_raw_assets_archived_project_keyset" in archive_schema
     assert "metadata ? 'asset_archive'" in archive_schema
     assert "{schema}" not in archive_schema
+    job_archive_schema = postgres.render_migration(
+        next(migration for migration in migrations if migration["migration_id"] == "0052_job_archive"),
+        "pelagia_unit",
+    )
+    assert "ADD COLUMN IF NOT EXISTS archived_at" in job_archive_schema
+    assert "processing_jobs_dashboard_active_idx" in job_archive_schema
+    assert "processing_jobs_dashboard_archived_idx" in job_archive_schema
+    assert "processing_jobs_asset_stage_history_idx" in job_archive_schema
+    assert "{schema}" not in job_archive_schema
+    dashboard_unit_schema = postgres.render_migration(
+        next(
+            migration
+            for migration in migrations
+            if migration["migration_id"] == "0053_dashboard_submission_unit_lookup"
+        ),
+        "pelagia_unit",
+    )
+    assert "processing_submission_units_unit_lookup_idx" in dashboard_unit_schema
+    assert "(unit_id, stage, job_id)" in dashboard_unit_schema
+    assert "{schema}" not in dashboard_unit_schema
+    archived_invariant_schema = postgres.render_migration(
+        next(
+            migration
+            for migration in migrations
+            if migration["migration_id"] == "0054_archived_job_terminal_invariant"
+        ),
+        "pelagia_unit",
+    )
+    assert "processing_jobs_archived_terminal_check" in archived_invariant_schema
+    assert "conrelid = 'pelagia_unit.processing_jobs'::regclass" in archived_invariant_schema
+    assert "NOT VALID" in archived_invariant_schema
+    assert "{schema}" not in archived_invariant_schema
+
+
+def test_recipe_reuse_legacy_checksum_compatibility_is_exactly_paired():
+    migration = next(
+        item
+        for item in postgres.available_migrations()
+        if item["migration_id"] == "0059_recipe_stage_reuse"
+    )
+    expected = "e7a7064427edddcbd0ee3f04ab78991210a9f22fb9f7689db13f8e028b802f53"
+    legacy = "e6f0030b6f26e295def85f0d587b4fd3dd6da421a446ad1d73d3f1fb78504cbe"
+
+    assert migration["checksum"] == expected
+    assert postgres._migration_checksum_is_compatible(migration["migration_id"], expected, expected)
+    assert postgres._migration_checksum_is_compatible(migration["migration_id"], expected, legacy)
+    assert not postgres._migration_checksum_is_compatible(
+        migration["migration_id"], expected, "0" * 64,
+    )
+    assert not postgres._migration_checksum_is_compatible(
+        migration["migration_id"], "1" * 64, legacy,
+    )
+    assert not postgres._migration_checksum_is_compatible(
+        "0058_versioned_observation_ml_evidence", expected, legacy,
+    )
 
 
 @pytest.mark.parametrize(
@@ -984,6 +1100,84 @@ def test_postgres_schema_status_reports_applied_migrations(postgres_repo):
     assert status["migrations"]["pending_count"] == 0
     assert status["migrations"]["applied"][0]["migration_id"] == "0001_processing_status"
     assert status["migrations"]["applied"][-1]["migration_id"] == migrations[-1]["migration_id"]
+
+
+def test_initialize_schema_accepts_known_legacy_checksum_and_applies_pending_migration(
+    postgres_repo,
+):
+    migration_id = "0059_recipe_stage_reuse"
+    legacy = "e6f0030b6f26e295def85f0d587b4fd3dd6da421a446ad1d73d3f1fb78504cbe"
+    pending_id = "0068_frozen_roi_history"
+    with postgres_repo.connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"UPDATE {postgres_repo.schema}.schema_migrations SET checksum = %s "
+                "WHERE migration_id = %s",
+                (legacy, migration_id),
+            )
+            cursor.execute(
+                f"DELETE FROM {postgres_repo.schema}.schema_migrations "
+                "WHERE migration_id = %s",
+                (pending_id,),
+            )
+        connection.commit()
+
+    before = postgres_repo.migration_status()
+    assert before["ready"] is False
+    assert before["checksum_mismatches"] == []
+    assert before["compatible_legacy_checksums"] == [{
+        "migration_id": migration_id,
+        "expected_checksum": (
+            "e7a7064427edddcbd0ee3f04ab78991210a9f22fb9f7689db13f8e028b802f53"
+        ),
+        "applied_checksum": legacy,
+    }]
+    assert [item["migration_id"] for item in before["pending"]] == [pending_id]
+    assert (
+        postgres_repo.schema_status()["migrations"]["compatible_legacy_checksums"]
+        == before["compatible_legacy_checksums"]
+    )
+
+    postgres_repo.initialize_schema()
+
+    after = postgres_repo.migration_status()
+    assert after["ready"] is True
+    assert after["pending"] == []
+    assert after["checksum_mismatches"] == []
+    assert after["compatible_legacy_checksums"] == before["compatible_legacy_checksums"]
+    applied = {item["migration_id"]: item for item in after["applied"]}
+    assert applied[migration_id]["checksum"] == legacy
+    assert pending_id in applied
+
+
+def test_initialize_schema_rejects_unknown_checksum_before_pending_migration(
+    postgres_repo,
+):
+    migration_id = "0059_recipe_stage_reuse"
+    pending_id = "0068_frozen_roi_history"
+    with postgres_repo.connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"UPDATE {postgres_repo.schema}.schema_migrations SET checksum = %s "
+                "WHERE migration_id = %s",
+                ("0" * 64, migration_id),
+            )
+            cursor.execute(
+                f"DELETE FROM {postgres_repo.schema}.schema_migrations "
+                "WHERE migration_id = %s",
+                (pending_id,),
+            )
+        connection.commit()
+
+    before = postgres_repo.migration_status()
+    assert before["compatible_legacy_checksums"] == []
+    assert [item["migration_id"] for item in before["checksum_mismatches"]] == [migration_id]
+    with pytest.raises(RuntimeError, match=f"Migration {migration_id} checksum mismatch"):
+        postgres_repo.initialize_schema()
+
+    after = postgres_repo.migration_status()
+    assert [item["migration_id"] for item in after["pending"]] == [pending_id]
+    assert [item["migration_id"] for item in after["checksum_mismatches"]] == [migration_id]
 
 
 def test_frame_reference_updates_enqueue_unique_gc_candidates(postgres_repo):
@@ -1473,6 +1667,111 @@ def test_processing_series_failure_policy_and_retry(postgres_repo):
     assert postgres_repo.get_processing_series(str(continuing["id"]), project_id=str(project["id"]))["status"] == "succeeded"
 
 
+def test_processing_series_retry_rejects_archived_child_atomically(postgres_repo):
+    from Pelagia.storage.dashboard import DashboardRepository
+
+    project = postgres_repo.create_project(f"series-archive-{uuid.uuid4().hex}")
+    project_id = str(project["id"])
+    series = postgres_repo.create_processing_series(
+        project_id=project_id,
+        steps=[{"stage": PipelineStage.SEGMENT.value}],
+        failure_policy="fail_fast",
+    )
+    step = postgres_repo.claim_processing_series_step(str(series["id"]), project_id=project_id)
+    job = postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id)
+    postgres_repo.attach_processing_work_units(
+        series_id=str(series["id"]), step_id=str(step["id"]),
+        job_ids=[str(job["id"])], matched_count=1,
+    )
+    postgres_repo.fail_job(str(job["id"]), "fixture failure")
+    postgres_repo.advance_processing_series_for_job(str(job["id"]))
+    DashboardRepository(postgres_repo).set_job_archived(
+        str(job["id"]), project_id=project_id, archived=True,
+        actor_user_id="test", actor_username="test", reason="preserve result",
+    )
+
+    with pytest.raises(ValueError, match="must be restored before retrying"):
+        postgres_repo.retry_processing_series(str(series["id"]), project_id=project_id)
+
+    current_job = postgres_repo.get_job(str(job["id"]), project_id=project_id)
+    current_series = postgres_repo.get_processing_series(str(series["id"]), project_id=project_id)
+    assert current_job["status"] == "failed"
+    assert current_job["archived_at"] is not None
+    assert current_series["status"] == "failed"
+
+
+def test_archived_job_database_constraint_rejects_active_transition(postgres_repo):
+    from Pelagia.storage.dashboard import DashboardRepository
+
+    project = postgres_repo.create_project(f"archive-check-{uuid.uuid4().hex}")
+    project_id = str(project["id"])
+    job = postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id)
+    postgres_repo.fail_job(str(job["id"]), "fixture failure")
+    DashboardRepository(postgres_repo).set_job_archived(
+        str(job["id"]), project_id=project_id, archived=True,
+        actor_user_id="test", actor_username="test", reason="constraint test",
+    )
+
+    with pytest.raises(Exception, match="processing_jobs_archived_terminal_check"):
+        with postgres_repo.connect() as connection:
+            connection.execute(
+                f"UPDATE {postgres_repo.schema}.processing_jobs SET status='queued' WHERE id=%s",
+                (job["id"],),
+            )
+            connection.commit()
+
+    current = postgres_repo.get_job(str(job["id"]), project_id=project_id)
+    assert current["status"] == "failed"
+    assert current["archived_at"] is not None
+
+
+def test_processing_series_retry_and_archive_race_preserves_terminal_invariant(postgres_repo):
+    from Pelagia.storage.dashboard import DashboardJobConflict, DashboardRepository
+
+    project = postgres_repo.create_project(f"series-archive-race-{uuid.uuid4().hex}")
+    project_id = str(project["id"])
+    series = postgres_repo.create_processing_series(
+        project_id=project_id,
+        steps=[{"stage": PipelineStage.SEGMENT.value}],
+        failure_policy="fail_fast",
+    )
+    step = postgres_repo.claim_processing_series_step(str(series["id"]), project_id=project_id)
+    job = postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id)
+    postgres_repo.attach_processing_work_units(
+        series_id=str(series["id"]), step_id=str(step["id"]),
+        job_ids=[str(job["id"])], matched_count=1,
+    )
+    postgres_repo.fail_job(str(job["id"]), "fixture failure")
+    postgres_repo.advance_processing_series_for_job(str(job["id"]))
+    dashboard = DashboardRepository(postgres_repo)
+
+    def archive():
+        try:
+            dashboard.set_job_archived(
+                str(job["id"]), project_id=project_id, archived=True,
+                actor_user_id="test", actor_username="test", reason="race",
+            )
+            return "archived"
+        except DashboardJobConflict:
+            return "conflict"
+
+    def retry():
+        try:
+            postgres_repo.retry_processing_series(str(series["id"]), project_id=project_id)
+            return "retried"
+        except ValueError:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        archive_future = executor.submit(archive)
+        retry_future = executor.submit(retry)
+        results = {archive_future.result(), retry_future.result()}
+
+    assert results in ({"archived", "conflict"}, {"retried", "conflict"})
+    current = postgres_repo.get_job(str(job["id"]), project_id=project_id)
+    assert not (current["archived_at"] is not None and current["status"] == "queued")
+
+
 def test_postgres_telemetry_import_lookup_events_and_project_scope(postgres_repo, tmp_path):
     project = postgres_repo.create_project(f"telemetry-{uuid.uuid4().hex}")
     other_project = postgres_repo.create_project(f"telemetry-other-{uuid.uuid4().hex}")
@@ -1781,13 +2080,34 @@ def test_postgres_worker_can_start_without_any_projects(postgres_repo):
         status="idle",
         capabilities=[PipelineStage.EXTRACT_FRAMES.value],
         pid=12345,
+        metadata={"started_by": "user-admin", "request_id": "request-1"},
         shutdown_requested=False,
     )
 
     assert worker["worker_id"] == "projectless-worker"
     assert worker["status"] == "idle"
-    shutdown = postgres_repo.request_worker_shutdown("projectless-worker", reason="test")
+    shutdown = postgres_repo.request_worker_shutdown(
+        "projectless-worker", reason="test", actor_id="user-admin",
+    )
     assert shutdown is not None
+    assert shutdown["status"] == "draining"
+    heartbeat = postgres_repo.touch_worker(
+        "projectless-worker",
+        status="idle",
+        capabilities=[PipelineStage.EXTRACT_FRAMES.value],
+        pid=12345,
+    )
+    assert heartbeat["shutdown_requested"] is True
+    assert heartbeat["status"] == "draining"
+    assert heartbeat["metadata"]["shutdown_reason"] == "test"
+    assert heartbeat["metadata"]["shutdown_actor_id"] == "user-admin"
+    assert heartbeat["metadata"]["started_by"] == "user-admin"
+    assert heartbeat["metadata"]["request_id"] == "request-1"
+    replayed_shutdown = postgres_repo.request_worker_shutdown(
+        "projectless-worker", reason="replacement", actor_id="other-admin",
+    )
+    assert replayed_shutdown["metadata"]["shutdown_reason"] == "test"
+    assert replayed_shutdown["metadata"]["shutdown_actor_id"] == "user-admin"
     stopped = postgres_repo.touch_worker(
         "projectless-worker",
         status="stopped",
@@ -1803,6 +2123,12 @@ def test_postgres_worker_can_start_without_any_projects(postgres_repo):
         if event["payload"].get("worker_id") == "projectless-worker"
     }
     assert event_types == {"worker.shutdown_requested"}
+    shutdown_event = next(
+        event for event in events
+        if event["event_type"] == "worker.shutdown_requested"
+        and event["payload"].get("worker_id") == "projectless-worker"
+    )
+    assert shutdown_event["payload"]["actor_id"] == "user-admin"
     assert postgres_repo.list_logs(worker_id="projectless-worker") == []
 
 
@@ -4079,6 +4405,160 @@ def test_postgres_repository_defers_unstarted_job_without_spending_attempt(postg
         lease_token=str(paused_claim["lease_token"]),
     ) is None
     assert postgres_repo.get_job(str(paused_job["id"]))["control_reason"] == "pause_requested:operator"
+
+
+def test_classification_inference_terminal_publication_is_lease_fenced(postgres_repo):
+    project = postgres_repo.create_project(f"oracle-run-fence-{uuid.uuid4().hex}")
+    job = postgres_repo.create_job(PipelineStage.CLASSIFY, project_id=str(project["id"]))
+    claim = postgres_repo.claim_jobs("oracle-run-worker", stages=[PipelineStage.CLASSIFY])[0]
+    run = postgres_repo.create_classification_inference_run(
+        project_id=str(project["id"]), job_id=str(job["id"]), model_selector="classifier",
+        artifact_id="classifier", artifact_fingerprint="a" * 64,
+        output_schema_version="1.0.0",
+    )
+
+    assert postgres_repo.complete_classification_inference_run(
+        str(run["id"]), status="complete", worker_id="stale-worker",
+        lease_token=str(claim["lease_token"]),
+    ) is None
+    assert postgres_repo.complete_classification_inference_run(
+        str(run["id"]), status="complete", worker_id="oracle-run-worker",
+        lease_token=str(claim["lease_token"]),
+    )["status"] == "complete"
+
+
+def test_oracle_dependency_hold_is_fenced_and_manual_recovery_is_narrow(postgres_repo):
+    project = postgres_repo.create_project(f"oracle-recovery-{uuid.uuid4().hex}")
+    project_id = str(project["id"])
+    storage = OracleJobRecoveryRepository(postgres_repo)
+
+    waiting_job = postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id)
+    claim = postgres_repo.claim_jobs("oracle-worker", stages=[PipelineStage.SEGMENT])[0]
+    token = str(claim["lease_token"])
+    assert storage.hold_claim(
+        str(waiting_job["id"]), worker_id="stale-worker", lease_token=token,
+        error_message="Oracle Builder request failed: connection refused",
+    ) is None
+    held = storage.hold_claim(
+        str(waiting_job["id"]), worker_id="oracle-worker", lease_token=token,
+        error_message="Oracle Builder request failed: connection refused",
+    )
+    assert held is not None
+    assert held["attempt_count"] == 0
+    assert held["control_reason"] == "dependency_wait:oracle_builder"
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""SELECT event_type, payload FROM {postgres_repo.schema}.job_events
+            WHERE job_id = %s ORDER BY id""",
+            (waiting_job["id"],),
+        )
+        waiting_events = cursor.fetchall()
+    assert waiting_events == [{
+        "event_type": "job.dependency_waiting",
+        "payload": {
+            "dependency": "oracle_builder",
+            "failure_category": "dependency_unavailable:oracle_builder",
+            "error_message": "Oracle Builder request failed: connection refused",
+            "worker_id": "oracle-worker",
+        },
+    }]
+    assert postgres_repo.claim_jobs("other-worker", stages=[PipelineStage.SEGMENT]) == []
+    assert storage.summary(project_id=project_id) == {
+        "waiting": 1, "manual_retry_eligible": 0, "total_recoverable": 1,
+        "processing_open": True,
+    }
+
+    assert storage.release_waiting_jobs() == 1
+    assert storage.release_waiting_jobs() == 0
+    released_row = postgres_repo.get_job(str(waiting_job["id"]))
+    assert released_row["failure_category"] is None
+    assert released_row["error_message"] is None
+    assert storage.summary(project_id=project_id) == {
+        "waiting": 0, "manual_retry_eligible": 0, "total_recoverable": 0,
+        "processing_open": True,
+    }
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""SELECT event_type, payload FROM {postgres_repo.schema}.job_events
+            WHERE job_id = %s ORDER BY id""",
+            (waiting_job["id"],),
+        )
+        released_events = cursor.fetchall()
+    assert [row["event_type"] for row in released_events] == [
+        "job.dependency_waiting", "job.dependency_released",
+    ]
+    assert released_events[-1]["payload"]["error_message"] == (
+        "Oracle Builder request failed: connection refused"
+    )
+    released = postgres_repo.claim_jobs("other-worker", stages=[PipelineStage.SEGMENT])[0]
+    postgres_repo.complete_job(
+        str(released["id"]), worker_id="other-worker",
+        lease_token=str(released["lease_token"]),
+    )
+
+    legacy = postgres_repo.create_job(
+        PipelineStage.SEGMENT, project_id=project_id, max_attempts=1,
+    )
+    semantic = postgres_repo.create_job(
+        PipelineStage.SEGMENT, project_id=project_id, max_attempts=1,
+    )
+    semantic_timeout = postgres_repo.create_job(
+        PipelineStage.SEGMENT, project_id=project_id, max_attempts=1,
+    )
+    semantic_fingerprint = postgres_repo.create_job(
+        PipelineStage.SEGMENT, project_id=project_id, max_attempts=1,
+    )
+    claims = {
+        str(row["id"]): row
+        for row in postgres_repo.claim_jobs("failure-worker", limit=4)
+    }
+    for job, message in (
+        (legacy, "Oracle Builder request failed: [Errno 61] Connection refused"),
+        (semantic, "Oracle Builder rejected request (401): invalid token"),
+        (semantic_timeout, "Oracle Builder rejected request (400): timeout must be positive"),
+        (
+            semantic_fingerprint,
+            "Oracle Builder rejected the pinned artifact fingerprint: model 503 is invalid",
+        ),
+    ):
+        claimed = claims[str(job["id"])]
+        postgres_repo.record_failure(
+            str(job["id"]), message, worker_id="failure-worker",
+            lease_token=str(claimed["lease_token"]),
+        )
+
+    assert storage.summary(project_id=project_id) == {
+        "waiting": 0, "manual_retry_eligible": 1, "total_recoverable": 1,
+        "processing_open": True,
+    }
+    assert storage.retry_project(
+        project_id=project_id, actor_user_id="user-1", actor_username="operator",
+    ) == 1
+    assert storage.retry_project(
+        project_id=project_id, actor_user_id="user-1", actor_username="operator",
+    ) == 0
+    assert postgres_repo.get_job(str(legacy["id"]))["status"] == "queued"
+    assert postgres_repo.get_job(str(semantic["id"]))["status"] == "dead_lettered"
+    assert postgres_repo.get_job(str(semantic_timeout["id"]))["status"] == "dead_lettered"
+    assert postgres_repo.get_job(str(semantic_fingerprint["id"]))["status"] == "dead_lettered"
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""SELECT event_type, payload FROM {postgres_repo.schema}.job_events
+            WHERE job_id = %s ORDER BY id""",
+            (legacy["id"],),
+        )
+        retry_events = cursor.fetchall()
+    assert retry_events == [{
+        "event_type": "job.dependency_retried",
+        "payload": {
+            "dependency": "oracle_builder",
+            "actor_user_id": "user-1",
+            "actor_username": "operator",
+            "previous_status": "dead_lettered",
+            "previous_failure_category": "retryable_error",
+            "error_message": "Oracle Builder request failed: [Errno 61] Connection refused",
+        },
+    }]
 
 
 def test_postgres_repository_materializes_idempotent_successor_dispatch(postgres_repo):

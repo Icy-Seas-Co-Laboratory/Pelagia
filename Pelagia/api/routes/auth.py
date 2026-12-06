@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 try:
@@ -595,17 +595,17 @@ if APIRouter is not None:
         active_only: bool = True,
         limit: int = 100,
         offset: int = 0,
+        sort: Literal["username", "display_name", "is_active", "is_admin", "role"] = "username",
+        direction: Literal["asc", "desc"] = "asc",
     ) -> dict:
         auth = require_auth(request)
         if include_all_projects and not auth.is_admin:
             raise HTTPException(status_code=403, detail="User admin permission is required to list all users.")
         repository = get_repository(request)
-        users = repository.list_users(
-            project_id=None if include_all_projects else auth.project_id,
-            active_only=active_only,
-            limit=limit,
-            offset=offset,
-        )
+        kwargs = dict(project_id=None if include_all_projects else auth.project_id, active_only=active_only, limit=limit, offset=offset)
+        if sort != "username" or direction != "asc":
+            kwargs.update(sort=sort, direction=direction)
+        users = repository.list_users(**kwargs)
         return as_response({"users": [_public_user(user) for user in users]})
 
     @users_router.post("")

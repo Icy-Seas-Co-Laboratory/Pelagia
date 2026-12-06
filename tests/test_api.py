@@ -2809,6 +2809,7 @@ def test_api_roi_refinement_options_are_ui_ready():
     assert body["supported"]["methods"] == [
         "heuristic_edge_v1",
         "heuristic_v2",
+        "heuristic_v2b",
         "heuristic_v3",
         "oracle",
         "identity",
@@ -3009,6 +3010,7 @@ def test_api_reports_status_projection_failure_after_refinement_is_stored(monkey
 
 @pytest.mark.parametrize("method,growth_field", [
     ("heuristic_v2", "v2_max_growth_pixels"),
+    ("heuristic_v2b", "v2_max_growth_pixels"),
     ("heuristic_v3", "v3_max_growth_pixels"),
 ])
 def test_api_roi_refinement_seeded_heuristics_assess_connections(monkeypatch, method, growth_field):
@@ -3682,6 +3684,26 @@ def test_api_rejects_processing_series_without_a_bounded_target():
 
     assert response.status_code == 422
     assert response.json()["detail"] == "A processing series requires at least one asset, frame, or collection target."
+
+
+def test_api_processing_series_retry_reports_archived_child_conflict(monkeypatch):
+    client, repository, _ = make_client(auth_enabled=True)
+    headers = auth_headers(client)
+
+    def reject_retry(*_args, **_kwargs):
+        raise ValueError("Archived processing jobs must be restored before retrying this series: job-1")
+
+    monkeypatch.setattr(repository, "retry_processing_series", reject_retry, raising=False)
+    response = client.post(
+        "/processing/series/series-1/retry",
+        headers=headers,
+        json={"reason": "try again"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "Archived processing jobs must be restored before retrying this series: job-1"
+    )
 
 
 @pytest.mark.parametrize("kind", ["queue", "series"])

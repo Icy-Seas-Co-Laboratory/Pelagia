@@ -2,12 +2,12 @@
 	import { getWorkspace } from '#lib/workspace.svelte';
 	const workspace = getWorkspace();
 	const connected = $derived(workspace.connection === 'available');
-	const projectProcess = $derived(workspace.project ? `/projects/${encodeURIComponent(workspace.project.project_key)}/process` : '/');
+	const projectStatus = $derived(workspace.project ? `/projects/${encodeURIComponent(workspace.project.project_key)}` : '/');
 </script>
 
 <footer class="sidebar-footer" aria-label="Scientific workspace status">
 	<div class:connected class:unavailable={workspace.jobStatus === 'unavailable'} class="health"><span>{connected ? 'API connected' : 'Checking API'}</span>{#if workspace.jobStatus === 'current' && workspace.jobSummary}<span>{(workspace.jobSummary.working ?? 0) + (workspace.jobSummary.leased ?? 0)} active · {workspace.jobSummary.queued ?? 0} queued</span>{:else if workspace.jobStatus === 'unavailable'}<span>Queue unavailable</span>{/if}</div>
-	{#if workspace.canAdminSystem}<a href="/administration">Detailed status</a>{:else if workspace.project}<a href={projectProcess}>Processing runs</a>{/if}
+	{#if workspace.project}<a href={projectStatus}>Status dashboard</a>{:else if workspace.canAdminSystem}<a href="/administration">Server administration</a>{/if}
 </footer>
 
 <style>

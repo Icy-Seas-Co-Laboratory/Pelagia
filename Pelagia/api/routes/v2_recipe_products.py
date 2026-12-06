@@ -8,6 +8,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from ...services.processing_recipe_io import read_recipe_product
 from ...services.source_explorer_preview import SourceExplorerPreviewService
 from ...storage.processing_recipe_products import ProcessingRecipeProductRepository
+from ...storage.recipe_observation_projection import projected_ids
+from ...storage.refinement_generations import RefinementGenerationRepository
 from ..auth import require_project_read
 from ._common import as_response, get_context, get_repository
 
@@ -28,17 +30,31 @@ def list_job_frames(
         raise HTTPException(
             status_code=404, detail="Recipe job unavailable in this project."
         )
+    reuse = ((job.get("payload") or {}).get("registered_preset_recipe") or {}).get("reuse")
+    reused_analysis = bool(reuse and reuse.get("mode") == "ml_only")
     rows = ProcessingRecipeProductRepository(repository).list_checkpoints(
-        str(job_id),
+        str(reuse["producer_job_id"]) if reused_analysis else str(job_id),
         project_id=auth.project_id,
         after_frame=after_frame,
         limit=limit + 1,
     )
+    generation = RefinementGenerationRepository(repository).get(
+        reuse["generation_id"] if reused_analysis else projected_ids(auth.project_id, job_id)["generation_id"],
+        project_id=auth.project_id,
+    )
+    warnings = (job.get("result") or {}).get("warnings")
     return as_response(
         {
             "job_id": job_id,
             "status": job["status"],
             "error": job.get("error_message"),
+            "reuse": reuse,
+            "reused_stages": (job.get("result") or {}).get("reused_stages", []),
+            "executed_stages": (job.get("result") or {}).get("executed_stages", []),
+            "inference_run_id": (job.get("result") or {}).get("ml_evidence", {}).get("inference_run_id"),
+            "review_generation_id": generation["id"] if generation else None,
+            "review_complete": bool(generation and generation.get("completed_at")),
+            "warnings": [value for value in warnings if isinstance(value, str)] if isinstance(warnings, list) else [],
             "frames": rows[:limit],
             "next_after_frame": rows[limit - 1]["frame_index"]
             if len(rows) > limit

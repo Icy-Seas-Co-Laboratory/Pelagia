@@ -7,6 +7,7 @@ from Pelagia.config import CoreConfig
 from Pelagia.domain import DetectionRecord, FrameRecord, PipelineStage
 from Pelagia.processing.frame_model import FrameData
 from Pelagia.processing.detection_refinement import RoiRefinementPrediction
+from Pelagia.processing.oracle_client import OracleUnavailableError
 from Pelagia.services.context import AppContext
 from Pelagia.storage.postgres import RefinementPublicationLeaseLost
 from Pelagia.workers.handlers import (
@@ -816,6 +817,45 @@ def test_embedding_batch_failure_does_not_finalize_evidence():
             "payload": {"model_ref": "embedder", "evidence_kind": "embedding", "roi_ids": []},
         }, context)
     assert repo.finalized_oracle_batches == []
+
+
+def test_classification_oracle_outage_leaves_inference_run_nonterminal():
+    repo = FakeRepository()
+    completed_runs = []
+    repo.create_classification_inference_run = lambda **values: {"id": "outage-run", **values}
+    repo.count_classification_targets = lambda **values: 1
+    repo.list_classification_targets = lambda **values: ([{
+        "id": "refined-outage", "created_at": "2026-01-01T00:00:00+00:00",
+        "bbox_x": 0, "bbox_y": 0, "bbox_w": 2, "bbox_h": 2,
+        "crop_bbox_x": 0, "crop_bbox_y": 0, "crop_bbox_w": 2, "crop_bbox_h": 2,
+        "roi_payload": np.ones((2, 2), dtype="uint8").tobytes(),
+        "roi_encoding": "raw", "roi_format": "raw_ndarray_c_order",
+        "roi_dtype": "uint8", "roi_shape": [2, 2],
+    }] if values.get("after_id") is None else [])
+    repo.complete_classification_inference_run = lambda run_id, **values: completed_runs.append(
+        (run_id, values)
+    )
+
+    class UnavailableOracle:
+        def predict_batch(self, model_ref, items):
+            raise OracleUnavailableError("Oracle Builder request failed: connection refused")
+
+    context = AppContext(
+        config=CoreConfig(), repository=repo,
+        oracle=_v2_evidence_oracle(UnavailableOracle(), model_task="classification"),
+    )
+    with pytest.raises(OracleUnavailableError):
+        classification_handler({
+            "id": "job-outage", "project_id": "project-1",
+            "stage": PipelineStage.CLASSIFY.value,
+            "payload": {"model_ref": "classifier", "roi_ids": []},
+        }, context)
+
+    assert completed_runs == []
+    assert all(
+        (row["progress"].get("current") or {}).get("phase") != "failed"
+        for row in repo.progress_updates
+    )
 
 
 def test_embedding_handler_persists_embedding_product_without_cluster_evidence():
@@ -2010,7 +2050,8 @@ def test_roi_refinement_handler_identity_promotes_without_oracle():
     assert sum(operation == "get_detections" for operation, _ in repo.project_calls) == 1
 
 
-def test_roi_refinement_handler_v2_loads_consistent_candidate_seeds_and_assesses_connections(monkeypatch):
+@pytest.mark.parametrize("method", ["heuristic_v2", "heuristic_v2b"])
+def test_roi_refinement_handler_v2_family_loads_consistent_candidate_seeds_and_assesses_connections(monkeypatch, method):
     repo = FakeRepository()
     context = make_context(repo)
     assessments = []
@@ -2028,7 +2069,7 @@ def test_roi_refinement_handler_v2_loads_consistent_candidate_seeds_and_assesses
             "asset_id": "asset-1",
             "payload": {
                 "detection_ids": ["det-1"],
-                "method": "heuristic_v2",
+                "method": method,
                 "v2_max_growth_pixels": 0,
                 "allow_frame_expansion": False,
                 "encoding": "raw",
@@ -2037,13 +2078,13 @@ def test_roi_refinement_handler_v2_loads_consistent_candidate_seeds_and_assesses
         context,
     )
 
-    assert result["method"] == "heuristic_v2"
-    assert result["refinement_method"] == "heuristic_v2"
+    assert result["method"] == method
+    assert result["refinement_method"] == method
     assert result["inference_backend"] == "pelagia_builtin"
     assert repo.candidate_seed_queries == [(["frame-1"], "project-1")]
     stored = repo.refined_detections[0][0][1]
     assert (stored.crop_bbox_x, stored.crop_bbox_y, stored.crop_bbox_w, stored.crop_bbox_h) == (0, 0, 2, 2)
-    assert stored.metadata["refinement_algorithm"] == "heuristic_v2"
+    assert stored.metadata["refinement_algorithm"] == method
     assert assessments and assessments[0]["asset_ids"] == {"asset-1"}
     assert result["connection_assessment"] == {"assessed_asset_count": 0, "runs": []}
 
@@ -2452,6 +2493,31 @@ def test_worker_run_once_stops_when_shutdown_requested():
     assert repo.touches[-1]["status"] == "stopped"
 
 
+def test_worker_shutdown_does_not_start_later_jobs_from_same_claim_batch():
+    repo = FakeRepository()
+    repo.claimed_jobs = [
+        {"id": "job-1", "lease_token": "lease-1", "stage": PipelineStage.SEGMENT.value},
+        {"id": "job-2", "lease_token": "lease-2", "stage": PipelineStage.SEGMENT.value},
+    ]
+    handled = []
+    registry = HandlerRegistry()
+
+    def handle(job, _context):
+        handled.append(job["id"])
+        repo.shutdown_requested = True
+        return {"ok": True}
+
+    registry.register(PipelineStage.SEGMENT, handle)
+    worker = Worker(context=make_context(repo), handlers=registry, worker_id="pytest-worker")
+
+    assert worker.run_once(stages=[PipelineStage.SEGMENT]) == 2
+    assert handled == ["job-1"]
+    assert repo.deferred_jobs == [
+        ("job-2", {"worker_id": "pytest-worker", "lease_token": "lease-2"}),
+    ]
+    assert repo.touches[-1]["status"] == "draining"
+
+
 def test_worker_defers_claims_under_memory_pressure_and_resumes(monkeypatch):
     repo = FakeRepository()
     claims = []
@@ -2586,7 +2652,7 @@ def test_worker_run_forever_requeues_and_stops_from_event():
     assert cleanup_calls == [True]
     assert repo.touches[0]["status"] == "idle"
     assert repo.touches[-1]["status"] == "stopped"
-    assert repo.touches[-1]["shutdown_requested"] is False
+    assert repo.touches[-1]["shutdown_requested"] is None
 
 
 def test_workspace_transfer_worker_preserves_preview_and_scope(monkeypatch):

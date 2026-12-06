@@ -111,6 +111,39 @@ def test_preparation_preview_submit_is_scoped_idempotent_and_freezes_source(post
     assert len(postgres_repo.list_jobs(project_id=str(project["id"]))) == 1
 
 
+def test_v2_bounded_source_registration_is_ready_for_preparation(postgres_repo, tmp_path):
+    project = postgres_repo.create_project(f"prepare-bounded-import-{uuid4().hex}")
+    source = write_tiny_mjpeg_video(tmp_path / "bounded-import.avi")
+    postgres_repo.config.file_browser.root_path_import_dir = tmp_path
+    manager = _authorization(postgres_repo, project["id"], "manager")
+    client = _client(postgres_repo)
+
+    preview = client.post("/v2/imports/preview", headers=manager, json={
+        "source_path": str(source), "kind": "video",
+        "scan_mode": "area_scan", "source_foreground_polarity": "dark",
+    })
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["checksum"].startswith("sha256-prefix16m-v1:")
+    assert preview.json()["checksum_status"] == "bounded_prefix16m_v1"
+    registered = client.post("/v2/imports", headers=manager, json={
+        "source_path": str(source), "kind": "video", "checksum": preview.json()["checksum"],
+        "request_id": str(uuid4()), "scan_mode": "area_scan", "source_foreground_polarity": "dark",
+    })
+    assert registered.status_code == 201, registered.text
+
+    readiness = client.post("/v2/asset-preparations/preview", headers=manager, json={
+        "asset_ids": [registered.json()["asset_id"]],
+    })
+    assert readiness.status_code == 200, readiness.text
+    assert readiness.json()["assets"][0]["decision"] == "queue"
+    accepted = client.post("/v2/asset-preparations", headers=manager, json={
+        "request_id": str(uuid4()), "asset_ids": [registered.json()["asset_id"]],
+    })
+    assert accepted.status_code == 202, accepted.text
+    job = postgres_repo.get_job(accepted.json()["assets"][0]["job_id"], project_id=str(project["id"]))
+    assert job["payload"]["expected_source_checksum"] == preview.json()["checksum"]
+
+
 def test_preparation_blocks_missing_context_and_partial_extraction_without_writes(postgres_repo, tmp_path):
     project = postgres_repo.create_project(f"prepare-block-{uuid4().hex}")
     manager = _authorization(postgres_repo, project["id"], "manager")

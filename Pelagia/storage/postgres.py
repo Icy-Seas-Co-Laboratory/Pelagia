@@ -57,6 +57,9 @@ REQUIRED_SCHEMA_TABLES = (
     "classification_inference_runs",
     "classification_inference_batches",
     "classification_inference_batch_items",
+    "preset_ml_handoffs",
+    "preset_ml_handoff_requests",
+    "preset_ml_handoff_units",
     "classification_evidence",
     "clustering_evidence",
     "embedding_evidence",
@@ -153,6 +156,16 @@ _DETECTION_INSERT_VALUE_SQL = """
 """
 
 
+class ProjectAssetsFinalized(RuntimeError):
+    """A scientific mutation crossed a sealed project lifecycle boundary."""
+
+
+def _raise_project_lifecycle_error(exc: Exception) -> None:
+    if getattr(exc, "sqlstate", None) == "55000" and "Project assets are" in str(exc):
+        raise ProjectAssetsFinalized(str(exc).splitlines()[0]) from exc
+    raise exc
+
+
 @dataclass(frozen=True, slots=True)
 class ClassificationEvidenceContext:
     """Run-scoped database identifiers required to persist classification evidence.
@@ -209,6 +222,28 @@ class _OutputCursor:
     def __next__(self) -> Any:
         return next(self._cursor)
 
+    def execute(self, query, params=None, *, prepare=None, binary=None):
+        kwargs = {}
+        if prepare is not None:
+            kwargs["prepare"] = prepare
+        if binary is not None:
+            kwargs["binary"] = binary
+        try:
+            self._cursor.execute(query, params, **kwargs)
+        except Exception as exc:
+            _raise_project_lifecycle_error(exc)
+        return self
+
+    def executemany(self, query, params_seq, *, returning=False):
+        try:
+            if returning:
+                self._cursor.executemany(query, params_seq, returning=True)
+            else:
+                self._cursor.executemany(query, params_seq)
+        except Exception as exc:
+            _raise_project_lifecycle_error(exc)
+        return self
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._cursor, name)
 
@@ -223,6 +258,10 @@ class _OutputConnection:
 
     def cursor(self, *args, **kwargs) -> _OutputCursor:
         return _OutputCursor(self._connection.cursor(*args, **kwargs), self)
+
+    def execute(self, query, params=None, *, prepare=None, binary=None) -> _OutputCursor:
+        cursor = self.cursor()
+        return cursor.execute(query, params, prepare=prepare, binary=binary)
 
     def queue_output(self, record: dict[str, Any], *, stream: str) -> dict[str, Any]:
         self._pending_output.append((stream, record))
@@ -321,6 +360,29 @@ def available_migrations() -> list[dict[str, str]]:
             }
         )
     return migrations
+
+
+_COMPATIBLE_LEGACY_MIGRATION_CHECKSUMS = {
+    # The known historical 0059 body produced the same live catalog as the
+    # current body. Accept only this verified pair without rewriting its ledger
+    # row; including the expected hash makes any future body change fail closed.
+    (
+        "0059_recipe_stage_reuse",
+        "e7a7064427edddcbd0ee3f04ab78991210a9f22fb9f7689db13f8e028b802f53",
+    ): frozenset({
+        "e6f0030b6f26e295def85f0d587b4fd3dd6da421a446ad1d73d3f1fb78504cbe",
+    }),
+}
+
+
+def _migration_checksum_is_compatible(
+    migration_id: str, expected_checksum: str, applied_checksum: str,
+) -> bool:
+    if applied_checksum == expected_checksum:
+        return True
+    return applied_checksum in _COMPATIBLE_LEGACY_MIGRATION_CHECKSUMS.get(
+        (migration_id, expected_checksum), frozenset(),
+    )
 
 
 def render_migration(migration: dict[str, str], schema: str) -> str:
@@ -584,7 +646,11 @@ class PostgresRepository:
             )
             existing = cursor.fetchone()
             if existing is not None:
-                if existing["checksum"] != migration["checksum"]:
+                if not _migration_checksum_is_compatible(
+                    migration["migration_id"],
+                    migration["checksum"],
+                    existing["checksum"],
+                ):
                     raise RuntimeError(
                         f"Migration {migration['migration_id']} checksum mismatch. "
                         "The database has a different migration body recorded."
@@ -644,7 +710,7 @@ class PostgresRepository:
             for migration in available
             if migration["migration_id"] not in applied_by_id
         ]
-        checksum_mismatches = [
+        compatible_legacy_checksums = [
             {
                 "migration_id": migration["migration_id"],
                 "expected_checksum": migration["checksum"],
@@ -653,6 +719,25 @@ class PostgresRepository:
             for migration in available
             if migration["migration_id"] in applied_by_id
             and applied_by_id[migration["migration_id"]]["checksum"] != migration["checksum"]
+            and _migration_checksum_is_compatible(
+                migration["migration_id"],
+                migration["checksum"],
+                applied_by_id[migration["migration_id"]]["checksum"],
+            )
+        ]
+        checksum_mismatches = [
+            {
+                "migration_id": migration["migration_id"],
+                "expected_checksum": migration["checksum"],
+                "applied_checksum": applied_by_id[migration["migration_id"]]["checksum"],
+            }
+            for migration in available
+            if migration["migration_id"] in applied_by_id
+            and not _migration_checksum_is_compatible(
+                migration["migration_id"],
+                migration["checksum"],
+                applied_by_id[migration["migration_id"]]["checksum"],
+            )
         ]
         return {
             "available_count": len(available),
@@ -660,6 +745,7 @@ class PostgresRepository:
             "pending_count": len(pending),
             "applied": applied,
             "pending": pending,
+            "compatible_legacy_checksums": compatible_legacy_checksums,
             "checksum_mismatches": checksum_mismatches,
             "ready": not pending and not checksum_mismatches,
         }
@@ -723,6 +809,7 @@ class PostgresRepository:
                 }
                 for migration in available_migrations()
             ],
+            "compatible_legacy_checksums": [],
             "checksum_mismatches": [],
             "ready": False,
         }
@@ -842,7 +929,11 @@ class PostgresRepository:
         active_only: bool = True,
         limit: int = 100,
         offset: int = 0,
+        sort: str = "username",
+        direction: str = "asc",
     ) -> list[dict[str, Any]]:
+        if sort not in {"username", "display_name", "is_active", "is_admin", "role"} or direction not in {"asc", "desc"}:
+            raise ValueError("Unsupported user sort or direction")
         clauses: list[str] = []
         params: list[Any] = []
         join = ""
@@ -855,6 +946,7 @@ class PostgresRepository:
         if active_only:
             clauses.append("users.is_active")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order_columns = {"username": "users.username", "display_name": "lower(coalesce(nullif(users.display_name, ''), users.username))", "is_active": "users.is_active", "is_admin": "users.is_admin", "role": "memberships.role" if project_id else "users.is_admin"}
         params.extend([limit, max(0, int(offset))])
         with self.connect() as connection:
             with connection.cursor() as cursor:
@@ -873,7 +965,7 @@ class PostgresRepository:
                     FROM {self.schema}.users users
                     {join}
                     {where}
-                    ORDER BY users.username ASC
+                    ORDER BY {order_columns[sort]} {direction.upper()}, users.id {direction.upper()}
                     LIMIT %s OFFSET %s
                     """,
                     tuple(params),
@@ -1006,7 +1098,13 @@ class PostgresRepository:
         active_only: bool = True,
         limit: int | None = 100,
         offset: int = 0,
+        sort: str = "project_key",
+        direction: str = "asc",
     ) -> list[dict[str, Any]]:
+        sort_columns = {"project_key": "projects.project_key", "project_name": "projects.project_name", "is_active": "projects.is_active"}
+        if sort not in sort_columns or direction not in {"asc", "desc"}:
+            raise ValueError("Unsupported project sort or direction")
+        order_column = sort_columns[sort]
         clauses: list[str] = []
         params: list[Any] = []
         join = ""
@@ -1027,7 +1125,7 @@ class PostgresRepository:
                     FROM {self.schema}.projects projects
                     {join}
                     {where}
-                    ORDER BY projects.project_key ASC
+                    ORDER BY {order_column} {direction.upper()}, projects.id {direction.upper()}
                     LIMIT %s OFFSET %s
                     """,
                     tuple(params),
@@ -1944,6 +2042,18 @@ class PostgresRepository:
             COUNT(*) FILTER (WHERE status = 'failed')::bigint AS failed,
             COUNT(*) FILTER (WHERE status = 'cancelled')::bigint AS cancelled,
             COUNT(*) FILTER (WHERE status = 'dead_lettered')::bigint AS dead_lettered,
+            COUNT(*) FILTER (WHERE status IN ('failed', 'dead_lettered'))::bigint AS recorded_failures,
+            COUNT(*) FILTER (WHERE status = 'queued' AND attempt_count > 0
+                AND (NULLIF(error_message, '') IS NOT NULL OR NULLIF(failure_category, '') IS NOT NULL)
+                AND control_reason IS DISTINCT FROM 'dependency_wait:oracle_builder')::bigint AS retrying,
+            COUNT(*) FILTER (WHERE status = 'queued' AND attempt_count > 0
+                AND (NULLIF(error_message, '') IS NOT NULL OR NULLIF(failure_category, '') IS NOT NULL)
+                AND control_reason IS DISTINCT FROM 'dependency_wait:oracle_builder'
+                AND available_at > NOW())::bigint AS retry_backoff,
+            COUNT(*) FILTER (WHERE status = 'queued' AND archived_at IS NULL
+                AND control_reason = 'dependency_wait:oracle_builder')::bigint AS oracle_dependency_waiting,
+            COUNT(*) FILTER (WHERE status IN ('failed', 'dead_lettered')
+                AND archived_at IS NULL)::bigint AS unarchived_failures,
             COUNT(*) FILTER (WHERE {known_total})::bigint AS known_total_jobs,
             COUNT(*) FILTER (WHERE NOT ({known_total}))::bigint AS unknown_total_jobs,
             SUM(CASE WHEN {known_total} THEN {numeric_jsonb('total')} ELSE 0 END) AS known_total_units,
@@ -1954,8 +2064,8 @@ class PostgresRepository:
         compact_columns = """
             id, run_id, asset_id, stage, status, priority, attempt_count, max_attempts,
             worker_id, submitted_by_user_id, submitted_by_username, summary, progress,
-            control_reason, error_message, created_at, updated_at, started_at, finished_at,
-            lease_expires_at
+            control_reason, failure_category, error_message, available_at,
+            created_at, updated_at, started_at, finished_at, lease_expires_at
         """
 
         with self.connect() as connection:
@@ -2041,7 +2151,39 @@ class PostgresRepository:
                 )
                 jobs = cursor.fetchall()
                 recent_failures: list[dict[str, Any]] = []
+                retrying_jobs: list[dict[str, Any]] = []
+                dependency_waiting_jobs: list[dict[str, Any]] = []
                 if recent_failure_limit:
+                    # Retrying rows are operational failures even though their
+                    # durable status has returned to queued. Keep this bounded
+                    # projection separate from terminal history so an active
+                    # retry cannot disappear behind a page of older failures.
+                    cursor.execute(
+                        f"""
+                        SELECT {compact_columns}
+                        FROM {self.schema}.processing_jobs
+                        {where} AND status = 'queued' AND attempt_count > 0
+                            AND (NULLIF(error_message, '') IS NOT NULL OR NULLIF(failure_category, '') IS NOT NULL)
+                            AND control_reason IS DISTINCT FROM 'dependency_wait:oracle_builder'
+                        ORDER BY updated_at DESC, id DESC
+                        LIMIT %s
+                        """,
+                        (*params, recent_failure_limit),
+                    )
+                    retrying_jobs = cursor.fetchall()
+                    cursor.execute(
+                        f"""
+                        SELECT {compact_columns}
+                        FROM {self.schema}.processing_jobs
+                        {where} AND status = 'queued'
+                            AND archived_at IS NULL
+                            AND control_reason = 'dependency_wait:oracle_builder'
+                        ORDER BY updated_at DESC, id DESC
+                        LIMIT %s
+                        """,
+                        (*params, recent_failure_limit),
+                    )
+                    dependency_waiting_jobs = cursor.fetchall()
                     cursor.execute(
                         f"""
                         SELECT {compact_columns}
@@ -2060,6 +2202,8 @@ class PostgresRepository:
             "by_stage": by_stage,
             "work_groups": work_groups,
             "jobs": jobs,
+            "retrying_jobs": retrying_jobs,
+            "dependency_waiting_jobs": dependency_waiting_jobs,
             "recent_failures": recent_failures,
         }
 
@@ -8225,18 +8369,35 @@ class PostgresRepository:
         *,
         status: str,
         metadata: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        worker_id: str | None = None,
+        lease_token: str | None = None,
+    ) -> dict[str, Any] | None:
+        if (worker_id is None) != (lease_token is None):
+            raise ValueError("worker_id and lease_token must be supplied together.")
         with self.connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     f"""
-                    UPDATE {self.schema}.classification_inference_runs
+                    UPDATE {self.schema}.classification_inference_runs runs
                     SET status = %s, metadata = metadata || %s::jsonb,
                         completed_at = NOW()
-                    WHERE id = %s
+                    WHERE runs.id = %s
+                      AND (
+                          %s::text IS NULL
+                          OR EXISTS (
+                              SELECT 1 FROM {self.schema}.processing_jobs jobs
+                              WHERE jobs.id = runs.job_id
+                                AND jobs.worker_id = %s
+                                AND jobs.lease_token = %s::uuid
+                                AND jobs.status IN ('leased', 'working')
+                          )
+                      )
                     RETURNING *
                     """,
-                    (status, json.dumps(json_ready(metadata or {})), inference_run_id),
+                    (
+                        status, json.dumps(json_ready(metadata or {})), inference_run_id,
+                        worker_id, worker_id, lease_token,
+                    ),
                 )
                 row = cursor.fetchone()
             connection.commit()
@@ -8387,6 +8548,26 @@ class PostgresRepository:
                 (project_id,),
             )
 
+    def _assert_project_assets_open_in_cursor(
+        self, cursor, project_id: str, *, operation: str,
+    ) -> None:
+        """Lock the lifecycle boundary in the writer transaction.
+
+        Migration 0061 also installs publication triggers. This explicit guard
+        rejects new work before queue mutation and gives API/CLI callers a stable
+        application error while the trigger remains the bypass protection.
+        """
+        cursor.execute(
+            f"""SELECT state FROM {self.schema}.project_asset_lifecycle
+            WHERE project_id = %s FOR SHARE""",
+            (project_id,),
+        )
+        lifecycle = cursor.fetchone()
+        if lifecycle is not None and lifecycle["state"] != "open":
+            raise ProjectAssetsFinalized(
+                f"Project assets are {lifecycle['state']}; thaw them before attempting to {operation}."
+            )
+
     def create_job(
         self,
         stage: PipelineStage | str,
@@ -8411,6 +8592,16 @@ class PostgresRepository:
         resolved_project_id = self._required_project_id(project_id, "create_job")
         with self._operation_connection(_connection) as connection:
             with connection.cursor() as cursor:
+                if stage_value not in {
+                    PipelineStage.FEATURE_SPACE_ANALYSIS.value,
+                    PipelineStage.EXPORT_BUNDLE.value,
+                    PipelineStage.REGISTRY_EXPORT.value,
+                    PipelineStage.STORAGE_REENCODE.value,
+                    PipelineStage.INTERCHANGE_CREATE.value,
+                }:
+                    self._assert_project_assets_open_in_cursor(
+                        cursor, resolved_project_id, operation="queue scientific processing",
+                    )
                 resolved_payload = payload or {}
                 payload_frame_ids = [
                     str(frame_id)
@@ -9568,9 +9759,19 @@ class PostgresRepository:
                         lease_token = NULL, lease_expires_at = NULL
                     FROM {self.schema}.processing_submission_jobs submission_jobs
                     WHERE submission_jobs.submission_id = %s AND submission_jobs.job_id = jobs.id
-                      AND jobs.status IN ('queued','leased','working','paused')""",
+                      AND jobs.status IN ('queued','leased','working','paused')
+                    RETURNING jobs.id""",
                     (reason or "processing_submission_cancelled", submission_id),
                 )
+                cancelled_requests = [str(value["id"]) for value in cursor.fetchall()]
+                if cancelled_requests:
+                    from .preset_ml_handoffs import PresetMlHandoffRepository
+
+                    PresetMlHandoffRepository(self).cancel_for_requests_in_transaction(
+                        cursor, project_id=resolved_project_id,
+                        request_job_ids=cancelled_requests,
+                        reason=reason or "processing_submission_cancelled",
+                    )
                 cursor.execute(
                     f"""UPDATE {self.schema}.frame_processing_status status
                     SET preprocessing_status = CASE WHEN preprocessing_job_id IN (
@@ -9628,9 +9829,19 @@ class PostgresRepository:
                             finished_at = NOW(), updated_at = NOW(), lease_token = NULL, lease_expires_at = NULL
                         FROM {self.schema}.processing_submission_jobs submission_jobs
                         WHERE submission_jobs.submission_id = %s AND submission_jobs.job_id = jobs.id
-                          AND jobs.status IN ('queued','leased','working','paused')""",
+                          AND jobs.status IN ('queued','leased','working','paused')
+                        RETURNING jobs.id""",
                         (submission_id,),
                     )
+                    cancelled_requests = [str(value["id"]) for value in cursor.fetchall()]
+                    if cancelled_requests:
+                        from .preset_ml_handoffs import PresetMlHandoffRepository
+
+                        PresetMlHandoffRepository(self).cancel_for_requests_in_transaction(
+                            cursor, project_id=str(row["project_id"]),
+                            request_job_ids=cancelled_requests,
+                            reason="submission_planning_failed",
+                        )
                     cursor.execute(
                         f"""UPDATE {self.schema}.frame_processing_status status
                         SET preprocessing_status = CASE WHEN preprocessing_job_id IN (
@@ -10005,11 +10216,25 @@ class PostgresRepository:
                 series = cursor.fetchone()
                 if series is None:
                     return None
+                cursor.execute(f"""SELECT jobs.id, jobs.archived_at
+                    FROM {self.schema}.processing_jobs jobs
+                    JOIN {self.schema}.processing_work_units units ON units.job_id = jobs.id
+                    WHERE units.series_id = %s
+                      AND jobs.status IN ('failed', 'dead_lettered', 'cancelled')
+                    FOR UPDATE OF jobs""", (series_id,))
+                retryable_jobs = cursor.fetchall()
+                archived_job_ids = [str(job["id"]) for job in retryable_jobs if job["archived_at"] is not None]
+                if archived_job_ids:
+                    raise ValueError(
+                        "Archived processing jobs must be restored before retrying this series: "
+                        + ", ".join(archived_job_ids[:10])
+                    )
                 cursor.execute(f"""UPDATE {self.schema}.processing_jobs jobs SET status = 'queued', lease_expires_at = NULL,
                     worker_id = NULL, lease_token = NULL, error_message = NULL, failure_category = NULL,
                     available_at = NOW(), finished_at = NULL, control_reason = %s, updated_at = NOW()
                     FROM {self.schema}.processing_work_units units WHERE units.job_id = jobs.id AND units.series_id = %s
-                    AND jobs.status IN ('failed', 'dead_lettered', 'cancelled')""", (reason, series_id))
+                    AND jobs.status IN ('failed', 'dead_lettered', 'cancelled')
+                    AND jobs.archived_at IS NULL""", (reason, series_id))
                 cursor.execute(f"""UPDATE {self.schema}.processing_series_steps steps SET status = 'active', finished_at = NULL
                     WHERE steps.series_id = %s AND steps.status IN ('failed', 'cancelled')
                       AND EXISTS (
@@ -11029,6 +11254,26 @@ class PostgresRepository:
             connection.commit()
         return {"matched_count": len(rows), "resumed_count": len(rows), "jobs": rows}
 
+    def finalize_cancelled_job(
+        self, job_id: str, *, worker_id: str, lease_token: str,
+    ) -> dict[str, Any] | None:
+        """Acknowledge a cooperative child cancellation under its current lease."""
+        with self.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""UPDATE {self.schema}.processing_jobs
+                    SET status='cancelled', worker_id=NULL, lease_token=NULL,
+                        lease_expires_at=NULL, finished_at=NOW(), updated_at=NOW()
+                    WHERE id=%s AND worker_id=%s AND lease_token=%s::uuid
+                        AND status IN ('leased','working')
+                        AND starts_with(COALESCE(control_reason,''),'cancel_requested:')
+                    RETURNING *""", (job_id, worker_id, lease_token),
+            )
+            row = cursor.fetchone()
+            if row is not None:
+                self._append_job_event(cursor, job_id, 'job.cancelled', {'finalized': True, 'worker_id': worker_id})
+            connection.commit()
+        return row
+
     def finalize_paused_job(
         self,
         job_id: str,
@@ -11151,10 +11396,17 @@ class PostgresRepository:
         pid: int | None = None,
         shutdown_requested: bool | None = None,
     ) -> dict[str, Any]:
+        # Heartbeats must not clear an operator's concurrent shutdown request.
+        # Only callers that explicitly pass a boolean may change this flag.
         shutdown_sql = (
-            "COALESCE(EXCLUDED.shutdown_requested, worker_sessions.shutdown_requested)"
+            "worker_sessions.shutdown_requested"
             if shutdown_requested is None
             else "EXCLUDED.shutdown_requested"
+        )
+        metadata_sql = (
+            "worker_sessions.metadata || EXCLUDED.metadata"
+            if shutdown_requested is None
+            else "(worker_sessions.metadata - 'shutdown_reason' - 'shutdown_actor_id') || EXCLUDED.metadata"
         )
         with self.connect() as connection:
             with connection.cursor() as cursor:
@@ -11162,13 +11414,18 @@ class PostgresRepository:
                     f"""
                     INSERT INTO {self.schema}.worker_sessions
                     (worker_id, pid, status, leased_job_id, capabilities, metadata, shutdown_requested, last_heartbeat)
-                    VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, NOW())
+                    VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, COALESCE(%s, false), NOW())
                     ON CONFLICT (worker_id) DO UPDATE SET
                         pid = COALESCE(EXCLUDED.pid, worker_sessions.pid),
-                        status = EXCLUDED.status,
+                        status = CASE
+                            WHEN worker_sessions.shutdown_requested
+                                 AND EXCLUDED.status IN ('idle', 'working')
+                                THEN 'draining'
+                            ELSE EXCLUDED.status
+                        END,
                         leased_job_id = EXCLUDED.leased_job_id,
                         capabilities = EXCLUDED.capabilities,
-                        metadata = EXCLUDED.metadata,
+                        metadata = {metadata_sql},
                         shutdown_requested = {shutdown_sql},
                         last_heartbeat = NOW()
                     RETURNING *;
@@ -11180,7 +11437,7 @@ class PostgresRepository:
                         leased_job_id,
                         json.dumps(list(capabilities or [])),
                         json.dumps(json_ready(metadata or {})),
-                        False if shutdown_requested is None else shutdown_requested,
+                        shutdown_requested,
                     ),
                 )
                 row = cursor.fetchone()
@@ -11196,14 +11453,38 @@ class PostgresRepository:
                 )
                 return cursor.fetchone()
 
-    def request_worker_shutdown(self, worker_id: str, reason: str | None = None) -> dict[str, Any] | None:
-        metadata = {"shutdown_reason": reason} if reason else {}
+    def request_worker_shutdown(
+        self,
+        worker_id: str,
+        reason: str | None = None,
+        actor_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        metadata: dict[str, Any] = {}
+        if reason:
+            metadata["shutdown_reason"] = reason
+        if actor_id:
+            metadata["shutdown_actor_id"] = actor_id
         with self.connect() as connection:
             with connection.cursor() as cursor:
+                cursor.execute(
+                    f"SELECT * FROM {self.schema}.worker_sessions WHERE worker_id = %s FOR UPDATE",
+                    (worker_id,),
+                )
+                current = cursor.fetchone()
+                if current is None:
+                    connection.commit()
+                    return None
+                if current.get("shutdown_requested"):
+                    # Preserve the actor and reason of the first durable stop
+                    # request. Replays are idempotent and must not rewrite the
+                    # audit attribution without emitting a corresponding event.
+                    connection.commit()
+                    return current
                 cursor.execute(
                     f"""
                     UPDATE {self.schema}.worker_sessions
                     SET shutdown_requested = true,
+                        status = CASE WHEN status = 'stopped' THEN status ELSE 'draining' END,
                         metadata = metadata || %s::jsonb,
                         updated_at = NOW()
                     WHERE worker_id = %s
@@ -11217,7 +11498,12 @@ class PostgresRepository:
                         cursor,
                         "worker.shutdown_requested",
                         worker_id,
-                        {"reason": reason, "pid": row.get("pid"), "status": row.get("status")},
+                        {
+                            "reason": reason,
+                            "actor_id": actor_id,
+                            "pid": row.get("pid"),
+                            "status": row.get("status"),
+                        },
                     )
             connection.commit()
         return row
@@ -11349,6 +11635,18 @@ class PostgresRepository:
         limit = limit or self.config.queue.max_claim_count
         params: list[Any] = []
         stage_clause = ""
+        high_watermark = max(0, int(self.config.oracle.max_pending_observations))
+        low_watermark = (high_watermark * 80 + 99) // 100
+        capacity_clause = ""
+        if high_watermark:
+            capacity_clause = f"""AND (
+                jobs.control_reason IS DISTINCT FROM 'capacity_wait:preset_ml'
+                OR (SELECT COALESCE(SUM(GREATEST(
+                    backlog.observation_count - backlog.completed_observation_count, 0)), 0)
+                    FROM {self.schema}.preset_ml_handoffs backlog
+                    WHERE backlog.project_id=jobs.project_id
+                      AND backlog.status IN ('open','closed')) < %s)"""
+            params.append(low_watermark)
 
         if stages:
             placeholders = ", ".join(["%s"] * len(stages))
@@ -11363,6 +11661,22 @@ class PostgresRepository:
                 FROM {self.schema}.processing_jobs jobs
                 WHERE jobs.status = 'queued'
                   AND jobs.available_at <= NOW()
+                  AND jobs.control_reason IS DISTINCT FROM 'dependency_wait:oracle_builder'
+                  {capacity_clause}
+                  AND (jobs.payload->>'kind' IS DISTINCT FROM 'preset_ml_evidence' OR EXISTS (
+                      SELECT 1 FROM {self.schema}.preset_ml_handoffs handoff
+                      WHERE handoff.project_id=jobs.project_id AND handoff.consumer_job_id=jobs.id
+                        AND (EXISTS (
+                            SELECT 1 FROM {self.schema}.preset_ml_handoff_units unit
+                            WHERE unit.project_id=handoff.project_id AND unit.handoff_id=handoff.id
+                              AND (unit.status='working' OR (
+                                  unit.status='pending'
+                                  AND unit.error_detail IS DISTINCT FROM
+                                      'awaiting_nonempty_or_closed_producer'
+                              )))
+                          OR (handoff.producer_closed_at IS NOT NULL
+                              AND handoff.status IN ('closed','complete')))
+                  ))
                   {stage_clause}
                   AND NOT EXISTS (
                       SELECT 1
@@ -11451,6 +11765,21 @@ class PostgresRepository:
             connection.commit()
         return row
 
+    def has_oracle_dependency_waits(self) -> bool:
+        from .oracle_job_recovery import OracleJobRecoveryRepository
+
+        return OracleJobRecoveryRepository(self).has_waiting_jobs()
+
+    def hold_job_for_oracle_dependency(
+        self, job_id: str, *, worker_id: str, lease_token: str, error_message: str,
+    ) -> dict[str, Any] | None:
+        from .oracle_job_recovery import OracleJobRecoveryRepository
+
+        return OracleJobRecoveryRepository(self).hold_claim(
+            job_id, worker_id=worker_id, lease_token=lease_token,
+            error_message=error_message,
+        )
+
     def complete_job(
         self,
         job_id: str,
@@ -11487,6 +11816,15 @@ class PostgresRepository:
                 )
                 row = cursor.fetchone()
                 if row is not None:
+                    if (row.get("payload") or {}).get("registered_preset_recipe"):
+                        cursor.execute(
+                            "SELECT to_regclass(%s) IS NOT NULL AS ready",
+                            (f"{self.schema}.recipe_observation_projection_checkpoints",),
+                        )
+                        if cursor.fetchone()["ready"]:
+                            from .recipe_observation_projection import RecipeObservationProjectionRepository
+
+                            RecipeObservationProjectionRepository(self).finalize_in_transaction(cursor, row)
                     self._append_job_event(
                         cursor,
                         job_id,
@@ -11629,6 +11967,7 @@ class PostgresRepository:
                         finished_at = NULL,
                         updated_at = NOW()
                     WHERE id = %s AND status IN ('failed', 'dead_lettered', 'cancelled')
+                      AND archived_at IS NULL
                       AND (%s::uuid IS NULL OR project_id = %s::uuid)
                     RETURNING *;
                     """,
@@ -11890,6 +12229,15 @@ class PostgresRepository:
                     tuple([*params, reason]),
                 )
                 rows = cursor.fetchall()
+                from .preset_ml_handoffs import PresetMlHandoffRepository
+                by_project: dict[str, list[str]] = {}
+                for row in rows:
+                    by_project.setdefault(str(row["project_id"]), []).append(str(row["id"]))
+                for cancelled_project, identifiers in by_project.items():
+                    PresetMlHandoffRepository(self).cancel_for_requests_in_transaction(
+                        cursor, project_id=cancelled_project, request_job_ids=identifiers,
+                        reason=reason or "parent recipe cancelled",
+                    )
                 filters = {
                     "project_id": project_id,
                     "run_id": run_id,
@@ -12861,8 +13209,13 @@ class PostgresRepository:
 
     def list_export_artifacts(
         self, *, project_id: str, limit: int = 100, offset: int = 0,
+        sort: str = "created_at", direction: str = "desc",
     ) -> list[dict[str, Any]]:
         resolved_project_id = self._required_project_id(project_id, "list_export_artifacts")
+        sort_columns = {"id": "id", "status": "status", "created_at": "created_at", "byte_size": "size_bytes"}
+        if sort not in sort_columns or direction not in {"asc", "desc"}:
+            raise ValueError("Unsupported export sort or direction")
+        order_column = sort_columns[sort]
         with self.connect() as connection, connection.cursor() as cursor:
             cursor.execute(
                 # Export manifests and frozen input snapshots can be very large.
@@ -12874,7 +13227,7 @@ class PostgresRepository:
                            artifact_sha256, size_bytes, failure_message,
                            expires_at, created_at, started_at, completed_at, updated_at
                     FROM {self.schema}.export_artifacts
-                    WHERE project_id = %s ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s""",
+                    WHERE project_id = %s ORDER BY {order_column} {direction.upper()}, id {direction.upper()} LIMIT %s OFFSET %s""",
                 (resolved_project_id, max(1, min(int(limit), 500)), max(0, int(offset))),
             )
             return cursor.fetchall()

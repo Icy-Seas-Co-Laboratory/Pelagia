@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
@@ -21,6 +22,7 @@ from Pelagia.processing.memory_recipe import (
 )
 from Pelagia.processing.detection_refinement import (
     RoiRefinementPrediction,
+    _crop_detection_roi_from_frame,
     refinement_measurements,
 )
 from Pelagia.services.processing_presets import normalize_preset_settings
@@ -96,6 +98,151 @@ def test_in_memory_recipe_uses_exact_production_segmentation_and_does_not_mutate
     ]
     assert result.stage_counts == production_capture.stage_counts
     assert result.effective_preprocessing["intensity_inverted"] is False
+
+
+def test_registered_execution_can_omit_source_without_changing_scientific_outputs():
+    source = _image()
+    source[23:29, 30:37] = 220
+    before = source.copy()
+    settings = _settings()
+
+    default = execute_in_memory_recipe(
+        source,
+        settings,
+        source_metadata={"source_foreground_polarity": "bright"},
+    )
+    compact = execute_in_memory_recipe(
+        source,
+        settings,
+        source_metadata={"source_foreground_polarity": "bright"},
+        return_source=False,
+    )
+
+    assert isinstance(default.source, np.ndarray)
+    assert default.source.flags.writeable
+    assert not np.shares_memory(default.source, source)
+    assert compact.source is None
+    assert compact.array_bytes == default.array_bytes - default.source.nbytes
+    np.testing.assert_array_equal(source, before)
+    np.testing.assert_array_equal(default.preprocessed, compact.preprocessed)
+    np.testing.assert_array_equal(default.threshold_mask, compact.threshold_mask)
+    np.testing.assert_array_equal(default.augmented_mask, compact.augmented_mask)
+    assert default.stage_counts == compact.stage_counts
+    assert [
+        (item.bbox_x, item.bbox_y, item.bbox_w, item.bbox_h)
+        for item in default.candidates
+    ] == [
+        (item.bbox_x, item.bbox_y, item.bbox_w, item.bbox_h)
+        for item in compact.candidates
+    ]
+    for default_candidate, compact_candidate in zip(
+        default.candidates, compact.candidates, strict=True,
+    ):
+        np.testing.assert_array_equal(
+            default_candidate.transient_roi, compact_candidate.transient_roi,
+        )
+        np.testing.assert_array_equal(
+            default_candidate.transient_mask, compact_candidate.transient_mask,
+        )
+
+    # A compact resident segmentation remains reusable. The default call still
+    # restores the historical source-bearing result from the supplied input.
+    reused = execute_in_memory_recipe(
+        source,
+        settings,
+        source_metadata={"source_foreground_polarity": "bright"},
+        reuse_segmentation=compact,
+    )
+    assert isinstance(reused.source, np.ndarray)
+    np.testing.assert_array_equal(reused.source, source)
+
+
+def test_expanding_refinements_share_one_read_only_processed_frame(monkeypatch):
+    source = _image()
+    source[23:29, 30:37] = 220
+    before = source.copy()
+    loaded_snapshots: list[np.ndarray] = []
+
+    def inspect_shared_loader(
+        detections, *, backend, frame_loader, options, method, all_candidate_seeds,
+    ):
+        assert len(detections) == 2
+        assert frame_loader is not None
+        for detection in detections:
+            first = frame_loader(detection.frame_id)
+            second = frame_loader(detection.frame_id)
+            loaded_snapshots.extend((first, second))
+            assert first is second
+            assert not first.flags.writeable
+
+            # The refinement consumer owns each crop and can mutate it without
+            # changing the shared full-frame expansion source.
+            crop = _crop_detection_roi_from_frame(detection, first)
+            assert crop.flags.writeable
+            expected = first[
+                detection.crop_bbox_y:detection.crop_bbox_y + detection.crop_bbox_h,
+                detection.crop_bbox_x:detection.crop_bbox_x + detection.crop_bbox_w,
+            ].copy()
+            crop[:] = 0
+            np.testing.assert_array_equal(
+                first[
+                    detection.crop_bbox_y:detection.crop_bbox_y + detection.crop_bbox_h,
+                    detection.crop_bbox_x:detection.crop_bbox_x + detection.crop_bbox_w,
+                ],
+                expected,
+            )
+        with pytest.raises(ValueError, match="read-only"):
+            loaded_snapshots[0][0, 0] = 255
+        return []
+
+    monkeypatch.setattr(
+        "Pelagia.processing.memory_recipe.refine_detections",
+        inspect_shared_loader,
+    )
+    settings = _settings(refinement={
+        "method": "heuristic_v2", "allow_frame_expansion": True,
+    })
+    result = execute_in_memory_recipe(
+        source,
+        settings,
+        source_metadata={"source_foreground_polarity": "bright"},
+        return_source=False,
+    )
+
+    assert len(loaded_snapshots) == 4
+    assert all(snapshot is loaded_snapshots[0] for snapshot in loaded_snapshots)
+    np.testing.assert_array_equal(loaded_snapshots[0], before)
+    np.testing.assert_array_equal(source, before)
+    assert result.source is None
+
+
+def test_compact_execution_releases_independent_source_before_segmentation(monkeypatch):
+    from Pelagia.processing import memory_recipe
+
+    source_refs: list[weakref.ReferenceType[np.ndarray]] = []
+    observed_at_segmentation: list[bool] = []
+    real_preprocess = memory_recipe.preprocess_frame_in_memory
+    real_segment = memory_recipe.segment_frame_in_memory
+
+    def observe_preprocess(frame, **kwargs):
+        source_refs.append(weakref.ref(frame.data))
+        return real_preprocess(frame, **kwargs)
+
+    def observe_segmentation(*args, **kwargs):
+        observed_at_segmentation.append(source_refs[0]() is None)
+        return real_segment(*args, **kwargs)
+
+    monkeypatch.setattr(memory_recipe, "preprocess_frame_in_memory", observe_preprocess)
+    monkeypatch.setattr(memory_recipe, "segment_frame_in_memory", observe_segmentation)
+    execute_in_memory_recipe(
+        _image(),
+        _settings(),
+        # Inversion creates a processed allocation independent of the source.
+        source_metadata={"source_foreground_polarity": "dark"},
+        return_source=False,
+    )
+
+    assert observed_at_segmentation == [True]
 
 
 def test_in_memory_recipe_executes_ordered_mask_layers_through_production_core():
@@ -392,6 +539,8 @@ def test_cpu_refinement_uses_array_backed_production_backend_and_capabilities_ar
 
     capabilities = memory_recipe_capabilities(settings)
     assert all(stage["supported"] for stage in capabilities)
+    v2b = _settings(refinement={"method": "heuristic_v2b", "allow_frame_expansion": False})
+    assert all(stage["supported"] for stage in memory_recipe_capabilities(v2b))
     oracle = _settings(refinement={"method": "oracle", "model_ref": "sealed-model"})
     assert memory_recipe_capabilities(oracle)[-1] == {
         "stage": "roi_refinement", "supported": False,
@@ -411,6 +560,7 @@ def test_cpu_refinement_uses_array_backed_production_backend_and_capabilities_ar
     [
         ("heuristic_edge_v1", {"heuristic_max_growth_pixels": 7}, "max_growth_pixels", 7),
         ("heuristic_v2", {"v2_threshold_step": 3.0}, "threshold_step", 3.0),
+        ("heuristic_v2b", {"v2_threshold_step": 3.0}, "threshold_step", 3.0),
         ("heuristic_v3", {"v3_growth_penalty": 0.35}, "growth_penalty", 0.35),
     ],
 )

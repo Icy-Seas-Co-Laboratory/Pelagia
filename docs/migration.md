@@ -39,6 +39,30 @@ schema remains idempotent, and migration files under
 `init-system` initializes storage and applies database migrations. If you only
 need to migrate PostgreSQL, use `migrate-db`.
 
+### Historical 0059 checksum compatibility
+
+The known historical `0059_recipe_stage_reuse` checksum beginning `e6f0030b`
+is recognized only against the verified current body beginning `e7a70644`.
+The deployed tables, columns, defaults, constraints, indexes and immutability
+triggers were checked against that current definition. Migration/status checks
+expose the pair under `compatible_legacy_checksums`, preserve its original
+ledger row, and continue pending migrations. Unknown checksums, another migration
+ID, or a future change to the current body still fail the checksum gate.
+
+Upgrades through 0060–0068 create the Review collection/vocabulary/import and
+project-finalization schema. On populated databases, the stored ordering keys,
+indexes and evidence-scalar backfill can exceed the ordinary statement timeout.
+After backing up and stopping writers, use a maintenance-only override:
+
+```bash
+PELAGIA_DB_STATEMENT_TIMEOUT_MS=0 .venv/bin/pelagia migrate-db
+```
+
+The override applies only to that command. Migrations remain one transaction.
+Validate schema readiness, source/ROI/evidence counts and preserved scientific
+bindings before restarting the API and web app. Raw evidence packets and source
+products are retained; scalar fields are derived projections.
+
 ## Upgrade An Existing Checkout
 
 Use this for routine code updates on the same machine.

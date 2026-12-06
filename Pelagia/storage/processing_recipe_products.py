@@ -53,6 +53,8 @@ _INPUT_BINDING_KEYS = frozenset({
     "shape", "source_metadata",
 })
 _INPUT_BINDING_REQUIRED_KEYS = _INPUT_BINDING_KEYS - {"source_metadata"}
+_PRODUCT_INSERT_BATCH_MAX_ROWS = 256
+_PRODUCT_INSERT_BATCH_MAX_JSON_BYTES = 1_000_000
 
 
 class ProcessingRecipeConflict(ValueError):
@@ -333,21 +335,75 @@ class ProcessingRecipeProductRepository:
                     ),
                 )
                 checkpoint_row = cursor.fetchone()
-                for product in normalized_products:
-                    product_id = uuid5(checkpoint_id, product["product_key"])
-                    cursor.execute(
-                        f"""INSERT INTO {self.repository.schema}.processing_recipe_products
-                            (id, project_id, checkpoint_id, product_key, role, descriptor, metadata)
-                        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)""",
-                        (
-                            product_id, project, checkpoint_id, product["product_key"], product["role"],
-                            json.dumps(product["descriptor"], sort_keys=True),
-                            json.dumps(product["metadata"], sort_keys=True),
-                        ),
-                    )
+                self._insert_products(
+                    cursor, project=project, checkpoint_id=checkpoint_id,
+                    products=normalized_products,
+                )
                 checkpoint = self._hydrate(cursor, checkpoint_row)
             connection.commit()
         return checkpoint
+
+    def _insert_products(
+        self,
+        cursor,
+        *,
+        project: UUID,
+        checkpoint_id: UUID,
+        products: list[dict[str, Any]],
+    ) -> None:
+        records = [
+            {
+                "id": str(uuid5(checkpoint_id, product["product_key"])),
+                "project_id": str(project),
+                "checkpoint_id": str(checkpoint_id),
+                "product_key": product["product_key"],
+                "role": product["role"],
+                "descriptor_json": json.dumps(product["descriptor"], sort_keys=True),
+                "metadata_json": json.dumps(product["metadata"], sort_keys=True),
+            }
+            for product in products
+        ]
+        for batch in self._product_insert_batches(records):
+            cursor.execute(
+                f"""WITH source AS (
+                    SELECT * FROM jsonb_to_recordset(%s::jsonb) AS row(
+                        id text, project_id text, checkpoint_id text, product_key text,
+                        role text, descriptor_json text, metadata_json text
+                    )
+                )
+                INSERT INTO {self.repository.schema}.processing_recipe_products
+                    (id, project_id, checkpoint_id, product_key, role, descriptor, metadata)
+                SELECT id::uuid, project_id::uuid, checkpoint_id::uuid, product_key, role,
+                       descriptor_json::jsonb, metadata_json::jsonb
+                FROM source""",
+                (self._product_records_json(batch),),
+            )
+
+    @staticmethod
+    def _product_records_json(records: list[dict[str, str]]) -> str:
+        return json.dumps(records, separators=(",", ":"), allow_nan=False)
+
+    def _product_insert_batches(
+        self, records: list[dict[str, str]],
+    ) -> list[list[dict[str, str]]]:
+        """Bound each SQL payload; one intrinsically large product remains atomic."""
+        batches: list[list[dict[str, str]]] = []
+        batch: list[dict[str, str]] = []
+        batch_bytes = 2
+        for record in records:
+            record_bytes = len(self._product_records_json([record]).encode("utf-8"))
+            if batch and (
+                len(batch) >= _PRODUCT_INSERT_BATCH_MAX_ROWS
+                or batch_bytes + record_bytes > _PRODUCT_INSERT_BATCH_MAX_JSON_BYTES
+            ):
+                batches.append(batch)
+                batch = []
+                batch_bytes = 2
+            batch.append(record)
+            batch_bytes += record_bytes
+        if batch:
+            batches.append(batch)
+        return batches
 
     def list_checkpoints(self, job_id: str, *, project_id: str, after_frame: int = -1, limit: int = 20) -> list[dict[str, Any]]:
         with self.repository.connect() as connection, connection.cursor() as cursor:

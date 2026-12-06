@@ -42,7 +42,8 @@ test('onboard a projectless admin', async ({ page }) => {
 	await page.getByRole('button', { name: /create.*project/i }).click();
 	await expect(page.getByRole('alert')).toContainText('beta-first was created');
 	await page.getByRole('button', { name: 'Open Beta first project' }).click();
-	await expect(page).toHaveURL('/projects/beta-first/process');
+	await expect(page).toHaveURL('/projects/beta-first');
+	await page.goto('/projects/beta-first/process');
 	await expect(page.getByText('This project has no available assets yet.')).toBeVisible();
 });
 
@@ -63,7 +64,8 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await expect(page.getByRole('form', { name: 'Create a project' })).toBeVisible();
 	await page.getByRole('button', { name: 'Cancel' }).click();
 	await projects.getByText(project, { exact: true }).click();
-	await expect(page).toHaveURL(`/projects/${project}/process`);
+	await expect(page).toHaveURL(`/projects/${project}`);
+	await page.goto(`/projects/${project}/process`);
 
 	await nav.getByRole('link', { name: 'Import' }).click();
 	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
@@ -80,7 +82,7 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	await nav.getByRole('link', { name: 'Process' }).click();
 	const unstaged = page.getByRole('button', { name: 'sequence', exact: true });
 	await unstaged.dblclick();
-	await expect(page.getByRole('button', { name: 'Apply preset to selected assets', exact: true })).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'Preview run', exact: true })).toBeDisabled();
 	await expect(page.getByRole('button', { name: 'Prepare source assets', exact: true })).toHaveCount(0);
 	await page.goto(`/projects/${process.env.PELAGIA_BETA_PROJECT_KEY}/process?run=${process.env.PELAGIA_BETA_COMPLETED_RUN_ID}`);
 	await expect(page.getByText('All generation metadata is complete and every job succeeded.')).toBeVisible();
@@ -152,7 +154,8 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	expect(await archive.failure()).toBeNull();
 
 	await page.getByLabel('Active project').selectOption('beta-empty');
-	await expect(page).toHaveURL('/projects/beta-empty/process');
+	await expect(page).toHaveURL('/projects/beta-empty');
+	await page.goto('/projects/beta-empty/process');
 	await expect(page.getByText('This project has no available assets yet.')).toBeVisible();
 	await page.reload();
 	await expect(page).toHaveURL('/projects/beta-empty/process');

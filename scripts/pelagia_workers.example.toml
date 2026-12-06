@@ -87,6 +87,12 @@ capabilities = ["segment"]
 name = "refine-1"
 capabilities = ["roi_refinement", "versioned_roi_refinement"]
 
+# One dispatch worker per Oracle Builder GPU. Keep its concurrency independent
+# of CPU segmentation/refinement workers; Oracle Builder owns the GPU runtime.
+[[worker]]
+name = "ml-1"
+capabilities = ["classify"]
+
 [[worker]]
 name = "analysis-1"
 capabilities = ["feature_space_analysis"]

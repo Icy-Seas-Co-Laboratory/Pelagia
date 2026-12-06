@@ -98,7 +98,7 @@
 		if (!workspace.project) return;
 		const project = `/projects/${encodeURIComponent(workspace.project.project_key)}`;
 		const requested = page.url.searchParams.get('next');
-		await goto(requested?.startsWith(`${project}/`) ? requested : `${project}/process`, { replace });
+		await goto(requested === project || requested?.startsWith(`${project}/`) || requested?.startsWith(`${project}?`) ? requested : project, { replace });
 	}
 
 	async function createProject(request: ProjectCreationRequest) {

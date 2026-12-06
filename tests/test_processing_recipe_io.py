@@ -9,7 +9,8 @@ import pytest
 from Pelagia.config import CoreConfig
 from Pelagia.domain import FrameRecord
 from Pelagia.processing.frame_codec import encode_array_payload
-from Pelagia.services.processing_recipe_io import ProcessingRecipeIOError, plan_frame_recipe
+from Pelagia.services.processing_recipe_io import ProcessingRecipeIOError, _stage_products, plan_frame_recipe
+from Pelagia.services.scientific_array_io import ArrayEncoding, ProjectArrayStoragePolicy, read_array
 
 
 class Store:
@@ -90,3 +91,74 @@ def test_candidate_product_metadata_preserves_zero_crop_origin_and_measurements(
     assert metadata["measurements"]["area"] == 14
     assert metadata["measurements"]["min_gray_value"] == 20
     assert metadata["record_metadata"] == {}
+
+
+def test_stage_products_batches_new_scientific_products_without_changing_product_order(monkeypatch) -> None:
+    class BatchStore:
+        def __init__(self):
+            self.payloads = {}
+            self.batch_calls = 0
+
+        def put_many(self, payloads):
+            self.batch_calls += 1
+            references = []
+            for payload in payloads:
+                reference = f"product-{len(self.payloads)}"
+                self.payloads[reference] = bytes(payload)
+                references.append(reference)
+            return references
+
+        def get_store(self, reference):
+            return self.payloads[reference]
+
+    policy = ProjectArrayStoragePolicy(
+        project_id="project-1",
+        frame=ArrayEncoding("png"),
+        small_roi=ArrayEncoding("png"),
+        large_roi=ArrayEncoding("png"),
+        large_roi_min_pixels=100,
+        mask=ArrayEncoding("zstd"),
+        auxiliary=ArrayEncoding("zstd"),
+    )
+    refinement = SimpleNamespace(
+        candidate_detection=SimpleNamespace(id="seed", roi_index=0, frame_id="frame"),
+        method="fixture", metadata={}, roi=np.full((2, 2), 5, dtype=np.uint8),
+        refined_mask=np.ones((2, 2), dtype=np.uint8),
+    )
+    monkeypatch.setattr(
+        "Pelagia.services.processing_recipe_io.refinement_measurements", lambda _value: {},
+    )
+    result = SimpleNamespace(
+        effective_preprocessing={"origin_in_source_pixels": [0, 0]},
+        preprocessed=np.full((4, 4), 9, dtype=np.uint8),
+        threshold_mask=np.ones((4, 4), dtype=np.uint8),
+        augmented_mask=np.zeros((4, 4), dtype=np.uint8),
+        candidates=[],
+        refinements=[refinement],
+    )
+    store = BatchStore()
+
+    canonical_roi_payloads = {}
+    products = _stage_products(
+        store, result, policy, checkpoint=None,
+        canonical_roi_payloads=canonical_roi_payloads,
+    )
+
+    assert store.batch_calls == 1
+    assert [product["product_key"] for product in products] == [
+        "preprocessed", "threshold_mask", "augmented_mask", "refined/0/image", "refined/0/mask",
+    ]
+    assert [product["role"] for product in products] == [
+        "preprocessed_frame", "threshold_mask", "augmented_mask", "refined_roi_image", "refined_roi_mask",
+    ]
+    np.testing.assert_array_equal(
+        read_array(store, products[0]["descriptor"]), result.preprocessed,
+    )
+    assert set(canonical_roi_payloads) == {0}
+
+    omitted = {}
+    _stage_products(
+        store, result, policy, checkpoint=None, canonical_roi_payloads=omitted,
+        canonical_roi_payload_max_bytes=0,
+    )
+    assert omitted == {}

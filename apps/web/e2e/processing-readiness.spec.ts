@@ -1,0 +1,70 @@
+import { expect, test } from '@playwright/test';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const project = process.env.PELAGIA_REVIEW_PROJECT_KEY;
+test.skip(!project, 'Requires the isolated Review project.');
+
+test('Process depicts recorded stages, selects gaps and exposes Production candidates', async ({ page }) => {
+	test.setTimeout(60_000);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto('/');
+	await page.getByLabel('Username').fill('review-visual-admin');
+	await page.getByLabel('Password').fill('fixture-password');
+	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
+	await expect(page).toHaveURL(`/projects/${project}`);
+	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Process', exact: true }).click();
+	await page.getByRole('navigation', { name: 'Process entities' }).getByRole('button', { name: 'Processing steps', exact: true }).click();
+	const table = page.getByRole('table', { name: 'Asset processing steps' });
+	await expect(table.getByRole('row')).toHaveCount(3);
+	await expect(table.getByRole('columnheader', { name: 'ML evidence', exact: true })).toBeVisible();
+	await expect(table.getByLabel('ML evidence complete: No', { exact: true })).toHaveCount(2);
+	await expect(table).not.toContainText('Optional');
+	await expect(table.getByRole('cell', { name: '✓ Registered', exact: true })).toHaveCount(2);
+	await expect(table.getByRole('cell', { name: '✓ Complete', exact: true })).toHaveCount(2);
+	await page.getByRole('button', { name: 'Select incomplete (2)', exact: true }).click();
+	await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+	const firstRow = table.getByRole('row').nth(1), secondRow = table.getByRole('row').nth(2);
+	await secondRow.getByRole('cell').nth(5).click();
+	await expect(secondRow).toHaveClass(/focused/);
+	await expect(firstRow).not.toHaveClass(/focused/);
+	await firstRow.getByRole('cell').nth(2).click();
+	await expect(firstRow).toHaveClass(/focused/);
+	await expect(secondRow).not.toHaveClass(/focused/);
+	const sourceCell = secondRow.getByRole('cell').nth(1);
+	const bounds = await sourceCell.boundingBox();
+	await sourceCell.click({ position: { x: bounds!.width - 3, y: bounds!.height - 3 } });
+	await expect(secondRow).toHaveClass(/focused/);
+	await firstRow.getByRole('button').first().focus();
+	await page.keyboard.press('Enter');
+	await expect(firstRow).toHaveClass(/focused/);
+	await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+	await expect(page.getByLabel('Production run candidate', { exact: true })).toBeVisible();
+	await expect(page.getByRole('img', { name: /^First frame of/ })).toBeVisible({ timeout: 15_000 });
+	await expect(page.getByRole('region', { name: 'Processing Production result' }).getByRole('status')).toHaveText('Production preferred');
+	const assetHeader = table.getByRole('columnheader', { name: /^Asset/ });
+	const ordering = await assetHeader.getAttribute('aria-sort');
+	await assetHeader.getByRole('button').click();
+	await expect(assetHeader).toHaveAttribute('aria-sort', ordering === 'ascending' ? 'descending' : 'ascending');
+	const captures = process.env.PELAGIA_REVIEW_SCREENSHOTS;
+	if (captures) { await mkdir(captures, { recursive: true }); await page.screenshot({ path: join(captures, 'processing-steps-light-1440.png') }); }
+	await page.getByRole('button', { name: 'User menu', exact: true }).click();
+	await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+	await page.getByLabel('Color theme').selectOption('dark');
+	await page.getByRole('button', { name: 'Close preferences', exact: true }).click();
+	await page.setViewportSize({ width: 1280, height: 800 });
+	if (captures) await page.screenshot({ path: join(captures, 'processing-steps-dark-1280.png') });
+	await page.setViewportSize({ width: 390, height: 820 });
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+	if (captures) await page.screenshot({ path: join(captures, 'processing-steps-dark-390.png') });
+	if (process.env.PELAGIA_REVIEW_MODEL_SOURCES?.startsWith('{')) {
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto(`/projects/${project}/review`);
+		await page.getByRole('button', { name: 'Project lifecycle actions', exact: true }).click();
+		const freeze = page.getByRole('dialog', { name: 'Finalize project', exact: true });
+		await expect(freeze.getByRole('status')).toContainText('ML evidence is incomplete');
+		await expect(freeze.getByRole('button', { name: 'Finalize project and queue postprocessing', exact: true })).toBeDisabled();
+		if (captures) await page.screenshot({ path: join(captures, 'processing-ml-freeze-blocked.png') });
+	}
+});

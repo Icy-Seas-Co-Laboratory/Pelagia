@@ -135,13 +135,19 @@ if APIRouter is not None:
         request: Request,
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
+        sort: Literal["id", "status", "created_at", "byte_size"] = Query(default="created_at"),
+        direction: Literal["asc", "desc"] = Query(default="desc"),
     ) -> dict[str, Any]:
         auth = require_project_read(request)
         assert auth.project_id is not None
         repository = get_repository(request)
-        artifacts = repository.list_export_artifacts(
-            project_id=str(auth.project_id), limit=limit, offset=offset,
-        )
+        if sort == "created_at" and direction == "desc":
+            artifacts = repository.list_export_artifacts(project_id=str(auth.project_id), limit=limit, offset=offset)
+        else:
+            artifacts = repository.list_export_artifacts(
+                project_id=str(auth.project_id), limit=limit, offset=offset,
+                sort=sort, direction=direction,
+            )
         job_ids = [str(item["job_id"]) for item in artifacts if item.get("job_id")]
         jobs_by_id: dict[str, dict[str, Any]] = {}
         if job_ids:

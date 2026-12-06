@@ -26,6 +26,7 @@ cli = ["typer>=0.12,<1"]
 postgres = ["psycopg[binary,pool]>=3.2,<4"]
 kvstore-blake3 = ["blake3"]
 worker-cpu = [
+    "faiss-cpu>=1.9,<2",
     "imagecodecs==2026.6.26",
     "numpy>=2.1,<2.5",
 ]

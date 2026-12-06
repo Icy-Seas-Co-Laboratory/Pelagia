@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ...processing.ingest_analysis import is_bounded_source_identity
 from ...services.asset_registrations import AssetRegistrationConflict, AssetRegistrationService
 from ..auth import require_project_read, require_project_write
 from ._common import get_repository
@@ -90,7 +91,7 @@ class AssetContextCorrectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_id: UUID
-    expected_checksum: str = Field(min_length=71, max_length=71)
+    expected_checksum: str = Field(min_length=1, max_length=128)
     expected_scan_mode: Literal["area_scan", "line_scan"]
     expected_line_scan_axis: Literal["x", "y"] | None = None
     expected_source_foreground_polarity: Literal["dark", "bright"]
@@ -102,10 +103,13 @@ class AssetContextCorrectionRequest(BaseModel):
     @field_validator("expected_checksum")
     @classmethod
     def validate_checksum(cls, value: str) -> str:
-        if not value.startswith("sha256:") or any(
-            character not in "0123456789abcdef" for character in value[7:]
-        ):
-            raise ValueError("expected_checksum must be a lowercase sha256:<64 hexadecimal characters> value.")
+        legacy_full_sha = len(value) == 71 and value.startswith("sha256:") and all(
+            character in "0123456789abcdef" for character in value[7:]
+        )
+        if not is_bounded_source_identity(value) and not legacy_full_sha:
+            raise ValueError(
+                "expected_checksum must be a canonical source identity or legacy full SHA-256 value."
+            )
         return value
 
     @field_validator("reason")

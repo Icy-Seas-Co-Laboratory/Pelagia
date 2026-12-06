@@ -86,7 +86,7 @@ class JobRepository(RepositoryScope):
             "list_jobs", "summarize_jobs", "get_queue_status_snapshot", "get_job", "create_job",
             "update_job_payload", "update_job_progress", "append_job_event",
             "append_log", "list_job_events", "list_logs", "set_job_priority",
-            "pause_job", "finalize_paused_job", "resume_job", "get_status_summary",
+            "pause_job", "finalize_paused_job", "finalize_cancelled_job", "resume_job", "get_status_summary",
             "list_worker_sessions", "touch_worker", "get_worker_session",
             "request_worker_shutdown", "heartbeat", "requeue_expired_jobs",
             "claim_jobs", "complete_job", "record_failure", "fail_job", "retry_job",

@@ -1,6 +1,7 @@
 """Verify source registration freezes a checked source without queueing work."""
 
 from datetime import datetime
+import hashlib
 import json
 import os
 import shutil
@@ -434,7 +435,8 @@ def test_preview_and_register_source_without_creating_jobs(postgres_repo, tmp_pa
     assert preview.status_code == 200, preview.text
     inspected = preview.json()
     assert inspected["kind"] == "image_sequence"
-    assert inspected["checksum"].startswith("sha256:")
+    assert inspected["checksum"].startswith("sha256-prefix16m-v1:")
+    assert inspected["checksum_status"] == "bounded_prefix16m_v1"
     assert "path" not in inspected
     assert inspected["collections"] == ["none"]
     assert inspected["scan_mode"] is None
@@ -521,12 +523,102 @@ def test_source_context_is_frozen_in_preview_run_and_asset(postgres_repo, tmp_pa
         "/v2/imports", headers=headers,
         json={**request, "request_id": str(uuid4()), "collections": ["Different context"]},
     )
-    assert duplicate.status_code == 409
+    assert duplicate.status_code == 201
+    assert duplicate.json()["status"] == "skipped_duplicate"
+    assert duplicate.json()["asset_id"] == registered.json()["asset_id"]
+    assert duplicate.json()["duplicate_of"]["asset_id"] == registered.json()["asset_id"]
     [unchanged] = postgres_repo.list_assets(
         run_id=registered.json()["run_id"], project_id=str(project["id"]),
     )
     assert unchanged["collections"] == asset["collections"]
     assert unchanged["metadata"] == asset["metadata"]
+
+
+def test_matching_source_identities_are_previewed_and_skipped_per_project(postgres_repo, tmp_path):
+    project = postgres_repo.create_project(f"source-duplicate-{uuid4().hex}")
+    other_project = postgres_repo.create_project(f"source-duplicate-other-{uuid4().hex}")
+    first = tmp_path / "allowed" / "first"
+    second = tmp_path / "allowed" / "second"
+    _source(first)
+    shutil.copytree(first, second)
+    client = _client(postgres_repo, first.parent)
+    headers = _authorization(postgres_repo, project["id"], "editor")
+    payload = {
+        "kind": "image_sequence", "scan_mode": "area_scan",
+        "source_foreground_polarity": "dark",
+    }
+    first_preview = client.post(
+        "/v2/imports/preview", headers=headers,
+        json={"source_path": str(first), **payload},
+    )
+    assert first_preview.status_code == 200, first_preview.text
+    first_registered = client.post(
+        "/v2/imports", headers=headers,
+        json={
+            "source_path": str(first), "checksum": first_preview.json()["checksum"],
+            "request_id": str(uuid4()), **payload,
+        },
+    )
+    assert first_registered.status_code == 201, first_registered.text
+    assert first_registered.json()["status"] == "registered"
+
+    # Simulate a pre-v2 bounded-identity record. Its immutable full SHA-256 is
+    # deliberately retained; a new bounded registration can still recognize it
+    # by safely reading the current, same-size registered source prefix.
+    legacy_digest = hashlib.sha256()
+    for frame in sorted(first.iterdir()):
+        legacy_digest.update(frame.name.encode())
+        legacy_digest.update(frame.read_bytes())
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.raw_assets SET checksum=%s WHERE id=%s",
+            (f"sha256:{legacy_digest.hexdigest()}", first_registered.json()["asset_id"]),
+        )
+        connection.commit()
+
+    duplicate_preview = client.post(
+        "/v2/imports/preview", headers=headers,
+        json={"source_path": str(second), **payload},
+    )
+    assert duplicate_preview.status_code == 200, duplicate_preview.text
+    assert duplicate_preview.json()["checksum"] == first_preview.json()["checksum"]
+    assert duplicate_preview.json()["duplicate_of"] == {
+        "asset_id": first_registered.json()["asset_id"],
+        "run_id": first_registered.json()["run_id"],
+        "filename": "first",
+        "path": str(first.resolve()),
+    }
+    skipped = client.post(
+        "/v2/imports", headers=headers,
+        json={
+            "source_path": str(second), "checksum": duplicate_preview.json()["checksum"],
+            "request_id": str(uuid4()), **payload,
+        },
+    )
+    assert skipped.status_code == 201, skipped.text
+    assert skipped.json()["status"] == "skipped_duplicate"
+    assert skipped.json()["asset_id"] == first_registered.json()["asset_id"]
+    assert len(postgres_repo.list_assets(project_id=str(project["id"]))) == 1
+
+    # Project boundaries are scientific boundaries: the same exact source is
+    # registered independently in another project and is not previewed there
+    # as a duplicate of the first project's source.
+    other_headers = _authorization(postgres_repo, other_project["id"], "editor")
+    foreign_preview = client.post(
+        "/v2/imports/preview", headers=other_headers,
+        json={"source_path": str(second), **payload},
+    )
+    assert foreign_preview.status_code == 200, foreign_preview.text
+    assert foreign_preview.json()["duplicate_of"] is None
+    foreign = client.post(
+        "/v2/imports", headers=other_headers,
+        json={
+            "source_path": str(second), "checksum": foreign_preview.json()["checksum"],
+            "request_id": str(uuid4()), **payload,
+        },
+    )
+    assert foreign.status_code == 201, foreign.text
+    assert foreign.json()["status"] == "registered"
 
 
 def test_source_context_validation_and_area_scan_metadata(postgres_repo, tmp_path):
@@ -926,3 +1018,38 @@ def test_discovery_skips_external_symlinks_and_browse_sorts_authorized_entries(p
     by_modified = client.get("/v2/imports/browse", headers=headers, params={"directory": str(allowed), "sort": "modified", "direction": "asc"})
     assert [item["name"] for item in by_modified.json()["entries"]][:2] == ["small.png", "large.png"]
     assert client.get("/v2/imports/browse", headers=headers, params={"directory": str(allowed), "sort": "unknown"}).status_code == 422
+
+
+def test_concurrent_exact_checksum_imports_register_only_one_asset(postgres_repo, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import Pelagia.api.routes.v2_imports as imports
+
+    project = postgres_repo.create_project(f'concurrent-sha-{uuid4().hex}')
+    first = tmp_path / 'allowed' / 'one'
+    second = tmp_path / 'allowed' / 'two'
+    _source(first)
+    shutil.copytree(first, second)
+    client = _client(postgres_repo, first.parent)
+    headers = _authorization(postgres_repo, project['id'], 'editor')
+    context = {'kind': 'image_sequence', 'scan_mode': 'area_scan', 'source_foreground_polarity': 'dark'}
+    bodies = []
+    for path in (first, second):
+        preview = client.post('/v2/imports/preview', headers=headers, json={'source_path': str(path), **context})
+        assert preview.status_code == 200, preview.text
+        bodies.append({'source_path': str(path), 'checksum': preview.json()['checksum'], 'request_id': str(uuid4()), **context})
+    barrier = Barrier(2)
+    original = imports._single_asset
+
+    def simultaneous_validation(*args, **kwargs):
+        asset = original(*args, **kwargs)
+        barrier.wait(timeout=10)
+        return asset
+
+    monkeypatch.setattr(imports, '_single_asset', simultaneous_validation)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        responses = list(workers.map(lambda body: client.post('/v2/imports', headers=headers, json=body), bodies))
+    assert [response.status_code for response in responses] == [201, 201]
+    assert sorted(response.json()['status'] for response in responses) == ['registered', 'skipped_duplicate']
+    assert len({response.json()['asset_id'] for response in responses}) == 1
+    assert len(postgres_repo.list_assets(project_id=str(project['id']))) == 1

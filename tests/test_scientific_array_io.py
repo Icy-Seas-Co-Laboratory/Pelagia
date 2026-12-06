@@ -14,6 +14,7 @@ from Pelagia.services.scientific_array_io import (
     StoredArray,
     read_array,
     write_array,
+    write_arrays,
 )
 
 
@@ -30,6 +31,22 @@ class MemoryStore:
 
     def get_store(self, reference: str) -> bytes:
         return self.payloads[reference]
+
+
+class BatchMemoryStore(MemoryStore):
+    def __init__(self):
+        super().__init__()
+        self.batch_calls: list[list[bytes]] = []
+        self.reads = 0
+
+    def put_many(self, payloads):
+        batch = [bytes(payload) for payload in payloads]
+        self.batch_calls.append(batch)
+        return [self.put_store(payload) for payload in batch]
+
+    def get_store(self, reference: str) -> bytes:
+        self.reads += 1
+        return super().get_store(reference)
 
 
 def policy(*, frame: str = "png", mask: str = "zstd") -> ProjectArrayStoragePolicy:
@@ -122,7 +139,7 @@ def test_failed_write_does_not_return_descriptor_or_run_after_checkpoint() -> No
     assert checkpoints == ["before_array_blob_write"]
 
 
-def test_write_requires_opaque_store_readback_verification() -> None:
+def test_write_can_diagnostically_verify_opaque_store_readback() -> None:
     class UnverifiedStore:
         def put_store(self, _payload: bytes) -> str:
             return "opaque-ref"
@@ -131,7 +148,83 @@ def test_write_requires_opaque_store_readback_verification() -> None:
             return b"not the payload"
 
     with pytest.raises(ScientificArrayIOError, match="verified"):
-        write_array(UnverifiedStore(), np.ones((2, 2), dtype=np.uint8), policy=policy(), role="frame")
+        write_array(
+            UnverifiedStore(), np.ones((2, 2), dtype=np.uint8), policy=policy(), role="frame",
+            verify_write=True,
+        )
+
+
+def test_write_arrays_uses_bounded_put_many_without_routine_readbacks() -> None:
+    store = BatchMemoryStore()
+    source = [
+        (np.full((5, 5), value, dtype=np.uint8), "frame")
+        for value in range(5)
+    ]
+
+    stored = write_arrays(
+        store,
+        source,
+        policy=policy(),
+        batch_max_items=2,
+        batch_max_bytes=1024 * 1024,
+    )
+
+    assert [len(batch) for batch in store.batch_calls] == [2, 2, 1]
+    assert store.reads == 0
+    assert len(stored) == len(source)
+    for descriptor, (expected, _role) in zip(stored, source, strict=True):
+        assert descriptor.sha256
+        np.testing.assert_array_equal(read_array(store, descriptor), expected)
+
+
+def test_write_arrays_callback_receives_only_acknowledged_canonical_bytes() -> None:
+    store = BatchMemoryStore()
+    received = []
+    stored = write_arrays(
+        store,
+        [(np.full((3, 3), value, dtype=np.uint8), "frame") for value in range(2)],
+        policy=policy(),
+        on_encoded=lambda descriptor, payload: received.append((descriptor, payload)),
+    )
+
+    assert [descriptor for descriptor, _payload in received] == stored
+    for descriptor, payload in received:
+        assert descriptor.payload_byte_count == len(payload)
+        assert descriptor.sha256 != descriptor.payload_ref
+
+
+def test_write_arrays_falls_back_to_single_put_store_for_legacy_store() -> None:
+    store = MemoryStore()
+    stored = write_arrays(
+        store,
+        [(np.full((3, 3), value, dtype=np.uint8), "frame") for value in range(3)],
+        policy=policy(),
+        batch_max_items=3,
+    )
+
+    assert store.calls == 3
+    assert len(stored) == 3
+
+
+def test_write_arrays_checks_cancellation_before_submitting_a_batch() -> None:
+    store = BatchMemoryStore()
+    checkpoints: list[str] = []
+
+    def checkpoint(phase: str) -> None:
+        checkpoints.append(phase)
+        if len(checkpoints) == 2:
+            raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        write_arrays(
+            store,
+            [(np.ones((3, 3), dtype=np.uint8), "frame")] * 2,
+            policy=policy(),
+            checkpoint=checkpoint,
+        )
+
+    assert store.batch_calls == []
+    assert checkpoints == ["before_array_blob_write", "before_array_blob_write"]
 
 
 def test_policy_snapshots_project_settings_and_rejects_disabled_auxiliary_codec() -> None:

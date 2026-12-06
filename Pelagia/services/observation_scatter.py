@@ -16,6 +16,7 @@ AxisKey = Literal[
     "area_px2", "perimeter_px", "major_axis_px", "minor_axis_px",
     "bbox_width_px", "bbox_height_px", "crop_width_px", "crop_height_px",
     "aspect_ratio", "centroid_x_px", "centroid_y_px", "mean_gray_value",
+    "analysis_component_1", "analysis_component_2", "analysis_component_3",
 ]
 
 
@@ -39,6 +40,9 @@ AXES: dict[str, Axis] = {
     "centroid_x_px": Axis("centroid_x_px", "Centroid X", "px"),
     "centroid_y_px": Axis("centroid_y_px", "Centroid Y", "px"),
     "mean_gray_value": Axis("mean_gray_value", "Mean gray value", "intensity"),
+    "analysis_component_1": Axis("analysis_component_1", "Analysis component 1", "component"),
+    "analysis_component_2": Axis("analysis_component_2", "Analysis component 2", "component"),
+    "analysis_component_3": Axis("analysis_component_3", "Analysis component 3", "component"),
 }
 
 
@@ -57,6 +61,12 @@ def _finite(value: Any) -> float | None:
 
 
 def _value(row: dict[str, Any], key: str) -> float | None:
+    if key.startswith("analysis_component_"):
+        component = int(key.rsplit("_", 1)[1]) - 1
+        coordinates = row.get("analysis_coordinates")
+        if not isinstance(coordinates, (list, tuple)) or component >= len(coordinates):
+            return None
+        return _finite(coordinates[component])
     if key == "aspect_ratio":
         width = _finite(row.get("bbox_w"))
         height = _finite(row.get("bbox_h"))
@@ -128,7 +138,7 @@ def _cluster(points: list[dict[str, Any]], *, count: int, seed: int) -> tuple[li
 
 def scatter(
     rows: list[dict[str, Any]], *, x: str, y: str, cluster_count: int, seed: int,
-    total_observations: int, evaluated_observations: int, sample_limit: int,
+    total_observations: int, evaluated_observations: int, sample_limit: int, count_status: str = "exact",
 ) -> dict[str, Any]:
     """Project selected scalar rows into a transparent, bounded scatter payload."""
     if x not in AXES or y not in AXES:
@@ -154,7 +164,8 @@ def scatter(
         "missing_observations": missing,
         "displayed_observations": len(valid),
         "sample_limit": sample_limit,
-        "sampling": "full_scope" if total_observations <= evaluated_observations else "stable_hash_sample",
+        "count_status": count_status,
+        "sampling": "full_scope" if count_status == "exact" and total_observations <= evaluated_observations else "stable_index_sample",
         "clustering": None if cluster_count < 2 else {
             "algorithm": "kmeans-zscore", "requested_clusters": cluster_count,
             "clusters": actual_clusters, "seed": seed, "iterations": iterations,

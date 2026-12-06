@@ -77,6 +77,8 @@ def test_queue_status_keeps_mixed_units_separate_and_marks_combined_progress_una
     assert status["health"] == {
         "expired_leases": 1, "stale_active_jobs": 2, "pending_controls": 1,
         "progress_coverage_percent": 0, "oldest_queued_age_seconds": None,
+        "retrying_jobs": 0, "retry_backoff_jobs": 0,
+        "oracle_dependency_waiting": 0, "terminal_failures": 0,
     }
 
 
@@ -108,6 +110,75 @@ def test_queue_status_preserves_scope_and_bounded_row_metadata():
     assert status["jobs"]["matching_count"] == 4
     assert status["jobs"]["truncated"] is True
     assert status["jobs"]["limit"] == 1
+
+
+def test_queue_status_surfaces_retry_failures_separately_from_ordinary_queued_work():
+    snapshot = {
+        "as_of": AS_OF,
+        "total": _counts(
+            job_count=4, queued=2, failed=1, dead_lettered=1,
+            retrying=1, retry_backoff=1, recorded_failures=2,
+            unarchived_failures=1,
+        ),
+        "by_stage": [],
+        "work_groups": [],
+        "jobs": [],
+        "retrying_jobs": [{
+            "id": "retry-1", "stage": "segment", "status": "queued",
+            "attempt_count": 1, "max_attempts": 3,
+            "available_at": "2026-10-22T12:10:00+00:00",
+            "failure_category": "retryable_error",
+            "error_message": "Oracle Builder request failed: connection refused",
+            "progress": {},
+        }],
+        "recent_failures": [],
+    }
+
+    status = QueueStatusService(SnapshotRepository(snapshot)).snapshot(project_id="project-1")
+
+    assert status["total"]["recorded_failures"] == 2
+    assert status["total"]["retrying"] == 1
+    assert status["total"]["retry_backoff"] == 1
+    assert status["health"]["retrying_jobs"] == 1
+    assert status["health"]["retry_backoff_jobs"] == 1
+    assert status["health"]["terminal_failures"] == 1
+    assert status["retrying_jobs"][0]["error_message"] == (
+        "Oracle Builder request failed: connection refused"
+    )
+    assert status["retrying_jobs"][0]["available_at"] == "2026-10-22T12:10:00+00:00"
+
+
+def test_queue_status_surfaces_oracle_dependency_hold_without_counting_it_as_retry():
+    snapshot = {
+        "as_of": AS_OF,
+        "total": _counts(
+            job_count=1, queued=1, retrying=0, retry_backoff=0,
+            oracle_dependency_waiting=1,
+        ),
+        "by_stage": [],
+        "work_groups": [],
+        "jobs": [],
+        "retrying_jobs": [],
+        "dependency_waiting_jobs": [{
+            "id": "waiting-1", "stage": "classify", "status": "queued",
+            "attempt_count": 0, "max_attempts": 3,
+            "control_reason": "dependency_wait:oracle_builder",
+            "failure_category": "dependency_unavailable:oracle_builder",
+            "error_message": "Oracle Builder request failed: connection refused",
+            "progress": {},
+        }],
+        "recent_failures": [],
+    }
+
+    status = QueueStatusService(SnapshotRepository(snapshot)).snapshot(project_id="project-1")
+
+    assert status["total"]["retrying"] == 0
+    assert status["total"]["retry_backoff"] == 0
+    assert status["health"]["oracle_dependency_waiting"] == 1
+    [waiting] = status["dependency_waiting_jobs"]
+    assert waiting["attempt_count"] == 0
+    assert waiting["control_reason"] == "dependency_wait:oracle_builder"
+    assert waiting["failure_category"] == "dependency_unavailable:oracle_builder"
 
 
 def test_unknown_total_jobs_suppress_cohort_percent():

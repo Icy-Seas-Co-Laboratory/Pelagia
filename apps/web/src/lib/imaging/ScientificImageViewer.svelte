@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { validScientificViewport, type ScientificImageViewport, type SourceBounds } from './viewport';
 
 	type ImageKind = 'roi' | 'mask';
@@ -20,6 +20,14 @@
 		maskTint?: 'red';
 		maskRendering: 'binary' | 'rgba' | 'none';
 		scientificContext?: string;
+	};
+	type PendingImage = {
+		url: string;
+		blob: Blob;
+		identity: string;
+		metadata: AcceptedScientificMetadata;
+		dimensions: { width: number; height: number };
+		signal: AbortSignal;
 	};
 
 	let {
@@ -74,6 +82,7 @@
 	let stage = $state<HTMLDivElement>();
 	let image = $state<HTMLImageElement>();
 	let imageUrl = $state<string | null>(null);
+	let pendingImage = $state.raw<PendingImage | null>(null);
 	let maskUrl = $state<string | null>(null);
 	let original = $state<Blob | null>(null);
 	let maskImage = $state<Blob | null>(null);
@@ -108,8 +117,15 @@
 	let loadedIdentity = '';
 	let viewportRevision = 0;
 	let acceptedMetadata = $state<AcceptedScientificMetadata | null>(null);
+	const displayedObjectUrls = new Set<string>();
 
-	const imageStyle = $derived(`width:${sourceWidth}px;height:${sourceHeight}px;transform:translate(${offset.x - viewportWindow.x}px, ${offset.y - viewportWindow.y}px) scale(${scale});`);
+	const displayWidth = $derived(sourceWidth || pendingImage?.dimensions.width || 0);
+	const displayHeight = $derived(sourceHeight || pendingImage?.dimensions.height || 0);
+	const imageResources = $derived([
+		...(imageUrl ? [{ url: imageUrl, accepted: true }] : []),
+		...(pendingImage && pendingImage.url !== imageUrl ? [{ url: pendingImage.url, accepted: false }] : []),
+	]);
+	const imageStyle = $derived(`width:${displayWidth}px;height:${displayHeight}px;transform:translate(${offset.x - viewportWindow.x}px, ${offset.y - viewportWindow.y}px) scale(${scale});`);
 	const viewportWindowStyle = $derived(`left:${viewportWindow.x}px;top:${viewportWindow.y}px;width:${viewportWindow.width}px;height:${viewportWindow.height}px;`);
 	const measurementLength = $derived(measurement ? Math.hypot(measurement.end.x - measurement.start.x, measurement.end.y - measurement.start.y) : 0);
 	const acceptedOrigin = $derived(acceptedMetadata?.origin ?? { x: 0, y: 0 });
@@ -144,8 +160,8 @@
 	});
 
 	onDestroy(() => {
-		if (imageUrl) URL.revokeObjectURL(imageUrl);
-		if (maskUrl) URL.revokeObjectURL(maskUrl);
+		for (const url of displayedObjectUrls) URL.revokeObjectURL(url);
+		displayedObjectUrls.clear();
 	});
 
 	$effect(() => { displayInverted = inverted; });
@@ -191,14 +207,23 @@
 			failure = null;
 			downloadError = null;
 			maskStatus = null;
+			if (pendingImage) {
+				const retired = pendingImage.url;
+				pendingImage = null;
+				retireDisplayedUrl(retired);
+			}
 			if (changedInput) {
-				if (imageUrl) URL.revokeObjectURL(imageUrl);
-				if (maskUrl) URL.revokeObjectURL(maskUrl);
+				const retiredImage = imageUrl;
+				const retiredMask = maskUrl;
 				imageUrl = null; maskUrl = null;
 				original = null; maskImage = null;
 				sourceWidth = 0; sourceHeight = 0;
 				measurement = null;
 				acceptedMetadata = null;
+				loadedIdentity = '';
+				image = undefined;
+				if (retiredImage) retireDisplayedUrl(retiredImage);
+				if (retiredMask) retireDisplayedUrl(retiredMask);
 			}
 			pointer = null;
 			drag = null;
@@ -212,46 +237,19 @@
 		try {
 			const roi = await loadImage('roi', signal);
 			if (signal.aborted || identity !== observationId) return;
-			const nextUrl = URL.createObjectURL(roi);
-			const dimensions = await imageDimensions(nextUrl).catch((error: unknown) => { URL.revokeObjectURL(nextUrl); throw error; });
-			if (signal.aborted || identity !== observationId) { URL.revokeObjectURL(nextUrl); return; }
-			const reset = Boolean(
-				acceptedMetadata && (
-					sourceWidth !== dimensions.width || sourceHeight !== dimensions.height ||
-					coordinateMappingChanged(acceptedMetadata, requestedMetadata)
-				)
-			);
-			if (imageUrl) URL.revokeObjectURL(imageUrl);
-			if (maskUrl) URL.revokeObjectURL(maskUrl);
-			maskUrl = null; maskImage = null;
-			sourceWidth = dimensions.width;
-			sourceHeight = dimensions.height;
-			original = roi;
-			imageUrl = nextUrl;
-			loadedIdentity = identity;
-			acceptedMetadata = requestedMetadata;
-			if (reset) resetScientificView();
-			// The mask is optional. Its absence must not make the original unavailable.
-			if (requestedMetadata.maskRendering === 'none') return;
-			void loadImage('mask', signal).then(async (mask) => {
-				if (signal.aborted || identity !== observationId) return;
-				maskImage = mask;
-				const nextMaskUrl = await transparentMask(mask, sourceWidth, sourceHeight, requestedMetadata.maskTint, requestedMetadata.maskRendering === 'rgba');
-				if (signal.aborted || identity !== observationId) {
-					if (nextMaskUrl) URL.revokeObjectURL(nextMaskUrl);
-					return;
-				}
-				if (!nextMaskUrl) {
-					maskStatus = 'Mask overlay unavailable because its dimensions do not match this ROI or it exceeds the safe display limit.';
-					return;
-				}
-				if (maskUrl) URL.revokeObjectURL(maskUrl);
-				maskUrl = nextMaskUrl;
-			}).catch(() => { if (!signal.aborted && identity === observationId) maskStatus = 'Mask unavailable.'; });
+			const nextUrl = displayedObjectUrl(roi);
+			const dimensions = await imageDimensions(nextUrl).catch((error: unknown) => { revokeDisplayedUrl(nextUrl); throw error; });
+			if (signal.aborted || identity !== observationId || requestedMetadata.token !== updateToken) {
+				revokeDisplayedUrl(nextUrl);
+				return;
+			}
+			// Pre-decoding validates the payload and provides a stable layout. The
+			// scientific snapshot is not accepted until this exact DOM image loads.
+			pendingImage = { url: nextUrl, blob: roi, identity, metadata: requestedMetadata, dimensions, signal };
 		} catch (error) {
 			if (!signal.aborted && identity === observationId) failure = error instanceof Error ? error.message : 'Original image could not be loaded.';
 		} finally {
-			if (!signal.aborted && identity === observationId) loading = false;
+			if (!signal.aborted && identity === observationId && !pendingImage) loading = false;
 		}
 	}
 
@@ -297,18 +295,104 @@
 		else { transformMode = selectedPreset; applyTransform(selectedPreset); }
 	}
 
-	function imageLoaded() {
-		if (!image) return;
-		sourceWidth = image.naturalWidth;
-		sourceHeight = image.naturalHeight;
+	function imageLoaded(event: Event, url: string) {
+		const target = event.currentTarget;
+		if (!(target instanceof HTMLImageElement)) return;
+		if (url === imageUrl) {
+			image = target;
+			return;
+		}
+		const candidate = pendingImage;
+		if (!candidate || candidate.url !== url) return;
+		if (
+			candidate.signal.aborted || candidate.identity !== observationId ||
+			candidate.metadata.token !== updateToken
+		) {
+			pendingImage = null;
+			retireDisplayedUrl(url);
+			return;
+		}
+		if (
+			!target.naturalWidth || !target.naturalHeight ||
+			target.naturalWidth !== candidate.dimensions.width ||
+			target.naturalHeight !== candidate.dimensions.height
+		) {
+			pendingImage = null;
+			retireDisplayedUrl(url);
+			failure = 'The rendered image dimensions did not match the decoded source pixels.';
+			loading = false;
+			return;
+		}
+
+		const retiredImage = imageUrl;
+		const retiredMask = maskUrl;
+		const reset = Boolean(
+			acceptedMetadata && (
+				sourceWidth !== candidate.dimensions.width || sourceHeight !== candidate.dimensions.height ||
+				coordinateMappingChanged(acceptedMetadata, candidate.metadata)
+			)
+		);
+		image = target;
+		imageUrl = candidate.url;
+		pendingImage = null;
+		maskUrl = null;
+		maskImage = null;
+		sourceWidth = target.naturalWidth;
+		sourceHeight = target.naturalHeight;
+		original = candidate.blob;
+		loadedIdentity = candidate.identity;
+		acceptedMetadata = candidate.metadata;
+		loading = false;
+		if (retiredImage && retiredImage !== imageUrl) retireDisplayedUrl(retiredImage);
+		if (retiredMask) retireDisplayedUrl(retiredMask);
 		viewportWidth = stage?.clientWidth ?? 0;
 		viewportHeight = stage?.clientHeight ?? 0;
-		const linked = compatibleViewport();
-		if (linked) applyLinkedViewport(linked);
+		if (reset) resetScientificView();
 		else {
-			if (transformMode !== 'manual') applyTransform(transformMode);
-			if (publishInitialViewport && onViewportChange && viewportContextKey) publishPreset(selectedPreset);
+			const linked = compatibleViewport();
+			if (linked) applyLinkedViewport(linked);
+			else {
+				if (transformMode !== 'manual') applyTransform(transformMode);
+				if (publishInitialViewport && onViewportChange && viewportContextKey) publishPreset(selectedPreset);
+			}
 		}
+		if (candidate.metadata.maskRendering !== 'none') void loadMask(candidate);
+	}
+
+	function imageFailed(url: string) {
+		if (pendingImage?.url !== url) return;
+		pendingImage = null;
+		retireDisplayedUrl(url);
+		failure = 'The decoded image could not be attached to the viewer.';
+		loading = false;
+	}
+
+	async function loadMask(candidate: PendingImage) {
+		try {
+			const mask = await loadImage('mask', candidate.signal);
+			if (!acceptedCandidate(candidate)) return;
+			const nextMaskUrl = await transparentMask(mask, sourceWidth, sourceHeight, candidate.metadata.maskTint, candidate.metadata.maskRendering === 'rgba');
+			if (nextMaskUrl) displayedObjectUrls.add(nextMaskUrl);
+			if (!acceptedCandidate(candidate)) {
+				if (nextMaskUrl) revokeDisplayedUrl(nextMaskUrl);
+				return;
+			}
+			if (!nextMaskUrl) {
+				maskStatus = 'Mask overlay unavailable because its dimensions do not match this ROI or it exceeds the safe display limit.';
+				return;
+			}
+			const retired = maskUrl;
+			maskImage = mask;
+			maskUrl = nextMaskUrl;
+			if (retired) retireDisplayedUrl(retired);
+		} catch {
+			if (acceptedCandidate(candidate)) maskStatus = 'Mask unavailable.';
+		}
+	}
+
+	function acceptedCandidate(candidate: PendingImage): boolean {
+		return !candidate.signal.aborted && imageUrl === candidate.url &&
+			acceptedMetadata?.identity === candidate.identity && acceptedMetadata.token === candidate.metadata.token;
 	}
 
 	function applyTransform(mode: ViewPreset) {
@@ -572,6 +656,22 @@
 		return { width: decoded.naturalWidth, height: decoded.naturalHeight };
 	}
 
+	function displayedObjectUrl(blob: Blob): string {
+		const url = URL.createObjectURL(blob);
+		displayedObjectUrls.add(url);
+		return url;
+	}
+
+	function revokeDisplayedUrl(url: string) {
+		if (!displayedObjectUrls.delete(url)) return;
+		URL.revokeObjectURL(url);
+	}
+
+	function retireDisplayedUrl(url: string) {
+		// Let Svelte remove or retarget the DOM node before invalidating the URL.
+		void tick().then(() => revokeDisplayedUrl(url));
+	}
+
 	function clamp(value: number, low: number, high: number) { return Math.min(high, Math.max(low, value)); }
 	function safeName(value: string) { return value.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'image'; }
 </script>
@@ -580,11 +680,11 @@
 	<header>
 		<div class="identity"><strong>{acceptedTitle ?? `ROI ${roiIndex ?? observationId.slice(-8)}`}</strong><span>{sourceWidth && sourceHeight ? `${sourceWidth.toLocaleString()} × ${sourceHeight.toLocaleString()} px · ${Math.round(scale * 100)}%` : loading ? 'Loading original pixels' : 'Original unavailable'}</span></div>
 		<div class="toolbar" aria-label="Viewer controls">
-			<button class:active={measureMode} type="button" title="Measure line (M)" aria-pressed={measureMode} onclick={() => measureMode = !measureMode}>Measure</button>
-			<button class:active={transformMode === 'fit'} type="button" title="Fit image (0)" aria-pressed={transformMode === 'fit'} onclick={() => selectPreset('fit')}>Fit</button>
-			<button class:active={displayingActualPixels} type="button" title="Actual pixels (1)" aria-pressed={displayingActualPixels} onclick={() => selectPreset('actual')}>1:1</button>
-			<button type="button" title="Zoom out (-)" aria-label="Zoom out" onclick={() => zoomAt(1 / 1.2)}>−</button>
-			<button type="button" title="Zoom in (+)" aria-label="Zoom in" onclick={() => zoomAt(1.2)}>+</button>
+			<button class:active={measureMode} type="button" title="Measure line (M)" aria-pressed={measureMode} disabled={!imageUrl} onclick={() => measureMode = !measureMode}>Measure</button>
+			<button class:active={transformMode === 'fit'} type="button" title="Fit image (0)" aria-pressed={transformMode === 'fit'} disabled={!imageUrl} onclick={() => selectPreset('fit')}>Fit</button>
+			<button class:active={displayingActualPixels} type="button" title="Actual pixels (1)" aria-pressed={displayingActualPixels} disabled={!imageUrl} onclick={() => selectPreset('actual')}>1:1</button>
+			<button type="button" title="Zoom out (-)" aria-label="Zoom out" disabled={!imageUrl} onclick={() => zoomAt(1 / 1.2)}>−</button>
+			<button type="button" title="Zoom in (+)" aria-label="Zoom in" disabled={!imageUrl} onclick={() => zoomAt(1.2)}>+</button>
 			{#if !embedded || previous || next}
 				<button type="button" title="Previous image (←)" disabled={!previous} onclick={previous}>Previous</button>
 				<button type="button" title="Next image (→)" disabled={!next} onclick={next}>Next</button>
@@ -595,10 +695,15 @@
 
 	<section class="viewer-body">
 		<div class:measuring={measureMode} class="stage" bind:this={stage} role="application" aria-label="Scientific image stage. Drag to pan. Mouse wheel zooms. Press M to measure." onwheel={wheel} onpointerdown={panStart} onpointermove={move} onpointerup={endPointer} onpointercancel={endPointer} onpointerleave={() => { if (!drag && !drawingStart) pointer = null; }}>
-			{#if imageUrl}
+			{#if imageResources.length}
 				<div class="viewport-window" style={viewportWindowStyle} data-source-x={sharedViewport?.bounds.x} data-source-y={sharedViewport?.bounds.y} data-source-width={sharedViewport?.bounds.width} data-source-height={sharedViewport?.bounds.height}>
 					<div class="image-plane" style={imageStyle}>
-						<img bind:this={image} src={imageUrl} alt={acceptedTitle ?? `Original ROI ${observationId}`} style:filter={displayInverted ? 'invert(1)' : undefined} draggable="false" onload={imageLoaded} />
+						{#each imageResources as resource (resource.url)}
+							<img class="source-image" class:pending={!resource.accepted} src={resource.url}
+								alt={resource.accepted ? (acceptedTitle ?? `Original ROI ${observationId}`) : ''}
+								aria-hidden={!resource.accepted} style:filter={displayInverted ? 'invert(1)' : undefined}
+								draggable="false" onload={(event) => imageLoaded(event, resource.url)} onerror={() => imageFailed(resource.url)} />
+						{/each}
 						{#if maskUrl && maskVisible}
 							<img class="mask" src={maskUrl} alt="" aria-hidden="true" draggable="false" style:opacity={maskOpacity} />
 						{/if}
@@ -612,6 +717,7 @@
 						{/if}
 					</div>
 				</div>
+				{#if loading && !imageUrl}<p class="stage-message">Loading original image…</p>{/if}
 			{:else if loading}
 				<p class="stage-message">Loading original image…</p>
 			{:else}
@@ -670,7 +776,7 @@
 	.viewer-body { display: grid; grid-template-columns: minmax(0, 1fr) 16.75rem; min-height: 0; }
 	.stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; outline: none; background: var(--wb-stage); cursor: grab; touch-action: none; }.stage:focus-visible { box-shadow: inset var(--wb-focus); }.stage.measuring { cursor: crosshair; }
 	.viewport-window { position: absolute; overflow: hidden; }
-	.image-plane { position: absolute; transform-origin: 0 0; will-change: transform; }.image-plane > img:first-child { display: block; width: 100%; height: 100%; object-fit: fill; user-select: none; }.mask { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+	.image-plane { position: absolute; transform-origin: 0 0; will-change: transform; }.source-image { display: block; width: 100%; height: 100%; object-fit: fill; user-select: none; }.source-image.pending { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }.mask { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 	.overlay { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 	.overlay line, .overlay .region { fill: none; stroke: #ffbe3d; stroke-width: var(--overlay-stroke); }
 	.overlay .region { stroke-dasharray: var(--overlay-dash); }

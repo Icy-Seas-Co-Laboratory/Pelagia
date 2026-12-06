@@ -1,7 +1,7 @@
 import type { PresetCompatibility, PresetSettings } from '../presets/types';
 
 export type ExplorerPresentation = 'develop' | 'compare' | 'overview';
-export type ExplorerStage = 'source' | 'preprocessing' | 'segmentation' | 'roi_refinement';
+export type ExplorerStage = 'source' | 'preprocessing' | 'segmentation' | 'roi_refinement' | 'ml_evidence';
 export type ExplorerProduct = 'source' | 'preprocessed' | 'threshold_mask' | 'threshold_overlay' | 'segmentation' | 'augmented_mask' | 'candidates' | 'refined_mask' | 'refinements';
 
 export type ExplorerConfiguration = {
@@ -79,6 +79,7 @@ export const stages: { id: ExplorerStage; label: string; products: ExplorerProdu
 	{ id: 'preprocessing', label: 'Preprocessing', products: ['preprocessed'] },
 	{ id: 'segmentation', label: 'Segmentation', products: ['segmentation', 'threshold_mask', 'threshold_overlay', 'augmented_mask', 'candidates'] },
 	{ id: 'roi_refinement', label: 'ROI refinement', products: ['refinements', 'refined_mask'] },
+	{ id: 'ml_evidence', label: 'ML evidence', products: [] },
 ];
 
 export function cloneSettings(settings: PresetSettings): PresetSettings {
@@ -88,8 +89,8 @@ export function cloneSettings(settings: PresetSettings): PresetSettings {
 export function diffSettings(reference: PresetSettings, candidate: PresetSettings): { path: string; before: unknown; after: unknown }[] {
 	const result: { path: string; before: unknown; after: unknown }[] = [];
 	for (const stage of new Set([...Object.keys(reference), ...Object.keys(candidate)])) {
-		const before = reference[stage as keyof PresetSettings] ?? {};
-		const after = candidate[stage as keyof PresetSettings] ?? {};
+		const before = (reference[stage as keyof PresetSettings] ?? {}) as Record<string, unknown>;
+		const after = (candidate[stage as keyof PresetSettings] ?? {}) as Record<string, unknown>;
 		for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
 			if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) result.push({ path: `${stage}.${key}`, before: before[key], after: after[key] });
 		}

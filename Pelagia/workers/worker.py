@@ -12,7 +12,13 @@ from typing import Iterator
 
 from ..domain import PipelineStage
 from ..observability import get_core_logger
+from ..processing.oracle_client import OracleUnavailableError
+from ..storage.preset_ml_handoffs import PresetMlHandoffLeaseLost
+from ..storage.postgres import RefinementPublicationLeaseLost
 from ..services.context import AppContext
+from ..services.preset_ml_evidence import PresetMlEvidenceUnavailable
+from ..services.preset_ml_capacity import PresetMlCapacityWait
+from ..services.preset_recipe_execution import RecipeImplementationChangedError
 from .common import mark_job_frame_stage_failed
 from .memory import available_memory
 from .progress import JobCancellationRequested, JobLeaseLost, JobPauseRequested
@@ -28,6 +34,20 @@ class Worker:
     handlers: HandlerRegistry
     worker_id: str = field(default_factory=lambda: f"worker-{socket.gethostname()}")
     _memory_pressure_logged: bool = field(default=False, init=False, repr=False)
+
+    @staticmethod
+    def _job_requires_oracle(job: dict) -> bool:
+        payload = job.get("payload") or {}
+        if payload.get("kind") == "preset_ml_evidence":
+            return True
+        if job.get("stage") in (PipelineStage.CLASSIFY, PipelineStage.CLASSIFY.value) and payload.get("model_ref"):
+            return True
+        recipe = payload.get("registered_preset_recipe") or {}
+        preset = recipe.get("preset") or {}
+        refinement = (preset.get("settings") or {}).get("roi_refinement") or {}
+        # Optional evidence is dispatched after CPU publication. Only an actual
+        # Oracle-backed refinement still makes this recipe depend on Oracle.
+        return refinement.get("method") == "oracle"
 
     def _can_claim_job(self) -> bool:
         minimum = self.context.config.queue.min_available_memory_fraction
@@ -134,7 +154,12 @@ class Worker:
         return method(worker_id, job_id)
 
     @contextmanager
-    def _maintain_job_lease(self, job_id: str, lease_token: str | None) -> Iterator[None]:
+    def _maintain_job_lease(
+        self,
+        job_id: str,
+        lease_token: str | None,
+        stages: list[PipelineStage] | None = None,
+    ) -> Iterator[None]:
         """Renew a claimed job lease while its handler is running.
 
         Handlers may block in external services for longer than the queue lease.
@@ -167,6 +192,11 @@ class Worker:
         def heartbeat() -> None:
             while not stopped.wait(interval):
                 renew()
+                # Keep the operational worker registry live independently of
+                # the job lease. Long handlers otherwise look offline and can
+                # cause an administrator to start a duplicate constrained
+                # worker (notably a second ML dispatcher).
+                self._touch("working", stages=stages, leased_job_id=job_id)
 
         # Renew immediately, then continue independently while the handler runs.
         renew()
@@ -199,7 +229,13 @@ class Worker:
         )
         if control is None:
             return True
-        if not str(control.get("control_reason") or "").startswith("pause_requested:"):
+        reason = str(control.get("control_reason") or "")
+        if reason.startswith("cancel_requested:"):
+            finalize = getattr(repository, "finalize_cancelled_job", None)
+            if callable(finalize):
+                finalize(job_id, worker_id=self.worker_id, lease_token=lease_token)
+            return True
+        if not reason.startswith("pause_requested:"):
             return False
         repository.finalize_paused_job(
             job_id,
@@ -245,6 +281,10 @@ class Worker:
             raise RuntimeError("Worker requires a PostgresRepository.")
         worker_runtime_profile(stages)
 
+        refresh_oracle = getattr(self.context, "refresh_oracle_config", None)
+        if callable(refresh_oracle):
+            refresh_oracle()
+
         if self.shutdown_requested():
             self._touch("stopped", stages=stages)
             return 0
@@ -264,6 +304,18 @@ class Worker:
             # their updates against a re-claimed lease.
             job["_worker_id"] = self.worker_id
             job["_lease_token"] = lease_token
+            # A claim batch may contain more than one job.  If an operator
+            # requested shutdown while the prior handler was running, return
+            # later claims without beginning more scientific work.
+            if self.shutdown_requested():
+                if lease_token is not None:
+                    self.context.repository.defer_unstarted_job(
+                        job_id,
+                        worker_id=self.worker_id,
+                        lease_token=lease_token,
+                    )
+                self._touch("draining", stages=stages)
+                continue
             if not self._can_claim_job():
                 if lease_token is None:
                     raise RuntimeError("Cannot defer a job without a fenced lease token")
@@ -299,12 +351,32 @@ class Worker:
             try:
                 if self._acknowledge_requested_pause(job_id, lease_token):
                     continue
-                with self._maintain_job_lease(job_id, lease_token):
+                # Once an outage is known, do not repeat expensive frame/ROI
+                # work for later ML-enabled jobs. The readiness watcher owns
+                # the bounded probe and releases all current holds together.
+                has_waits = getattr(
+                    self.context.repository, "has_oracle_dependency_waits", None,
+                )
+                if self._job_requires_oracle(job) and callable(has_waits) and has_waits():
+                    raise OracleUnavailableError(
+                        "Oracle Builder is unavailable; this ML-enabled job is waiting for recovery."
+                    )
+                with self._maintain_job_lease(job_id, lease_token, stages=stages):
                     result = self.handlers.handle(job, job_context)
                 # Close the race between the handler's final checkpoint and
                 # terminal publication. This also observes immediate cancel,
                 # which invalidates the claim and therefore returns no control.
                 if self._acknowledge_requested_pause(job_id, lease_token):
+                    continue
+                if ((job.get("payload") or {}).get("kind") == "preset_ml_evidence"
+                        and (result or {}).get("status") in {"pending", "waiting_for_producer"}):
+                    from ..storage.preset_ml_handoffs import PresetMlHandoffRepository
+                    PresetMlHandoffRepository(self.context.repository).defer_consumer(
+                        project_id=project_id,
+                        handoff_id=(job["payload"])["handoff_id"],
+                        consumer_job_id=job_id, worker_id=self.worker_id,
+                        lease_token=lease_token,
+                    )
                     continue
                 completed = self._call_claim_aware(
                     self.context.repository.complete_job,
@@ -347,13 +419,83 @@ class Worker:
                             "timings": timings,
                         },
                     )
-            except (JobPauseRequested, JobCancellationRequested, JobLeaseLost) as exc:
+            except (JobPauseRequested, JobCancellationRequested, JobLeaseLost, PresetMlHandoffLeaseLost, RefinementPublicationLeaseLost) as exc:
+                self._acknowledge_requested_pause(job_id, lease_token)
                 get_core_logger("worker").info(
                     "Worker %s stopped job %s at a cooperative checkpoint: %s",
                     self.worker_id,
                     job_id,
                     exc,
                 )
+            except PresetMlCapacityWait as exc:
+                from ..storage.preset_ml_capacity import PresetMlCapacityRepository
+                held = PresetMlCapacityRepository(self.context.repository).hold_claim(
+                    job_id, worker_id=self.worker_id, lease_token=lease_token,
+                    pending_observations=exc.pending_observations,
+                    high_watermark=exc.high_watermark,
+                )
+                if held is None:
+                    self._acknowledge_requested_pause(job_id, lease_token)
+                get_core_logger("worker").info(
+                    "Worker %s released CPU job %s at ML backlog capacity %s/%s",
+                    self.worker_id, job_id, exc.pending_observations, exc.high_watermark,
+                )
+            except (OracleUnavailableError, PresetMlEvidenceUnavailable) as exc:
+                duration_ms = (time.perf_counter() - started) * 1000
+                get_core_logger("worker").warning(
+                    "Worker %s released job %s because Oracle Builder is unavailable: %s",
+                    self.worker_id, job_id, exc,
+                )
+                if self.context.logger is not None:
+                    self.context.logger.warning(
+                        "job.dependency_waiting",
+                        "Worker released a job while Oracle Builder is unavailable",
+                        project_id=project_id,
+                        job_id=job_id,
+                        run_id=run_id,
+                        asset_id=asset_id,
+                        worker_id=self.worker_id,
+                        duration_ms=duration_ms,
+                        payload={"dependency": "oracle_builder", "error_type": type(exc).__name__},
+                    )
+                hold = getattr(
+                    self.context.repository, "hold_job_for_oracle_dependency", None,
+                )
+                held = None
+                if callable(hold) and lease_token:
+                    held = hold(
+                        job_id, worker_id=self.worker_id, lease_token=lease_token,
+                        error_message=str(exc),
+                    )
+                if held is None:
+                    if lease_token and self._acknowledge_requested_pause(job_id, lease_token):
+                        continue
+                    get_core_logger("worker").warning(
+                        "Worker %s lost control before holding Oracle-dependent job %s.",
+                        self.worker_id, job_id,
+                    )
+            except RecipeImplementationChangedError as exc:
+                # A fingerprint mismatch is deterministic for this immutable
+                # job payload. Retrying would only consume its attempt budget;
+                # users must submit a newly planned preset operation instead.
+                failed = self._call_claim_aware(
+                    self.context.repository.record_failure,
+                    job["id"],
+                    str(exc),
+                    retryable=False,
+                    failure_category="implementation_changed",
+                    worker_id=self.worker_id,
+                    lease_token=lease_token,
+                )
+                if failed is not None or not lease_token:
+                    mark_job_frame_stage_failed(job, job_context)
+                if failed is None and lease_token:
+                    get_core_logger("worker").warning(
+                        "Worker %s lost lease before recording implementation drift for job %s.",
+                        self.worker_id,
+                        job_id,
+                    )
+                    continue
             except Exception as exc:
                 duration_ms = (time.perf_counter() - started) * 1000
                 get_core_logger("worker").exception(
@@ -420,7 +562,7 @@ class Worker:
         stop = stop_event or Event()
         last_requeue_at = 0.0
         last_cleanup_at: float | None = None
-        self._touch("idle", stages=stages, shutdown_requested=False)
+        self._touch("idle", stages=stages)
         try:
             while not stop.is_set():
                 if self.shutdown_requested():
@@ -444,4 +586,4 @@ class Worker:
                 if claimed == 0:
                     stop.wait(idle_sleep_seconds)
         finally:
-            self._touch("stopped", stages=stages, shutdown_requested=False)
+            self._touch("stopped", stages=stages)

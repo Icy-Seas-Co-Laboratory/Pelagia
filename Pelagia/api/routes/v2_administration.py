@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 try:
     from fastapi import APIRouter, Query, Request
@@ -102,14 +102,16 @@ else:
         active_only: bool = False,
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
+        sort: Literal["project_key", "project_name", "is_active"] = Query(default="project_key"),
+        direction: Literal["asc", "desc"] = Query(default="asc"),
     ) -> dict[str, Any]:
         """List active and inactive projects for global administration."""
         require_admin(request)
-        project_rows = get_repository(request).list_projects(
-            active_only=active_only,
-            limit=limit + 1,
-            offset=offset,
-        )
+        repository = get_repository(request)
+        if sort == "project_key" and direction == "asc":
+            project_rows = repository.list_projects(active_only=active_only, limit=limit + 1, offset=offset)
+        else:
+            project_rows = repository.list_projects(active_only=active_only, limit=limit + 1, offset=offset, sort=sort, direction=direction)
         projects = project_rows[:limit]
         return as_response(
             {

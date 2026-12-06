@@ -14,6 +14,9 @@ def get_context(request: Request) -> AppContext:
     context = getattr(request.app.state, "context", None)
     if context is None:
         raise HTTPException(status_code=503, detail="Pelagia application context is not configured.")
+    refresh = getattr(context, "refresh_oracle_config", None)
+    if callable(refresh):
+        refresh()
     return context
 
 

@@ -18,7 +18,15 @@ except ImportError:  # pragma: no cover
 else:
     from ...domain import AssetKind, PlannedRun, RawAssetManifest, RunManifest, normalize_collections
     from ...processing.ingest import is_interchange_dataset, is_supported_image_file, is_supported_video_file, list_image_frame_files
-    from ...processing.ingest_analysis import AnalyzedAsset, analyze_image_asset, analyze_ingest_path, discover_ingest_sources
+    from ...processing.ingest_analysis import (
+        BOUNDED_SOURCE_IDENTITY_SCHEME,
+        AnalyzedAsset,
+        analyze_image_asset,
+        analyze_ingest_path,
+        bounded_source_identity,
+        discover_ingest_sources,
+        is_bounded_source_identity,
+    )
     from ..auth import require_project_write
     from ._common import get_repository
     from .ingestion import _configured_import_roots, _is_relative_to, _resolve_allowed_import_path
@@ -27,6 +35,11 @@ else:
     _MAX_BROWSE_CHILDREN = 2_000
     _MAX_DISCOVERED_SOURCES = 10_000
     _MAX_DISCOVERY_DIRECTORIES = 100_000
+
+    def _is_legacy_full_sha256(value: str) -> bool:
+        return len(value) == 71 and value.startswith("sha256:") and all(
+            character in "0123456789abcdef" for character in value[7:]
+        )
 
     class SourcePreviewRequest(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -47,35 +60,52 @@ else:
 
     class SourceRegistrationRequest(SourcePreviewRequest):
         request_id: UUID
-        checksum: str = Field(min_length=71, max_length=71)
+        checksum: str = Field(
+            min_length=1, max_length=128,
+            description="Versioned bounded source identity; legacy full SHA-256 is accepted only for replay compatibility.",
+        )
 
         @field_validator("checksum")
         @classmethod
         def validate_checksum(cls, value: str) -> str:
-            if len(value) != 71 or not value.startswith("sha256:") or any(
-                character not in "0123456789abcdef" for character in value[7:]
-            ):
-                raise ValueError("checksum must be a lowercase sha256:<64 hexadecimal characters> value.")
+            if not is_bounded_source_identity(value) and not _is_legacy_full_sha256(value):
+                raise ValueError(
+                    "checksum must be a canonical sha256-prefix16m-v1 source identity "
+                    "or a legacy full SHA-256 value."
+                )
             return value
+
+    class SourceDuplicate(BaseModel):
+        """One matching, project-local registered source identity."""
+
+        asset_id: UUID
+        run_id: UUID
+        filename: str
+        path: str
 
     class SourcePreview(BaseModel):
         filename: str
         kind: Literal["video", "image", "image_sequence"]
         size_bytes: int = Field(ge=0)
-        checksum: str
-        checksum_status: Literal["computed"]
+        checksum: str = Field(description="Versioned source identity, not necessarily a whole-file checksum.")
+        checksum_status: Literal["computed", "bounded_prefix16m_v1"] = Field(
+            description="`computed` denotes legacy full SHA-256; `bounded_prefix16m_v1` hashes only source prefixes and sizes."
+        )
         media_count: int = Field(ge=0)
         warnings: list[str]
         collections: list[str] = Field(default_factory=lambda: normalize_collections(None))
         scan_mode: Literal["area_scan", "line_scan"] | None = None
         line_scan_axis: Literal["x", "y"] | None = None
         source_foreground_polarity: Literal["dark", "bright"] | None = None
+        duplicate_of: SourceDuplicate | None = None
 
     class SourceRegistration(BaseModel):
         run_id: UUID
         asset_id: UUID
         job_count: Literal[0] = 0
         preview: SourcePreview
+        status: Literal["registered", "skipped_duplicate"] = "registered"
+        duplicate_of: SourceDuplicate | None = None
 
     class SourceBrowseRoot(BaseModel):
         label: str
@@ -177,26 +207,86 @@ else:
                 frames = list_image_frame_files(folder, recursive=False)
                 for child in frames:
                     _resolve_allowed_import_path(request, str(child))
-                [asset] = analyze_ingest_path(source, kind=kind, compute_checksum=True, recursive=False)
+                [asset] = analyze_ingest_path(source, kind=kind, compute_checksum=False, recursive=False)
                 if any(frame.name.startswith(".") for frame in frames):
                     asset.warnings.append("Sequence includes hidden image frames under the legacy whole-directory policy.")
             elif kind == AssetKind.IMAGE.value:
-                asset = analyze_image_asset(source, compute_checksum=True)
+                asset = analyze_image_asset(source, compute_checksum=False)
             else:
-                [asset] = analyze_ingest_path(source, kind=kind, compute_checksum=True, recursive=False)
+                [asset] = analyze_ingest_path(source, kind=kind, compute_checksum=False, recursive=False)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Source path was not found.") from exc
-        if not asset.checksum.startswith("sha256:") or asset.checksum_status != "computed":
-            raise HTTPException(status_code=422, detail="Source did not produce a server-computed SHA-256 checksum.")
+        asset.checksum = bounded_source_identity(Path(asset.path), asset.kind)
+        asset.checksum_status = "bounded_prefix16m_v1"
+        asset.metadata = {
+            **asset.metadata,
+            "checksum_status": asset.checksum_status,
+            "source_identity": {
+                "scheme": BOUNDED_SOURCE_IDENTITY_SCHEME,
+                "content_read_budget_bytes": 16 * 1024 * 1024,
+                "semantic_target": "source_file" if asset.kind != AssetKind.IMAGE_SEQUENCE.value else "source_sequence_members",
+                "integrity_scope": "source size/member metadata plus a 16 MiB total content-read budget; not a whole-file checksum",
+            },
+        }
         return asset
 
-    def _preview(asset: AnalyzedAsset, body: SourcePreviewRequest) -> SourcePreview:
+    def _duplicate_from_row(row: dict | None) -> SourceDuplicate | None:
+        if row is None:
+            return None
+        return SourceDuplicate(
+            asset_id=row["id"], run_id=row["run_id"], filename=row["filename"], path=row["path"],
+        )
+
+    def _exact_checksum_duplicate(
+        repository, *, project_id: UUID, asset: AnalyzedAsset, cursor=None, lock: bool = False,
+    ) -> SourceDuplicate | None:
+        """Find one matching project-local source identity, including legacy rows.
+
+        Historical rows retain a full SHA-256 checksum, which cannot be converted
+        from the digest alone.  For same-size legacy candidates with a readable
+        source path, compare the current bounded identity instead.  Missing or
+        unreadable legacy sources deliberately remain non-matches; no unbounded
+        fallback read is performed.
+        """
+        query = f"""SELECT id,run_id,filename,path FROM {repository.schema}.raw_assets
+            WHERE project_id=%s AND checksum=%s
+            ORDER BY id LIMIT 1{' FOR KEY SHARE' if lock else ''}"""
+        candidate_query = f"""SELECT id,run_id,filename,path,kind,size_bytes,checksum FROM {repository.schema}.raw_assets
+            WHERE project_id=%s AND size_bytes=%s AND checksum LIKE 'sha256:%%'
+            ORDER BY id{' FOR KEY SHARE' if lock else ''}"""
+
+        def match(query_cursor) -> SourceDuplicate | None:
+            query_cursor.execute(query, (project_id, asset.checksum))
+            direct = query_cursor.fetchone()
+            if direct is not None:
+                return _duplicate_from_row(direct)
+            query_cursor.execute(candidate_query, (project_id, asset.size_bytes))
+            for candidate in query_cursor.fetchall():
+                try:
+                    candidate_identity = bounded_source_identity(
+                        Path(candidate["path"]), str(candidate["kind"]),
+                    )
+                except (FileNotFoundError, OSError, ValueError):
+                    continue
+                if candidate_identity == asset.checksum:
+                    return _duplicate_from_row(candidate)
+            return None
+
+        if cursor is not None:
+            return match(cursor)
+        with repository.connect() as connection, connection.cursor() as query_cursor:
+            return match(query_cursor)
+
+    def _preview(
+        asset: AnalyzedAsset, body: SourcePreviewRequest,
+        duplicate_of: SourceDuplicate | None = None,
+    ) -> SourcePreview:
         return SourcePreview(
             filename=asset.filename, kind=asset.kind, size_bytes=asset.size_bytes,
-            checksum=asset.checksum, checksum_status="computed", media_count=asset.media_count,
-            warnings=list(asset.warnings[:20]), **_source_context(body),
+            checksum=asset.checksum, checksum_status="bounded_prefix16m_v1", media_count=asset.media_count,
+            warnings=list(asset.warnings[:20]), duplicate_of=duplicate_of, **_source_context(body),
         )
 
     def _stored_replay(existing: dict, canonical_input: dict[str, object]) -> SourceRegistration | None:
@@ -224,8 +314,15 @@ else:
 
     @router.post("/preview", response_model=SourcePreview)
     def preview_source(request: Request, body: SourcePreviewRequest) -> SourcePreview:
-        require_project_write(request)
-        return _preview(_single_asset(request, body), body)
+        auth = require_project_write(request)
+        repository = get_repository(request)
+        asset = _single_asset(request, body)
+        return _preview(
+            asset, body,
+            _exact_checksum_duplicate(
+                repository, project_id=UUID(auth.project_id), asset=asset,
+            ),
+        )
 
     def _browse_roots(request: Request) -> list[Path]:
         return [root for root in _configured_import_roots(request) if root.is_dir()]
@@ -511,7 +608,10 @@ else:
         if asset.checksum != body.checksum:
             raise HTTPException(status_code=409, detail="Source content changed since preview; preview it again before registering.")
         asset_id = uuid5(run_id, f"{asset.path}\0{asset.checksum}")
-        fresh_reply = SourceRegistration(run_id=run_id, asset_id=asset_id, preview=_preview(asset, body))
+        preview = _preview(asset, body)
+        fresh_reply = SourceRegistration(
+            run_id=run_id, asset_id=asset_id, preview=preview, status="registered",
+        )
 
         with repository.connect() as connection:
             with connection.cursor() as cursor:
@@ -526,14 +626,23 @@ else:
                     if replay is not None:
                         connection.commit()
                         return replay
-                _lock(cursor, f"{project_id}:source:{asset.path}")
-                cursor.execute(
-                    f"SELECT assets.id FROM {repository.schema}.raw_assets assets "
-                    "WHERE assets.project_id = %s AND assets.path = %s AND assets.checksum = %s LIMIT 1 FOR KEY SHARE",
-                    (project_id, asset.path, asset.checksum),
+                # The immutable source identity is its bounded, versioned
+                # source fingerprint, not its current filesystem location. This project-local lock
+                # serializes concurrent registrations before the lookup; it
+                # also protects differently named paths in one bulk selection.
+                _lock(cursor, f"{project_id}:checksum:{asset.checksum}")
+                duplicate_of = _exact_checksum_duplicate(
+                    repository, project_id=project_id, asset=asset,
+                    cursor=cursor, lock=True,
                 )
-                if cursor.fetchone() is not None:
-                    raise HTTPException(status_code=409, detail="This source path and checksum are already registered in the project.")
+                if duplicate_of is not None:
+                    skipped = SourceRegistration(
+                        run_id=duplicate_of.run_id, asset_id=duplicate_of.asset_id,
+                        preview=_preview(asset, body, duplicate_of),
+                        status="skipped_duplicate", duplicate_of=duplicate_of,
+                    )
+                    connection.commit()
+                    return skipped
                 collections = normalize_collections(body.collections)
                 metadata = {
                     **dict(asset.metadata),

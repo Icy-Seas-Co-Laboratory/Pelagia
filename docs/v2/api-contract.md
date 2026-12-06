@@ -1,5 +1,12 @@
 # API v2 contract
 
+Review descriptors use `GET /v2/descriptors` for active published and local
+project terms. `POST /v2/observations/{id}/descriptors` accepts `kind`, `names`
+and `expected_assertion_ids`; it resolves existing terms or creates project
+terms and returns updated `tags` and `concepts`. Explicit concept choices and
+removals continue through `PUT /v2/observations/{id}/tags`. All writes require
+project write permission and preserve assignment history and CAS conflicts.
+
 FastAPI exposes the v2 namespace at `/v2`. The standard reverse proxy mounts
 the backend under `/api`. Requests use the existing project-scoped bearer
 session. `GET /v2/capabilities` exposes the supported pipeline name. Existing
@@ -53,11 +60,41 @@ affect jobs created by the requested run. Production promotion requires manager
 access and the expected per-asset revision. Other writes require editor access.
 
 `POST /v2/query/observations` serves the observation workbench. Project scope
-comes from the authenticated session. The default uses the current Production
-generation for each asset. `asset_id` narrows that scope to a source, and
+comes from the authenticated session. `population` accepts `production` (the
+backward-compatible API default) or `retained` (all completed generations, the
+web Review default). The latter does not mutate preferences. `asset_id` narrows that scope to a source, and
 `generation_id` names one exact generation. `run_id` uses the results mapped to
 that run, including reused generations. A run and exact generation are mutually
 exclusive.
+
+The population travels through analysis and matching frozen selections and is
+bound into query cursors. Explicit generation/run scopes retain their historical
+membership, including an incomplete generation's committed outputs. Default
+project populations exclude archived assets; explicit history remains readable.
+
+Registered preset checkpoints project into stable generation/observation UUIDs
+without copying or decoding their immutable ROI/mask payloads. Checkpoint
+projection is lease-fenced and replay-safe; normal complete-job publication
+validates the decoded frame population, product pairs and frozen configuration in
+the same transaction as generation completion and first-preference initialization.
+An existing preference is never overwritten. A video with no valid fixed-width
+output window instead completes as `completed_with_warning_no_valid_outputs`:
+it reports `valid_output_population: 0`, creates neither a generation nor a
+preference, and leaves all earlier immutable checkpoints intact. Image previews
+use exact retained descriptors through the shared codec reader, including JPG/PNG
+and zstd masks. Queue inspection and recorded products expose links to exact
+Review generations and clearly distinguish incomplete history. EOF provenance
+includes reported and decoded counts, first-failure/corruption and coverage
+uncertainty, packet proof when available, and user-visible warnings.
+
+Migrations `0055_preference_promotion_provenance`,
+`0056_recipe_observation_projection_markers`, and
+`0057_review_generation_job_lookup` add preference provenance, resumable projection
+markers and scoped job lookup. `pelagia migrate-recipe-observations` backfills
+existing immutable products, reports per-job failures, and never rewrites source
+or derived image bytes. It can be restricted with `--project-id`. The command
+advances all bounded `--batch-size` keyset pages, continues past failed jobs,
+prints resumable project-bound cursors, and exits nonzero if any page failed.
 
 `search` matches source name or refinement method text, an exact observation
 or frame UUID, or an ROI index. `method` filters by exact refinement method.
@@ -154,8 +191,13 @@ precedence and the response warns about that coverage. With recursion disabled,
 explicit nested selections outside the parent's direct files remain included.
 
 Sequences retain the existing whole-directory definition: all supported direct
-image frames contribute to checksum and count, including hidden frames with an
-explicit warning. Hidden directory traversal and hidden video sources are
+image frames contribute to source identity and count, including hidden frames
+with an explicit warning. V2 registration uses the versioned
+`sha256-prefix16m-v1` identity: every member contributes its byte size and
+relative path, while the asset has a total 16 MiB content-read budget allocated
+in deterministic relative-path order. It is an operational change detector, not a whole-file integrity
+checksum; legacy `sha256:<digest>` registrations retain their original full
+checksum behavior. Hidden directory traversal and hidden video sources are
 skipped. External frame symlinks are rejected, and unreadable traversal fails
 discovery rather than claiming a complete result. Interchange packages require
 their separate workflow and are reported as unsupported by this source slice.
@@ -548,7 +590,14 @@ compatibility. It includes `contract: pelagia-registered-preset-recipe-v1`,
 `publication: immutable_frame_recipe_checkpoints`, and `review_projection: false`.
 Algorithm capability is distinct from asset compatibility. Extraction uses full
 registered source frames, not the former implicit prepare defaults. Production
-ML/mask artifact bindings remain outside this supported preset contract.
+mask artifact bindings remain outside the classical preset contract.
+
+The optional `ml_evidence` preset stage is separately versioned from the
+classical recipe. Its accepted snapshot pins a sealed Oracle Builder `model_ref`
+and model SHA. Production invocation uses bounded batches and durable
+per-observation retry records. Its machine evidence is separate from Explorer's
+manual, RAM-only human-review evidence, and revisions without this explicit
+stage retain legacy behavior.
 
 Completed frame checkpoints preserve exact preset settings, registered checksum,
 acquisition facts, correction indices, decoded execution-input hash and decoder,
@@ -589,3 +638,247 @@ For API callers only, preset-population requests may include validated
 and quality fields. The accepted snapshot records resolved values and retries
 reuse it. These overrides do not change project preferences and are not exposed
 in the web processing controls.
+
+
+## Project status dashboard
+
+All `/v2/dashboard` routes require project read permission; archive mutations
+require project write permission. Data is bounded and scoped server-side.
+
+`POST /v2/dashboard/processing-status` accepts 1–250 `asset_ids` and an optional
+`preset_revision_id`. It assesses only those authorized, nonarchived assets;
+missing/foreign assets receive the same 404. Stage identities compare complete
+computation fingerprints when a target preset is supplied. The response includes
+required-stage readiness, optional ML status, matching active work and up to 20
+completed generation candidates per asset, including its current Production
+selection. This read-only assessment neither freezes a population nor queues
+work. Page selection feeds the existing processing-population confirmation API.
+ML scheduling must match both the ROI population and the ML evidence identity.
+Status recipe-stage cohorts follow the preferred generation where selected,
+and return its generation and preset name for the UI; otherwise they use latest
+attributable work.
+
+List ordering is applied before pagination. Asset queries (`GET /v2/assets`)
+accept `sort=id|filename|kind|size|frames|created_at` and `direction=asc|desc`
+(defaults `id`, `asc`); `after_id` refers to the selected ordering, with stable
+ID ties and unknown frame counts last. An unavailable or foreign-project anchor
+is rejected. Activity queries accept `summary|stage|status|asset|updated`
+(default `updated`, `desc`); progress accepts `name|count` (default `name`,
+`asc`). Dashboard cursors bind ordering and direction, so changing either starts
+a new page sequence. Stage percentages are not sortable fields.
+
+Administration project lists accept `project_key|project_name|is_active`;
+people lists accept `username|display_name|is_active|is_admin|role`; export
+history accepts `id|status|created_at|byte_size`. These existing offset-based
+routes also order globally before paging, retain authorization/project scoping,
+and preserve their previous default ordering. None of these additions establish
+large-population query performance; that requires workload-specific measurement.
+
+| Route | Behavior |
+|---|---|
+| `GET /v2/dashboard/overview` | Timestamped project queue snapshot, safe health indicators, explicitly server-wide worker aggregates; storage availability marked unprobed |
+| `GET /v2/dashboard/activities` | Keyset pages, limit 1–250; repeated `status`/`stage`, optional `asset_id`, `include_archived=false` by default |
+| `GET /v2/dashboard/progress` | Keyset asset/collection pages, `group_by=asset|collection`, optional literal substring search; per-stage evidence, units, known/unknown totals and population coverage |
+| `GET /v2/dashboard/jobs/{id}` | Scoped safe job record and ascending event history; `event_limit` and `event_after_id` support pagination |
+| `POST /v2/dashboard/jobs/{id}/archive` | Terminal-only reversible visibility, `{reason?: string}`; same-transaction authenticated audit event |
+| `POST /v2/dashboard/jobs/{id}/unarchive` | Restores visibility and records an audit event; scientific products remain untouched |
+
+Percent values are 0–100, never fractions. Missing totals remain null. Archive
+conflicts return 409; absent or wrong-project jobs return 404. Archived jobs
+cannot be retried until restored. Existing `/jobs/control` handles explicit-ID
+pause/resume; `/jobs/clear` with `mode=cancel` fences cancellation without deleting
+history. An empty ID list is a filtered bulk operation in those legacy APIs;
+clients must never send it for an empty explicit selection.
+
+Migrations `0052_job_archive` and `0053_dashboard_submission_unit_lookup` add
+nullable archival metadata and status/history lookup indexes. Migration
+`0054_archived_job_terminal_invariant` adds a terminal-status CHECK as NOT VALID
+to fence new/direct transitions without scanning old history during upgrade.
+Audit existing archive states before validating that constraint. Both single-job
+and whole-series retry reject archived retry targets; series conflicts return
+409 atomically, without requeuing sibling jobs. They preserve
+existing records. Shared multi-asset batch counters are not divided among assets
+without defensible attribution; progress reports that limitation explicitly.
+
+Recipe progress distinguishes `reported_source_frame_count` from a decoder-confirmed
+`decoded_frame_count` result. Live reported totals are not labelled as already
+decoded. Submission progress uses explicit job-progress units; unknown and mixed
+units never receive a fabricated percentage.
+
+### Cross-preset stage reuse — December 4, 2026
+
+Recipe execution records a canonical stage fingerprint over frozen source and
+acquisition facts, normalized settings and upstream keys, pipeline version,
+bounded scientific implementation digest with OpenCV/NumPy versions, and
+storage policy. Completed producers are indexed by this fingerprint; consumers
+store frozen foreign-key links to producer generation/checkpoint/result.
+Migration `0059_recipe_stage_reuse.sql` adds this linkage and is applied to the development instance.
+
+An exact refinement match may execute ML-only, or return a no-op when exact
+sealed evidence exists. Existing generation, ROI IDs and annotations are
+preserved. Changed refinement reuses segmentation; changed segmentation reuses
+preprocessing; preprocessing changes start fresh work. Prefix runs retain
+upstream descriptors and persist only the changed suffix. Reuse does not decode
+AVI, but SHA verification still reads source bytes. Missing/invalid products are
+errors, never approximate fallback inputs. Coverage and video warnings persist.
+Only completed, fingerprinted producers are eligible; legacy rows remain
+visible but are not silently blessed. Explicit Review inference-run context and
+reused/executed summaries identify the selected model cohort. Fingerprints canonicalize equivalent numeric spellings (`4` and `4.0`) while retaining genuine parameter differences.
+
+`GET /v2/recipe-products/jobs/{job_id}` returns the frozen `reuse` plan, actual `reused_stages` / `executed_stages`, original `review_generation_id`, and selected `inference_run_id`. `GET /v2/review/inference-runs` lists available runs in the supplied Review scope; `inference_run_id` in observation scope freezes the exact succeeded evidence cohort for queries, plots, and selections. Partial-prefix ML verifies its new observation population, while ML-only reuse verifies the producer population.
+
+Backend, GUI, and local Oracle acceptance passed; these checks do not establish production throughput or scientific-model accuracy.
+
+
+## Review annotation, linked filters and finalization — 2026-12-04
+
+The generated `contracts/pelagia-v2.openapi.json` is authoritative for exact
+schemas. These additions preserve the unversioned/v1 interfaces; scientific
+writes to a sealed project intentionally return actionable HTTP 409 responses
+through either API until thaw.
+
+`POST /v2/query/observations` accepts global `sort` values `recorded`, `area`,
+`source`, `method`, `annotation`, `ml_label`, `ml_confidence`,
+`prototype_similarity`, and `random`, with `direction`, `random_seed`, and
+scope-bound keyset `cursor`. The API permits up to 250 rows; Review offers fixed
+100/250 pages. `matching_count` and `count_status: exact|at_least` disclose the
+10,000-match bounded count. Method names are bounded suggestions, not an
+exhaustive facet; a supplied method still filters the complete population.
+
+The shared scope adds review/tag/evidence thresholds, `analysis_product_id`,
+`analysis_cluster_labels`, and `plot_filters`. Each range is
+`{axis, transform, minimum, maximum}` in displayed coordinates, with inclusive
+bounds and `linear|log10|sqrt|reciprocal` transforms. Ranges combine with AND;
+invalid transform domains do not match. Plot rendering omits its own rectangle
+from its display request while the gallery, freeze and export use every range.
+Scatter responses disclose bounded count status and
+`sampling: full_scope|stable_index_sample`; displayed points are not the full
+selection. Archived analysis products are rejected in active query scopes.
+
+`inference_run_id` filters cohort membership; `evidence_source_run_id` chooses
+evidence without removing ROIs lacking that packet. Evidence filters and sort
+use the same successful packet shown by the selected source. Query enrichment
+includes compact probabilities (top five plus primary/prototype classes), tags
+and review state. `/v2/observations/{id}/context?inference_run_id=...` retains
+full probabilities, recorded neighbors and provenance for inspection.
+`POST /v2/review/taxonomy-facets` shares the scope and self-excludes the current
+human label filter; verified, unverified and machine counts can overlap.
+
+`/v2/vocabularies` supports project draft creation from a built-in, custom
+concepts or an imported manifest. Detail/concept create/PATCH/fork/publish
+routes provide immutable published revisions with stable concept identities.
+Only mutable concept fields can be patched; names, aliases, parent relationships,
+selectability, exclusivity and deprecation are validated at publication.
+`GET|PUT /v2/observations/{id}/tags` exposes append-only tag assertions; PUT
+requires `action`, `concept_ids`, and `expected_assertion_ids` for concurrency.
+Annotation responses include nullable immutable `label_snapshot`; old assertions
+with no snapshot remain explicitly unknown rather than acquiring invented
+historical spellings. New assertions from all writers are snapshotted by a
+shared database trigger, including vocabulary references.
+
+`POST /v2/selections/observations/async` queues exact membership capture. Poll
+`GET /v2/selections/observations/async/{freeze_id}` and cancel through its
+`/cancel` action. A selection UUID is published only after complete capture;
+changing filters in the browser does not change that sealed population.
+`POST /v2/selection-operations` takes a `request_id`, `selection_id`, and
+`kind: assign_label|add_tags|remove_tags|set_review_status` plus the action's
+label/concepts/status. Poll the operation and paged `/results`; `/cancel` and
+`/undo` are explicit actions. Mutations and member checkpoints are atomic,
+compare frozen pre-edit assertions, and preserve intervening edits as conflicts.
+Undo is a queued compensating operation, not deletion of history. Authorization
+is rechecked during work and before publishing frozen selections.
+
+`POST /v2/selections/{selection_id}/geometry-exports` with `request_id` queues
+an owner-scoped frozen ZIP export. Poll `/exports/{id}` and download
+`/exports/{id}/download`. ZIP64/spooled writing bounds server buffering; the
+manifest includes selection/scientific provenance and annotation/tag/review
+snapshots. The browser streams to a chosen file where supported; the portable
+in-memory fallback is limited to 64 MiB. The synchronous compatibility endpoint
+remains available, but the Review flow uses the durable job.
+
+`GET /v2/project-finalization/preview` gives managers project-wide readiness,
+coverage and active science-job information. `GET /v2/project-finalization`
+returns the lifecycle and current finalization. Submit
+`POST /v2/project-finalizations` with `request_id`,
+`expected_lifecycle_revision`, and `include_embedding_analysis` to return 202
+in `sealing`; a worker captures one repeatable-read population/evidence snapshot
+before postprocessing. Readiness is revalidated at submission. Mutable human
+annotations remain available while science inputs and evidence are sealed.
+
+Poll `/v2/project-finalizations/{id}` and its `/products`; read explicitly
+referenced coordinates through `/v2/analysis-products/{id}/points` with bounded
+UUID keysets. Geometry PCA manifests parameters, normalization, components,
+variance and coordinate identity. Embedding UMAP/HDBSCAN products are separated
+by inference run/model cohort. Missing dependencies, unsuitable input and exact
+cohorts above 5,000 rows produce explicit unavailable products/reasons, never an
+undisclosed representative fit.
+
+Manager `/retry` and `/thaw` actions require idempotency request IDs and expected
+lifecycle revision. Thaw cancels the revision's running PostgreSQL work, fences
+late publication, archives/deactivates products, and reopens science processing.
+Re-finalizing creates a new revision. Explicit historical product references
+remain inspectable; live filters cannot continue using archived products.
+
+Apply migrations through `0064` using the normal migration workflow before
+starting these workers. `feature_space_analysis` serves freeze, batch and
+finalization dispatch; `export_bundle` serves geometry export. The standard dev
+stack now includes both; custom worker configurations must provide them.
+See the [delivery record](review-delivery-2026-12-04.md) for measured limits.
+
+## Project configuration read policy — 2026-12-05
+
+`GET /v2/project-settings/storage` returns the authenticated project's
+`project_id`, explicit `configured` storage overrides and `effective` codec policy
+(including value sources). It requires project read permission and accepts no
+project selector. Existing v1 `GET/PATCH /projects/{id}/storage-settings` retain
+management permissions; the configuration UI uses the privileged PATCH to save
+overrides. This read-only v2 resource exposes codec settings, not arbitrary
+project metadata or credentials.
+
+In the UI, Freeze/Thaw denotes project lifecycle only. Selection resources keep
+their existing API identities and durable membership/revision behavior while
+controls call them saved selections or selection snapshots. See
+[project configuration](project-configuration.md) for current analysis defaults.
+
+### Project Production target and collection naming
+
+`GET /v2/project-preset-targets/production` reads the desired immutable preset
+revision and pointer revision. Manager-authorized `PATCH` supplies
+`preset_revision_id` (nullable to clear) and `expected_revision`; stale state is
+409 and unavailable project revisions are 404. Changes append immutable history,
+never promote existing outputs or enqueue work. Readiness explicit revision
+requests override the project default, retaining future comparison capability.
+
+`PATCH /v2/collections/{collection_id}` accepts `name` and `expected_name` for
+project-authorized inline renaming. Stale or occupied names return 409. Stable
+IDs and ROI memberships remain unchanged; active and archived legacy asset tags
+are renamed in the same transaction. Creating/reusing a case-insensitive name
+preserves the canonical spelling rather than implicitly renaming it.
+
+### Virtual collection source timeline
+
+`GET /v2/media-browser/collections/{id}/frames?offset=0&limit=1` resolves a bounded
+logical concatenation of active collection assets, ordered by filename and asset
+UUID. Each row retains `asset_id`, `asset_filename` and source-local `frame_index`;
+`position` is the logical collection offset. `frame_count` aggregates registered
+source frames without enumerating them. An existing empty collection returns zero;
+a missing or foreign collection exposes no frame count or rows. The next cursor
+is null at the known final page. This endpoint is a live browse projection and
+does not create, merge or finalize assets. Standalone source preview requests
+continue to address the original asset and local frame index.
+
+### Oracle Builder recovery
+
+`GET /v2/projects/{project_id}/oracle-builder/recovery` returns `waiting`,
+`manual_retry_eligible`, `total_recoverable`, `processing_open`, and
+`auto_recovery {enabled,poll_seconds}`. The project must match the authorized
+project. `POST` applies the project-wide recovery operation and adds `retried` to
+the response. Viewer writes and project mismatches return 403; finalized-project
+writes return 409. Running, unrelated, paused, cancelled and archived jobs are
+excluded. Manual and automatic releases append per-job provenance in the same
+transaction as the queue change. Duplicate operations recover zero further jobs.
+
+`GET /v2/dashboard/overview` now has a typed extensible response for full-project
+failure/retry/dependency-wait counts and bounded attention records. These counts
+do not follow row filters or paging. Server worker aggregates retain their
+explicit server scope; job records remain project scoped.

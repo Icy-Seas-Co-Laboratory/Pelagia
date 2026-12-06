@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
-from ..config import CoreConfig
+from ..config import CoreConfig, OracleConfig
 from ..observability import OutputLogger
 from ..storage.output import OutputStore
 from ..storage.blob_store import BlobStore, create_kvstore, create_skerrykv_store, initialize_kvstore
@@ -23,8 +24,35 @@ class AppContext:
     logger: OutputLogger | None = None
     oracle: Any | None = None
     active_project_id: str | None = None
+    _base_oracle_config: OracleConfig | None = field(default=None, repr=False)
+    _oracle_settings_checked_at: float = field(default=-10.0, repr=False)
+    _oracle_settings_revision: int = field(default=-1, repr=False)
     _project_kvstores: dict[str, BlobStore] = field(default_factory=dict)
     _project_settings_cache: dict[str, tuple[dict[str, Any], float]] = field(default_factory=dict)
+
+    def refresh_oracle_config(self, *, force: bool = False) -> None:
+        """Snapshot host-local settings between requests/work units, never mid-RPC."""
+        if not isinstance(self.repository, PostgresRepository):
+            return
+        now = monotonic()
+        if not force and now - self._oracle_settings_checked_at < 1.0:
+            return
+        if self._base_oracle_config is None:
+            self._base_oracle_config = replace(self.config.oracle)
+        self._oracle_settings_checked_at = now
+        from .instance_oracle_settings import effective_oracle_config
+        try:
+            revision, effective = effective_oracle_config(self.config, self._base_oracle_config)
+        except Exception as exc:
+            # A corrupt/unreadable operational override must not redirect ML
+            # silently or prevent independent CPU work from completing.
+            self.config = replace(self.config, oracle=replace(self._base_oracle_config, enabled=False))
+            if self.logger is not None:
+                self.logger.error("oracle.settings_unavailable", payload={"error_type": type(exc).__name__})
+            return
+        if int(revision) >= self._oracle_settings_revision:
+            self._oracle_settings_revision = int(revision)
+            self.config = replace(self.config, oracle=effective)
 
     @classmethod
     def from_config(cls, config: CoreConfig | None = None) -> "AppContext":

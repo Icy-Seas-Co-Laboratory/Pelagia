@@ -158,7 +158,7 @@ def test_core_config_loads_packaged_defaults_without_local_config():
     assert config.oracle.enabled is True
     assert config.oracle.base_url == "http://127.0.0.1:8110"
     assert config.oracle.default_mask_model == ""
-    assert config.oracle.max_items_per_request == 64
+    assert config.oracle.max_items_per_request == 1024
     assert config.oracle.max_payload_bytes == 32 * 1024 * 1024
     assert config.oracle.max_output_bytes_per_item == 32 * 1024 * 1024
     assert config.oracle.retry_attempts == 2
@@ -650,3 +650,15 @@ def test_logging_rotation_settings_load_from_toml_and_env(tmp_path, monkeypatch)
 def test_logging_rejects_unsafe_rotation_configuration(kwargs):
     with pytest.raises(ValueError, match="logging\\."):
         LoggingConfig(**kwargs)
+
+
+def test_optional_ml_backlog_capacity_configuration(monkeypatch, tmp_path):
+    assert CoreConfig.load(local_config_path=None, use_env=False).oracle.max_pending_observations == 0
+    local = tmp_path / 'ml-capacity.toml'
+    local.write_text('[oracle]\nmax_pending_observations = 12000\n')
+    assert CoreConfig.load(local_config_path=local, use_env=False).oracle.max_pending_observations == 12000
+    monkeypatch.setenv('PELAGIA_ORACLE_MAX_PENDING_OBSERVATIONS', '25000')
+    assert CoreConfig.load(local_config_path=local).oracle.max_pending_observations == 25000
+    monkeypatch.setenv('PELAGIA_ORACLE_MAX_PENDING_OBSERVATIONS', '-1')
+    with pytest.raises(ValueError, match='max_pending_observations'):
+        CoreConfig.load(local_config_path=None)

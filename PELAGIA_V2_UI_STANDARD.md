@@ -46,18 +46,18 @@ These are legacy reference values, not a waiver of accessibility; adjust semanti
 
 One viewport-filling persistent shell, with addressable client-side mode routes. No full page reload or mode-specific independent shell. Layout: compact header (approximately 48–56px), left control rail, central result surface, right inspector, contextual lower pane beneath the central surface only. On desktop the left rail and right inspector continue beside the lower pane to the workspace bottom; the lower pane's edges align with the central surface, never extending beneath either side pane. Use continuous surfaces and 1px separators. Initial desktop pane widths around 250–280px left and 300–340px right; draggable, keyboard-adjustable, collapsible, constrained to leave a viable center, persist dimensions per mode. Lower pane resizable/collapsible; absent where not useful. At narrow widths, rails become drawers and the central view remains usable. At 1440x900 and 1280x800 the interface must work without whole-document scrolling; each pane has a deliberate scroll owner. Header and mode toolbar remain available. Preserve focus and scroll anchors when resizing or returning from an inspection modal.
 
-Header: compact Pelagia brand, Import / Process / Review / Export mode controls, project dropdown, and user badge. The user menu contains personal Preferences (theme, display-only image inversion, and Small/Medium/Large text size), project navigation, sign-out, and Administration only for users with the corresponding server or active-project management permission. Administration is a separate account workspace, not a primary scientific mode. A small center toolbar contains entity count, renderer switcher, renderer-specific controls, selection count and context actions; don't duplicate filter controls. Left rail: mode/entity categories, search, applied filter chips, meaningful facets, sorting, collapsible advanced controls; footer pinned with compact system status. Status opens an actionable jobs/system panel. Right inspector: one focused item or explicit selection summary; image preview first, compact key/value rows and expandable scientific sections below; UUID copy, provenance, related frame/asset, exact generation, availability, evidence and annotation actions as applicable. Show clear empty state without hiding the entire shell. Distinguish focused item, multi-selection and persistent basket. No silent selection of all matching records.
+Header: compact Pelagia brand, a Status landing link, Import / Process / Review / Export mode controls, project dropdown, and user badge. The user menu contains personal Preferences (theme, display-only image inversion, and Small/Medium/Large text size), project navigation, sign-out, and Administration only for users with the corresponding server or active-project management permission. Administration is a separate account workspace, not a primary scientific mode. A small center toolbar contains entity count, renderer switcher, renderer-specific controls, selection count and context actions; don't duplicate filter controls. Review keeps a flat persistent task sidebar with tabs rather than nested filter accordions. Applied filter chips appear above the central results. Table headers own server-backed ascending/descending sort and a persistent gear owns column visibility/order; non-table renderers use a compact Order control with Random/Shuffle where supported. Footer pinned with compact system status. Status opens an actionable jobs/system panel. Right inspector: one focused item or explicit selection summary; image preview first, compact key/value rows and expandable scientific sections below; UUID copy, provenance, related frame/asset, exact generation, availability, evidence and annotation actions as applicable. Show clear empty state without hiding the entire shell. Distinguish focused item, multi-selection and persistent basket. No silent selection of all matching records.
 
 Mode and contextual-tool contracts:
 - Import: browse registered sources, telemetry, datasets; ingestion via task wizard; preview source discovery and context.
-- Process: assets/collections/acquisition runs/processing runs; tile/table/tree as appropriate; explicit persistent asset basket in lower filmstrip; Build Run primary action; show pipeline status and run provenance without separate per-stage pages.
+- Process: assets/collections/acquisition runs/processing runs; tile/table/tree as appropriate; explicit persistent asset basket in a compact lower toolbar; Build Run primary action; show pipeline status and run provenance without separate per-stage pages.
 - Explorer: Develop and Compare share one preset list, stage/product selection and registered-asset/frame input; stage-specific parameters, automatic RAM previews, linked full-frame comparison viewports and a source filmstrip. Edit names inline and save presets from the same list. No Overview, saved-experiment workflow, separate inspector or preview-state panel. Explorer remains a contextual tool within Process/Presets, not a fifth header mode.
-- Review: assets, frames, ROIs, datasets, telemetry as supported; gallery, table, filmstrip, plot, hierarchy based on entity capabilities; shared filters and selection; unified annotation and evidence; preferred profile default and explicit historical generation/run scope; comparison tool; warn against double-counting alternative generations.
+- Review: assets, frames, ROIs, datasets, telemetry as supported; gallery, table, filmstrip, plot, hierarchy based on entity capabilities; shared filters and selection; unified annotation and evidence; all completed retained results by default, explicit Production-preferred and historical generation/run scopes; comparison tool; warn against double-counting alternative generations.
 - Export: browse and select scientific products, persistent selection, configure transformation then serialization, validate and preview, submit durable export, inspect artifacts/provenance.
 
 ## 4. Gallery as a first-class scientific control
 
-Implement one shared renderer with typed item adapters. V1 parity: Fit tiles mode uniformly sized cells (contain images without cropping or distortion), Original pixels mode maintaining relative source-pixel dimensions under a common scale, plus continuous scale control. V1 reference range 0.5–3x, 1x reset, base tile ~150px; treat these as initial defaults, allow tuning with actual usage. Original-pixel mode must not quietly normalize size; distinguish source-pixel scale from physical calibration. Use sensible packing, scrolling for oversize items, and viewport-bounded rendering. Avoid overlapping or silently clipped tiles. Preserve a visible item/selection anchor during scale changes. Scale control should not trigger per-pixel API requests. Image rendering should occupy most of tile area. Compact metadata strip (frame/ROI, label/evidence as relevant); optional overlays/labels; no large padded cards. Hover, keyboard focus, selection, and focused inspection visually distinguishable; no layout shift on hover. Single-click a tile, row, or plot point to focus it for inspection. Double-click or press Space to toggle selection. Shift-click adds the inclusive range from the selection anchor in the current displayed order in every selectable list, table and gallery. Preserve sticky selections outside the range and outside the current filter/page; a missing anchor starts a new range at the clicked item. Shift with an arrow extends a range in the current order where supported. Enter opens the full image viewer where available. In Process, double-click or use Space on an asset to toggle its run-basket membership. Document conventions and make keyboard selection possible. Persistent selection independent of filters; display hidden selected count if needed. Bulk 'all matching' uses server-side frozen selection, not just visible items. Virtualize or paginate efficiently; use proxy images at appropriate dimensions, lazy decode and bounded concurrency, full-res on inspection/explicit original-pixel request. Stable keys include exact immutable generation and payload identity; stale requests must not leak across project changes. Avoid one Konva stage per tile; lightweight image elements and appropriate simple overlays for galleries. Loading placeholders maintain geometry; individual failures are retriable without blanking the entire grid.
+Implement one shared renderer with typed item adapters. V1 parity: Fit tiles mode uniformly sized cells (contain images without cropping or distortion), Original pixels mode maintaining relative source-pixel dimensions under a common scale, plus continuous scale control. Annotate is the annotation image tile view; use the separate Review Table renderer for tabular data. Put removable applied-filter chips above results. Fit tiles, 1:1 pixels and scale live in the bottom image-view footer and persist across paging and view changes; omit Normalize height. ROI tiles and inspector previews show a source-pixel scale bar when geometry is known; do not invent physical calibration. V1 reference range 0.5–3x, 1x reset, base tile ~150px; treat these as initial defaults, allow tuning with actual usage. Original-pixel mode must not quietly normalize size; distinguish source-pixel scale from physical calibration. Use sensible packing, scrolling for oversize items, and viewport-bounded rendering. Avoid overlapping or silently clipped tiles. Preserve a visible item/selection anchor during scale changes. Scale control should not trigger per-pixel API requests. Image rendering should occupy most of tile area. Compact metadata strip (frame/ROI, label/evidence as relevant); optional overlays/labels; no large padded cards. Hover, keyboard focus, selection, and focused inspection visually distinguishable; no layout shift on hover. Single-click a tile, row, or plot point to focus it for inspection. Double-click or press Space to toggle selection. Shift-click adds the inclusive range from the selection anchor in the current displayed order in every selectable list, table and gallery. Preserve sticky selections outside the range and outside the current filter/page; a missing anchor starts a new range at the clicked item. Shift with an arrow extends a range in the current order where supported. Enter opens the full image viewer where available. In Process, double-click or use Space on an asset to toggle its run-basket membership. Document conventions and make keyboard selection possible. Persistent selection independent of filters; display hidden selected count if needed. Bulk 'all matching' uses server-side frozen selection, not just visible items. Virtualize or paginate efficiently; use proxy images at appropriate dimensions, lazy decode and bounded concurrency, full-res on inspection/explicit original-pixel request. Stable keys include exact immutable generation and payload identity; stale requests must not leak across project changes. Avoid one Konva stage per tile; lightweight image elements and appropriate simple overlays for galleries. Loading placeholders maintain geometry; individual failures are retriable without blanking the entire grid.
 
 ## 5. Shared scientific image viewer and inspector
 
@@ -69,7 +69,9 @@ Comparison: candidate vs refined and arbitrary compatible generation comparison,
 
 ## 6. Alternative views and specialized tools
 
-Gallery, table, filmstrip, plot and hierarchy are renderers of shared query/selection state, not separate applications. Table: dense rows, column visibility, sorting, units, stable selection, virtualize as needed. Filmstrip: large focused item with ordered thumbnails, keyboard scrubbing, visible acquisition/frame position, preserve aspect and metadata. Plot: selectable axes, units, color/group, tooltip, zoom/pan and brush selection, linked inspector, explicit aggregation/sampling indicators; handle nulls, time and depth axis conventions correctly. Server provides scalable query results; plots must not present sampled counts as authoritative totals. Hierarchy: expandable collection/acquisition/asset or taxonomy groupings as appropriate, with counts and explicit scope. Do not force every renderer on every entity.
+Record tables use whole-row focus by default: clicking cell text or empty row space focuses the entry through the same inspector/detail behavior as its name or preview. Keep an accessible keyboard activation control. Embedded buttons, links, inputs and disclosures retain their own actions without a second row action; preserve existing range/bulk selection gestures. Focusing a record does not submit edits or invoke destructive actions. Static measurement/summary tables do not invent record actions. Use the shared row interaction guard and focus/hover styling for new record tables.
+
+Gallery, table, filmstrip, plot and hierarchy are renderers of shared query/selection state, not separate applications. Table: dense rows, sortable headers whose order is applied server-side before pagination, persistent column visibility/order gear, units, stable selection, virtualize as needed. Filmstrip: dominant focused preview above ordered asset thumbnails, one thumbnail per source asset. An explicit frame slider, frame number and previous/next controls scrub within the focused asset; changing assets resets to its first frame. Show the asset/collection and original frame position, preserve aspect and metadata, and fit the preview to available pane height. Collection filmstrips page through member assets rather than expanding frames into thumbnails; ROI-only collections do not imply source frames. Plot: selectable axes, units, color/group, tooltip, zoom/pan and brush selection, linked inspector, explicit aggregation/sampling indicators; handle nulls, time and depth axis conventions correctly. Server provides scalable query results; plots must not present sampled counts as authoritative totals. Non-table renderers expose a compact Order control and retain Random/Shuffle where supported. Hierarchy: expandable collection/acquisition/asset or taxonomy groupings as appropriate, with counts and explicit scope. Do not force every renderer on every entity.
 
 Explorer is an addressable preset workbench launched from Process and Presets, without a top-level navigation item. Its minimal header reads **Pelagia Explorer**, with a return to presets and the user badge. Omit the normal mode navigation, project selector and bottom application status bar; keep actual sources and saved records authorized within their project. Develop and Compare share a single preset list with inline name editing and row-level save/lock/clone/remove actions. Put the asset/frame picker in one persistent, noncollapsible section; omit asset search for now and avoid repeated Source input controls inside processing stages. Remove Overview, the experiment/sample workflow, the separate inspector and preview-state sections. Source-frame filmstrip/navigation and detailed image inspection remain available. Focused-frame previews update automatically with debounce, bounded execution and latest-wins handling; no manual preview or auto-update settings. Preserve truthful queued/stale/error indicators close to results. Full frames support wheel/button zoom and drag pan. Compared frame views share the exact same source-coordinate rectangle, including after crop changes or panel resizing, using letterboxing without stretching or inventing missing pixels. ROI populations remain independent unless scientific correspondence is explicitly established. Original source frames ignore the global display-inversion preference; derived intensity views may use it, while binary/change masks keep their scientific orientation and colors. Previews stay in RAM and do not mutate preferred products. Preset revisions remain immutable scientific records; old experiment records/APIs are retained for compatibility, without exposing that duplicate workflow in Explorer. Larger evaluations and production submission remain separate explicit operations. The historical [Explorer goal](docs/v2/explorer-goal.md) and [implementation plan](docs/v2/explorer-implementation-plan.md) are superseded where they conflict with this accepted simplification.
 
@@ -170,15 +172,29 @@ action may appear after an error or cancellation.
 
 ### Process data browser and visual import workflow — accepted 2026-12-03
 
-Process uses Assets and Presets as two data populations in the same center pane,
-not independent tools. Both support Thumbnails, List and Filmstrip. Asset images
+Process uses Assets, Collections and Presets as data populations in the same
+center pane. Assets and collections support Gallery, List and
+Filmstrip; each collection is one virtual asset with asset and total frame counts.
+Its scrubber concatenates member assets in stable filename/UUID order, while
+preview captions retain the actual source asset and source-frame identity; presets retain their list, name thumbnails and setting schematics. Asset images
 show the original first source frame, loaded lazily through bounded thumbnail
 requests. Preset thumbnails use names; filmstrip schematics summarize major
-settings. Focus uses a light surface tint, persistent processing membership a
-distinct dark outline. Inspectors show the first frame, exact available media/
+settings. Focus uses a light background tint; persistent processing membership
+uses a stronger background fill, shared across lists, galleries and filmstrips.
+Selection does not add outlines or inset selection borders. Keep keyboard
+focus-visible rings as a separate accessibility cue and never tint image pixels. Inspectors show the first frame, exact available media/
 acquisition metadata, collections and checksum; metadata also supplies meaningful
 configurable table columns. Lists retain sorting and shared Shift selection.
-The lower run pane has its own scroll owner and aligns with the center pane.
+The center header is compact and contains the Gallery/List/Filmstrip selector. Results and inspector content have their own vertical scroll owners. The lower run pane aligns with the center pane and uses a compact, independently scrolling Run basket: selection count, collapsible membership, preset/revision selectors and Apply action. Omit Presets/Explorer links and repeated setup guidance from this tray. Process defaults to a 100 px tray, resizable from 76–140 px; the preview receives the remaining height. Other workspaces retain their own tray sizing.
+
+Process also includes **Job Queue** beside Assets and Presets in the Browse rail.
+It uses the shared operational queue, job inspector, event history and controls
+from Status. Keep Process navigation visible; finished and archived jobs are
+optional history filters. Entity populations in the main pane should offer List,
+Thumbnails and Filmstrip where meaningful. All renderers share the same records,
+sorting, focus, sticky selection and inspector. Job cards show source previews
+when attributable, otherwise a stage/progress schematic; collection cards show
+coverage and stage summaries. Changing renderer must never submit processing.
 
 Import folders expand children inline. Add and double-click add paths to sticky
 selection; disclosure changes browsing only. The lower pane is a compact path/
@@ -186,8 +202,192 @@ asset selection summary and Preview action. Preview replaces the center with a
 live-updating source list for verification and bulk/per-source scan type, polarity
 and collection editing. Required acquisition facts gate registration.
 
-Explorer adds an explicit model selector and Run model for Oracle Builder evidence
-on exact refined ROI populations. Keep classical previews automatic; ML runs only
-on user action. Show per-ROI images, class scores/decisions and embedding/evidence
+Explorer presents **ML evidence** as a distinct step after **ROI refinement**,
+with its own full results pane, model selector and Run model action on exact
+refined ROI populations. Keep model controls and evidence results out of the ROI
+refinement step. Keep classical previews automatic; ML runs only
+on user action. Resolve displayed class names from Oracle’s label fields without
+guessing missing taxonomy names. Lead result tiles with the image and predicted
+label; keep ordinals, hashes and embedding diagnostics in expandable details.
+Offer thumbnail, configurable list and filmstrip views over one result population,
+with label/confidence/top-two-gap/area/source-order sorting and no inference on
+presentation changes. Show class scores/decisions and embedding/evidence
 details with exact model/input provenance, partial failures and truthful service
 unavailability. Changing the source, recipe or model withholds obsolete evidence.
+
+### Status landing workspace — accepted 2026-12-03
+
+Project root and the brand return to Status. Keep explicit scientific deep links.
+Use the shared workbench shell: persistent left navigation/filters, compact
+activity indices, central tables, focused inspector and status footer. Activity,
+Assets, Collections, Queue and Health are views inside this workspace. Avoid a
+separate decorative dashboard-card system. Tables use shared sorting/column
+controls; state clearly when sorting applies to loaded result pages.
+
+Processing progress is a stage matrix over recorded work. Show units, unknown
+totals, evidence sources and collection coverage. Recipe stages count committed
+checkpoints; batched submissions aggregate the attributable submission/step,
+including unfinished planning. Never infer complete assets from a successful
+batch or mix incompatible units/generations. Legacy or shared-batch attribution
+can remain unknown. Inspect job records and event history within project scope.
+
+Sticky selection uses background fills and supports Shift ranges and keyboard
+selection. Pause/resume and cancellation reuse durable job controls; running
+pause is a cooperative request, not an immediate process kill. Only terminal
+jobs can be archived. Archive/restore is reversible visibility with audit events,
+not scientific deletion; require restore before retry. Viewer roles can inspect
+status but cannot control jobs. Keep server-wide worker aggregates distinct from
+project queue data, and unprobed storage availability explicitly unknown.
+
+### Project configuration and project finalization terminology — accepted 2026-12-05
+
+Place a Project configuration icon beside the active project name in the shared
+header. Open an accessible, project-scoped modal with Vocabulary, Collections
+and Storage codecs sections. Show current/effective codec policy and where
+values originate; edit only with project-management permission. Vocabulary
+revision tools use the same permission boundary. The collection catalog supports
+viewing and creating empty project-local collections for authorized editors;
+contextual membership/copy/move tools remain beside Review batch actions.
+Configuration must remain addressable without discarding Review focus, filters
+or selection, and reset scoped requests/drafts when the project changes.
+
+Use **Finalize project** and **Revert to Processing** for the whole-project scientific
+asset lifecycle after initial imagery processing. The confirmation names the
+project and explains its independence from current Review filters. Call durable
+ROI population captures **selection snapshots** internally. Do not expose manual
+selection saving/freezing or a saved-selection list. Select all matching,
+batch actions and exports prepare exact membership and captured revisions
+automatically, without locking project processing.
+
+### Annotate workflow — accepted 2026-12-05
+
+Descriptor entry is an always-visible text field with removable chips. Comma,
+Enter and pasted lists commit terms without an Add button. Suggest published
+controlled terms and allow project-specific terms in a separate project bank;
+do not silently edit a published vocabulary. Gallery images show compact ML
+classifier confidence badges and classifier/prototype disagreement indicators.
+Stored successful ROI results remain visible when a parent run is incomplete;
+show that run status separately. Missing evidence is a concise explicit state.
+
+Keep interface copy concise across the webapp. Prefer clear labels and task
+controls; place infrequent technical detail in disclosures or tooltips.
+Annotate prioritizes annotation/review state and a searchable taxonomy with
+verified, unverified and ML counts. Use a persistent annotation/search/collection area and flat Labels, Filters, ML
+and Source tabs; omit collapsible filter sections. Use human-label-first image
+tiles; tabular data belongs to the separate Table view.
+The inspector automatically shows available classifier and prototype evidence,
+including disagreement, followed by classification and review actions.
+Choose an immutable model source, rather than an inference execution; preserve
+execution provenance in details. Select all matching prepares a server-side
+selection snapshot internally and activates the selected population for batch
+actions and export.
+
+Project postprocessing produces a 32-D PCA projection and an ID-only nearest-
+neighbor graph per immutable model source. Prefer the model's bundled Oracle
+PCA basis; otherwise fit a seeded sample of project embeddings. Project
+configuration sets the sample count (default 10,000) and neighbors (default 15).
+Neighbors use Euclidean distance in the projection; disclose approximation for
+large cohorts. See [postprocessing](docs/v2/project-postprocessing.md).
+
+### Contextual help and new-user language — accepted 2026-12-05
+
+Use **Annotate** for the image annotation workspace; preserve internal registry
+identifiers and historical links. New v2 presets default to **Heuristic v2b**;
+explicit methods, saved revisions and legacy defaults remain unchanged. Keep
+common actions and concise consequences visible; offer short tooltips and
+contextual Help buttons for algorithms, storage and lifecycle decisions.
+
+Help opens an accessible dialog without discarding the current work. Bundle
+authored repository Markdown with the app, offer related topics, full guide
+pages and source Markdown, and allow guide pages without sign-in. Render only
+escaped Markdown with safe links. Keep sidebar summaries compact; distinguish
+unrecorded processing detail from a confirmed missing or completed step. Export
+without an input population should direct the user to select ROIs in Review;
+exact processing-result identifiers are secondary controls.
+
+### Import browsing and desired Production recipe — accepted 2026-12-05
+
+Import separates **Browser: Assets / Collections** from adding tasks **Add Raw
+Sources / Import Image Archive**. Assets and Collections share list, gallery and
+filmstrip conventions with Process, retain query/focus/selection, and provide
+context-specific inspectors. Collection names have an inline pencil editor
+(Enter/blur commits, Escape cancels), without a rename modal or separate Save
+action. Asset filenames remain read-only. Browsing existing data remains
+available when the project is finalized; new ingestion respects the lifecycle
+guard. SQLite ROI archives import as explicitly named collections.
+
+Raw-source ingestion has one clear progression: browse/select sources, provide
+required acquisition facts, preview discovery/duplicates/validation, and confirm
+registration. **Preview selection** must visibly start or show the current
+preview, not open an empty pane with a second equivalent Preview action. Show
+loading/errors close to the action. New raw registration requires scan type
+and acquisition polarity; an unchosen placeholder is not a valid Unspecified
+choice. Never invent missing historical facts in imported ROI metadata.
+
+Process Tools sit at the bottom of the left task sidebar. Job Queue transitions
+use client navigation and preserve the shared project shell. The desktop Run
+basket is one line: focusable count, preset/revision choices, apply, clear and
+close. Contents appear on hover or keyboard focus of the count in an accessible,
+bounded tooltip; do not expand another list in the basket. Narrow layouts may
+wrap controls to preserve usable targets rather than overflow the viewport.
+
+A project can choose a **Production preset target** from the preset workspace.
+Pin an immutable revision; when a newer revision of the same preset is saved,
+ask whether to update the target or retain the pin. Changing the comparison
+target neither queues processing nor changes existing per-asset preferred
+results. Status/readiness compare against the target; run preview captures the
+explicit selected revision. Keep explicit comparison revisions supported for
+future exploratory/intercomparison work. Queueing remains a separate confirmed
+action, and finalized projects remain protected from new processing.
+
+### Collections as virtual assets — accepted 2026-12-05
+
+Collections use the same flat browser as Assets: one collection per row, gallery
+item or filmstrip thumbnail. Omit the nested member browser and duplicate view
+selector. Lead metadata with asset count and total source-frame count; keep ROI
+membership in the contextual inspector. The enlarged preview scrubs one logical
+collection timeline, with original asset filename and local frame number visible.
+Resolve only the requested frame window; do not download or enumerate all members
+or frames to construct a scrubber. Empty and ROI-only collections retain their
+identity and honest no-source-imagery state. This is a presentation projection,
+not a merged source file or fabricated acquisition lineage. Standalone Assets
+continue to scrub within the focused source asset.
+
+### Queue attention and dependency recovery — accepted 2026-12-05
+
+A reachable API is **API connected**, not a claim that processing is healthy.
+Show server-wide online/active worker counts separately from project-wide job
+counts. Working includes leased/starting jobs. Needs attention includes failed
+and exhausted jobs, independent of result paging and finished-job visibility.
+Queued retries show their error, attempt count and scheduled retry rather than a
+stale progress phase or an unexplained Unknown. Surface a concise current-project
+error summary with inspection/history actions.
+
+Oracle Builder outages release work into a clearly named dependency wait without
+burning normal retries. Automatic readiness polling can resume those waits.
+Offer a project-wide **Retry Oracle Builder jobs** action with a concrete eligible
+count and explicit confirmation; preserve ordinary control permissions and the
+project's finalized state. Avoid claiming live Oracle availability from a
+historical failure message. Detailed policy belongs in Markdown help.
+
+### Independent ML work status — 2026-12-05
+
+A completed CPU recipe with requested downstream evidence is **ROIs complete**;
+its separate ML state remains visible in activity and readiness. Distinguish ML
+queued, running, waiting for Oracle Builder, waiting for ROI publication,
+complete and failed. Parent inspection offers **Open ML job**, including when
+the child is outside the currently loaded page. Keep the model result separate
+from human annotation, and allow Review before optional evidence finishes.
+
+### Import notices and asset editing — 2026-12-06
+
+Report exact duplicate source imports as skipped rows with a dismissible batch
+warning. Actual job failures belong to job rows/inspection, with user/project
+acknowledgement and durable history preserved; ordinary checkpoint yields are not
+failure retries. Keep focused/selected asset editing in the inspector so rows do
+not move on focus. Expose common collection chips and descriptive metadata for
+atomic selected-asset edits; distinguish mixed from unfiled values and preserve
+scientific/finalized-asset guards. Shared column controls and range-selection
+conventions apply to Status Assets, Import Assets, collection browsers and
+processing-step tables. Clearing selection resets the range anchor; the first
+Shift-click without a visible anchor establishes a new range at the target.

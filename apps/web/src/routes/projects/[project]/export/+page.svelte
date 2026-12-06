@@ -1,12 +1,15 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import HelpChip from '../../../../lib/help/HelpChip.svelte';
 	import { onDestroy } from 'svelte';
 	import type { Schema } from '@pelagia/api-client';
 	import { reviewSelection } from '#lib/review/observationSelection';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
+	import TrainingDatasetExport from '../../../../lib/review/TrainingDatasetExport.svelte';
 	import FrozenGeometryExport from '../../../../lib/review/FrozenGeometryExport.svelte';
 	import TableControls from '../../../../lib/workbench/TableControls.svelte';
+	import TableSortButton from '../../../../lib/workbench/TableSortButton.svelte';
 	import WorkspaceRail from '../../../../lib/workbench/WorkspaceRail.svelte';
 	import type { TableColumn, TableSettings } from '../../../../lib/workbench/tablePreferences';
 
@@ -19,6 +22,7 @@
 	let loading = $state(false);
 	let error = $state('');
 	let generationId = $state('');
+	let exactResultOpen = $state(false);
 	let scopeChoice = $state<Scope | null>(null);
 	let generationCount = $state<number | null>(null);
 	let previewed = $state.raw<{ intent: GeometryIntent; summary: Schema['GeometrySummary'] } | null>(null);
@@ -34,15 +38,7 @@
 	];
 	const historySorts = historyColumns.map(({ id, label }) => ({ id, label }));
 	let historyTable = $state<TableSettings>({ columns: ['id', 'status', 'created'], sort: 'created', direction: 'desc' });
-	const orderedExports = $derived.by(() => [...exports].sort((left, right) => {
-		const value = (item: Export): string | number | null => historyTable.sort === 'created' ? Date.parse(item.created_at)
-			: historyTable.sort === 'size' ? item.artifact_size_bytes ?? null : historyTable.sort === 'status' ? item.status : item.id;
-		const a = value(left); const b = value(right);
-		if (a === null || (typeof a === 'number' && !Number.isFinite(a))) return b === null ? left.id.localeCompare(right.id) : 1;
-		if (b === null || (typeof b === 'number' && !Number.isFinite(b))) return -1;
-		const order = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
-		return (order || left.id.localeCompare(right.id)) * (historyTable.direction === 'asc' ? 1 : -1);
-	}));
+	const orderedExports = $derived(exports);
 	function sortHistory(id: string) { historyTable = { ...historyTable, sort: id, direction: historyTable.sort === id && historyTable.direction === 'asc' ? 'desc' : 'asc' }; }
 
 	$effect(() => { generationId = page.url.searchParams.get('generation') ?? ''; });
@@ -50,8 +46,10 @@
 	const validGeneration = $derived(/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(generation));
 	const requestedSelection = $derived(page.url.searchParams.get('scope') === 'selected' && generation === page.url.searchParams.get('generation')?.toLowerCase());
 	const queryHandoff = $derived(requestedSelection && page.url.searchParams.get('from') === 'query');
+	const population = $derived(page.url.searchParams.get('population') === 'production' ? 'production' : 'retained');
 	const selection = $derived(workspace.client
-		? reviewSelection(workspace.client, queryHandoff ? `query-export:${generation}` : generation)
+		? reviewSelection(workspace.client, queryHandoff ? `query-export:${population}:${generation}` : `${population}:${generation}`)
+			?? reviewSelection(workspace.client, queryHandoff ? `query-export:${generation}` : generation)
 		: undefined);
 	const scope = $derived(scopeChoice ?? (requestedSelection ? 'selected' : 'generation'));
 	const intent = $derived<GeometryIntent>({
@@ -136,7 +134,8 @@
 		loading = true;
 		error = '';
 		exports = [];
-		void client.request<{ exports: Export[] }>('/exports?limit=50', { signal }).then((result) => {
+		const parameters = new URLSearchParams({ limit: '50', sort: historyTable.sort === 'created' ? 'created_at' : historyTable.sort === 'size' ? 'byte_size' : historyTable.sort, direction: historyTable.direction });
+		void client.request<{ exports: Export[] }>(`/exports?${parameters}`, { signal }).then((result) => {
 			if (!signal.aborted) exports = result.exports;
 		}).catch((reason: unknown) => {
 			if (!signal.aborted) error = reason instanceof Error ? reason.message : 'Could not load exports.';
@@ -154,18 +153,19 @@
 		<WorkspaceRail title="Export workspace" onclose={() => filtersOpen = false}>
 			<h3 class="rail-label">Browse</h3>
 			<nav class="rail-nav" aria-label="Export entities">
-				<a href="#geometry-export-heading" aria-current="page">Refinement geometry</a>
+				<a href="#exports-heading" aria-current="page">Refinement geometry</a>
+				{#if frozenSelectionId}<a href="#training-export-heading">Oracle training dataset</a>{/if}
 				<a href="#export-history-heading" onclick={() => inspectorOpen = true}>Previous exports</a>
 			</nav>
 			<h3 class="rail-label">Scope</h3>
 			<div class="rail-scope">
-				{#if frozenSelectionId}<strong>Frozen observation population</strong><span>Durable selection {frozenSelectionId}</span>
+				{#if frozenSelectionId}<strong>Selected ROIs</strong><span>Exact selected population</span>
 				{:else if validGeneration}<strong>{scope === 'selected' ? 'Selected observations' : 'Whole generation'}</strong><span>Generation {generation}</span>
-				{:else}<strong>Generation not specified</strong><span>Enter a generation UUID in the workspace.</span>{/if}
+				{:else}<strong>No ROIs selected</strong><span>Choose ROIs in Review to start an export.</span>{/if}
 			</div>
 			<div class="rail-boundary">
-				<h3 class="rail-label">History boundary</h3>
-				<p>{exports.length} previous exports loaded · server page limit 50. Complete-history filtering is not available in this bounded view.</p>
+				<h3 class="rail-label">History</h3>
+				<p title="This view shows up to 50 previous exports, not a complete-history search.">{exports.length} recent exports · up to 50 shown</p>
 			</div>
 		</WorkspaceRail>
 	{/snippet}
@@ -177,15 +177,26 @@
 			{:else if error}<p role="alert">{error}</p>
 			{:else if exports.length === 0}<p>This project has no export artifacts.</p>
 			{:else}
-				<TableControls columns={historyColumns} preferenceKey="export.history" bind:settings={historyTable} sortOptions={historySorts} scopeLabel="Sort loaded exports" />
-				<div class="history-table"><table aria-label="Export history"><thead><tr>{#each historyTable.columns as id (id)}<th scope="col" aria-sort={historyTable.sort === id ? historyTable.direction === 'asc' ? 'ascending' : 'descending' : undefined}><button class="sort-history" type="button" onclick={() => sortHistory(id)}>{historyColumns.find((column) => column.id === id)?.label}</button></th>{/each}</tr></thead><tbody>{#each orderedExports as item (item.id)}<tr>{#each historyTable.columns as id (id)}<td>{id === 'id' ? item.id : id === 'status' ? item.status : id === 'created' ? new Date(item.created_at).toLocaleString() : item.artifact_size_bytes?.toLocaleString() ?? '—'}</td>{/each}</tr>{/each}</tbody></table></div>
+				<TableControls columns={historyColumns} preferenceKey="export.history" bind:settings={historyTable} sortOptions={historySorts} showSort={false} />
+				<div class="history-table"><table aria-label="Export history"><thead><tr>{#each historyTable.columns as id (id)}<th scope="col" aria-sort={historyTable.sort === id ? historyTable.direction === 'asc' ? 'ascending' : 'descending' : 'none'}><TableSortButton label={historyColumns.find((column) => column.id === id)?.label ?? id} column={id} sort={historyTable.sort} direction={historyTable.direction} onsort={sortHistory} /></th>{/each}</tr></thead><tbody>{#each orderedExports as item (item.id)}<tr>{#each historyTable.columns as id (id)}<td>{id === 'id' ? item.id : id === 'status' ? item.status : id === 'created' ? new Date(item.created_at).toLocaleString() : item.artifact_size_bytes?.toLocaleString() ?? '—'}</td>{/each}</tr>{/each}</tbody></table></div>
 			{/if}
 		</section>
 	{/snippet}
 	<section class="geometry" aria-labelledby="geometry-export-heading">
-		<header><h1 id="exports-heading">Exports</h1><div class="pane-actions">{#if !filtersOpen}<button class="quiet" type="button" onclick={() => filtersOpen = true}>Open sidebar</button>{/if}{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Show history</button>{/if}</div></header>
+		<header><div class="title"><h1 id="exports-heading">Exports</h1><HelpChip topic="exports" /></div><div class="pane-actions">{#if !filtersOpen}<button class="quiet" type="button" onclick={() => filtersOpen = true}>Open sidebar</button>{/if}{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Show history</button>{/if}</div></header>
 	{#if frozenSelectionId}
 		<FrozenGeometryExport selectionId={frozenSelectionId} />
+		<TrainingDatasetExport selectionId={frozenSelectionId} />
+	{:else}
+	{#if !validGeneration}
+		<section class="export-start" aria-label="Choose export ROIs">
+			<h2>Choose ROIs to export</h2>
+			<p>In Review, select ROIs or all matching results, then use the Export selected action.</p>
+			<a class="review-link" href={`/projects/${page.params.project}/review`}>Choose ROIs in Review</a>
+		</section>
+	{/if}
+	{#if !validGeneration && !exactResultOpen}
+		<button type="button" class="quiet" onclick={() => exactResultOpen = true}>Export a specific processing result…</button>
 	{:else}
 	<h2 id="geometry-export-heading">Refinement geometry</h2>
 	<form onsubmit={(event) => { event.preventDefault(); void preview(); }}>
@@ -202,6 +213,7 @@
 		{#if scope === 'selected' && !selection?.size}<p>Select ROIs in Review in this tab, or choose Whole generation.</p>{/if}
 		<button disabled={!ready || preparing === intent || downloading === intent}>{preparing === intent ? 'Preparing…' : 'Preview geometry'}</button>
 	</form>
+	{/if}
 	{#if geometryError}<p role="alert">{geometryError}</p>{/if}
 	{#if summary}
 		<p>{summary.observation_count} {summary.observation_count === 1 ? 'observation' : 'observations'}. {summary.missing_area_count} missing area values.</p>
@@ -219,6 +231,10 @@
 </section>
 
 <style>
+	.title { display: flex; align-items: center; gap: .5rem; }
+	.export-start { max-width: 36rem; margin-block: 1rem 1.5rem; }
+	.export-start p { color: var(--wb-text-secondary); line-height: 1.5; }
+	.review-link { display: inline-block; padding: .45rem .65rem; color: var(--wb-accent-text, white); background: var(--wb-accent); border-radius: var(--wb-radius-control); text-decoration: none; }
 	.export-workbench { height: 100%; min-height: 0; }
 	.geometry { height: 100%; overflow: auto; padding: clamp(1rem, 3vw, 2rem); background: var(--wb-bg); }
 	header { display: flex; justify-content: space-between; gap: 1rem; max-width: 64rem; margin-bottom: 1.5rem; }
@@ -227,7 +243,6 @@
 	.history { min-width: 0; padding: .65rem .8rem; }
 	.history-table { overflow: auto; margin-top: .5rem; }
 	.history-table th { position: sticky; top: 0; }
-	.sort-history { color: inherit; border: 0; background: transparent; padding: 0; font: inherit; text-align: left; }
 	.section-heading { display: flex; justify-content: space-between; gap: 1rem; align-items: start; } .quiet { color: var(--wb-accent-strong); background: transparent; border: 0; padding: .35rem; font-weight: 650; }
 	.pane-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 	.rail-label { margin: 0 0 .35rem; color: var(--wb-text-secondary); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; }

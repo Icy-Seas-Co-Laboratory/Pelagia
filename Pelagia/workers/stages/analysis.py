@@ -34,6 +34,18 @@ def _deadline(seconds: int) -> Iterator[None]:
 
 def handle(job: dict, context: AppContext) -> dict:
     payload = dict(job.get("payload") or {})
+    if payload.get("selection_operation_id"):
+        from .selection_operations import handle as handle_selection_operation
+
+        return handle_selection_operation(job, context)
+    if payload.get("selection_freeze_request_id"):
+        from .selection_freeze import handle as handle_freeze
+
+        return handle_freeze(job, context)
+    if payload.get("finalization_id"):
+        from ...processing.project_analysis import handle as handle_finalization
+
+        return handle_finalization(job, context)
     reporter = JobProgressReporter(job, context, stage="feature_space_analysis", unit="analysis", total=1, emit_every=1)
     reporter.start("Computing UMAP and HDBSCAN")
     with _deadline(ANALYSIS_TIMEOUT_SECONDS):

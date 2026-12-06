@@ -40,6 +40,7 @@ class JobProgressReporter:
         total_known: bool | None = None,
         emit_every: int = 25,
         emit_interval_s: float = 1.5,
+        control_poll_interval_s: float = 0.0,
     ) -> None:
         self.job = job
         self.context = context
@@ -49,6 +50,9 @@ class JobProgressReporter:
         self._explicit_total_known = total_known
         self.emit_every = max(1, int(emit_every))
         self.emit_interval_s = max(0.1, float(emit_interval_s))
+        self.control_poll_interval_s = max(0.0, float(control_poll_interval_s))
+        self._last_control_at: float | None = None
+        self._last_control: dict[str, Any] | None = None
         self.started_at = monotonic()
         self.last_emit_at = 0.0
         self.last_completed = -1
@@ -95,11 +99,14 @@ class JobProgressReporter:
     def start(self, message: str | None = None) -> None:
         self.update(0, message=message or f"Starting {self.stage}", force=True)
 
-    def checkpoint(self) -> dict[str, Any] | None:
+    def checkpoint(self, *, force: bool = False) -> dict[str, Any] | None:
         """Stop leased work before the next batch when its control state changed.
 
         Lightweight repositories and direct handler calls do not carry a lease
         identity, so checkpoints remain backwards compatible no-ops for them.
+        Recipe callers may coalesce hot inner-loop reads within a short poll
+        interval; force=True always performs a fresh read. Durable publication
+        must still use the repository transaction lease fence.
         A missing control row for claimed work means that this worker no longer
         owns the lease (including the current immediate-cancellation behavior).
         """
@@ -110,6 +117,10 @@ class JobProgressReporter:
         get_control = getattr(repository, "get_job_control", None)
         if not callable(get_control) or self.job_id is None:
             return None
+        now = monotonic()
+        if (not force and self._last_control_at is not None
+                and now - self._last_control_at < self.control_poll_interval_s):
+            return self._last_control
         control = get_control(self.job_id, **identity)
         if control is None:
             raise JobLeaseLost(f"Lease lost for job {self.job_id}")
@@ -131,6 +142,8 @@ class JobProgressReporter:
             if finalized is None:
                 raise JobLeaseLost(f"Lease lost for job {self.job_id}")
             raise JobPauseRequested(f"Pause requested for job {self.job_id}")
+        self._last_control_at = now
+        self._last_control = control
         return control
 
     def update(
@@ -147,7 +160,7 @@ class JobProgressReporter:
     ) -> None:
         # Check before throttling so every logical batch boundary observes
         # operator controls even when no progress row needs to be emitted.
-        self.checkpoint()
+        self.checkpoint(force=force)
         job_id = self.job_id
         repository = self.context.repository
         if repository is None or job_id is None:

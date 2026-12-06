@@ -8,7 +8,8 @@ import json
 import tempfile
 import zipfile
 from collections.abc import Iterator
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Callable
 from uuid import UUID, uuid5
 
 from ..storage.scientific_selections import ScientificSelectionRepository
@@ -57,7 +58,10 @@ def _rows(repository: Any, project_id: UUID, selection_id: UUID) -> Iterator[dic
     """Read exact selection rows in bounded batches, never from a client UUID list."""
     schema = repository.schema
     with repository.connect() as connection, connection.cursor(name="frozen_selection_rows") as cursor:
-        cursor.execute(f"""SELECT membership.position, membership.annotation_id, membership.annotation_snapshot,
+        cursor.execute(f"""SELECT membership.position,
+            membership.annotation_id, membership.annotation_snapshot,
+            membership.review_id, membership.review_snapshot,
+            membership.tag_assertion_ids, membership.tag_assertion_snapshots,
             rois.id, rois.generation_id, rois.asset_id, rois.input_candidate_id AS candidate_detection_id, rois.frame_id,
             rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h, rois.area, assets.filename AS asset_filename
             FROM {schema}.scientific_selection_observations membership
@@ -94,7 +98,10 @@ def _digest(file: tempfile.SpooledTemporaryFile[bytes]) -> str:
     return digest.hexdigest()
 
 
-def selection_geometry_bundle(repository: Any, *, project_id: UUID, owner_user_id: UUID | None, selection_id: UUID) -> tuple[UUID, tempfile.SpooledTemporaryFile[bytes], str]:
+def selection_geometry_bundle(
+    repository: Any, *, project_id: UUID, owner_user_id: UUID | None,
+    selection_id: UUID, progress_callback: Callable[[int, int], None] | None = None,
+) -> tuple[UUID, tempfile.SpooledTemporaryFile[bytes], str]:
     selection = _selection(repository, project_id, owner_user_id, selection_id)
     summary = _summary(repository, project_id, selection_id, expected_count=selection["member_count"])
     observations = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
@@ -102,13 +109,33 @@ def selection_geometry_bundle(repository: Any, *, project_id: UUID, owner_user_i
     try:
         writer_file = io.TextIOWrapper(observations, encoding="utf-8", newline="", write_through=True)
         writer = csv.writer(writer_file, lineterminator="\n")
-        writer.writerow(("position", "observation_id", "generation_id", "asset_id", "asset_filename", "candidate_id", "frame_id", "x_px", "y_px", "width_px", "height_px", "area_px2", "annotation_id", "annotation_snapshot"))
+        writer.writerow((
+            "position", "observation_id", "generation_id", "asset_id",
+            "asset_filename", "candidate_id", "frame_id", "x_px", "y_px",
+            "width_px", "height_px", "area_px2", "annotation_id",
+            "annotation_snapshot", "review_id", "review_snapshot",
+            "tag_assertion_ids", "tag_assertion_snapshots",
+        ))
         exported_count = 0
         for row in _rows(repository, project_id, selection_id):
             exported_count += 1
-            writer.writerow((row["position"], row["id"], row["generation_id"], row["asset_id"], row["asset_filename"], row["candidate_detection_id"], row["frame_id"], row["bbox_x"], row["bbox_y"], row["bbox_w"], row["bbox_h"], row["area"], row["annotation_id"], json.dumps(row["annotation_snapshot"], sort_keys=True, separators=(",", ":"))))
+            writer.writerow((
+                row["position"], row["id"], row["generation_id"], row["asset_id"],
+                row["asset_filename"], row["candidate_detection_id"], row["frame_id"],
+                row["bbox_x"], row["bbox_y"], row["bbox_w"], row["bbox_h"],
+                row["area"], row["annotation_id"],
+                json.dumps(row["annotation_snapshot"], sort_keys=True, separators=(",", ":")),
+                row["review_id"],
+                json.dumps(row["review_snapshot"], sort_keys=True, separators=(",", ":")),
+                json.dumps(row["tag_assertion_ids"], sort_keys=True, separators=(",", ":")),
+                json.dumps(row["tag_assertion_snapshots"], sort_keys=True, separators=(",", ":")),
+            ))
+            if progress_callback is not None and exported_count % 1_000 == 0:
+                progress_callback(exported_count, summary["observation_count"])
         if exported_count != summary["observation_count"]:
             raise RuntimeError("Frozen selection membership changed while the export was prepared.")
+        if progress_callback is not None:
+            progress_callback(exported_count, summary["observation_count"])
         for row in _provenance_rows(repository, project_id, selection_id):
             provenance_file.write((json.dumps({"generation_id": str(row["generation_id"]), "asset_id": str(row["asset_id"]), "asset_filename": row["asset_filename"], "processing_run_id": str(row["processing_run_id"]), "pipeline_version": row["pipeline_version"], "resolved_config": row["resolved_config"], "generation_fingerprint": row["generation_fingerprint"]}, sort_keys=True, separators=(",", ":")) + "\n").encode())
         writer_file.detach()
@@ -121,6 +148,7 @@ def selection_geometry_bundle(repository: Any, *, project_id: UUID, owner_user_i
             "project_id": str(project_id),
             "selection_id": str(selection_id),
             "selection_scope": selection["scope"],
+            "selection_provenance_snapshot": selection.get("provenance_snapshot") or {},
             "selection_mode": selection["selection_mode"],
             "selection_created_at": selection["created_at"].isoformat(),
             "selection_intent_digest": selection["scope_digest"],
@@ -159,3 +187,54 @@ def selection_geometry_bundle(repository: Any, *, project_id: UUID, owner_user_i
     finally:
         observations.close()
         provenance_file.close()
+
+
+def publish_selection_geometry_export(*, job: dict[str, Any], context: Any, artifact: dict[str, Any], reporter: Any) -> dict[str, Any]:
+    """Stream a frozen selection bundle in the export worker and publish atomically."""
+    request = dict(artifact.get("request") or {})
+    project_id = str(job["project_id"])
+    selection_id = str(request["selection_id"])
+    selection_uuid = UUID(selection_id)
+    owner_value = request.get("selection_owner_user_id")
+
+    def progress(completed: int, total: int) -> None:
+        reporter.checkpoint()
+        reporter.update(
+            completed,
+            current={"phase": "writing_selection_geometry", "selection_id": selection_id},
+            secondary={"observation_completed": completed, "observation_total": total},
+            message=f"Writing frozen selection geometry {completed:,}/{total:,}",
+        )
+
+    _bundle_id, content, digest = selection_geometry_bundle(
+        context.repository, project_id=project_id,
+        owner_user_id=None if owner_value is None else str(owner_value),
+        selection_id=selection_uuid, progress_callback=progress,
+    )
+    from .exports.products import export_artifact_path
+    destination = export_artifact_path(
+        context, project_id=project_id, export_id=str(artifact["id"]),
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_name(f".{destination.name}.{job['id']}.partial")
+    try:
+        content.seek(0)
+        with zipfile.ZipFile(content, "r") as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+        content.seek(0)
+        with partial.open("wb") as output:
+            while chunk := content.read(1024 * 1024):
+                reporter.checkpoint()
+                output.write(chunk)
+            output.flush()
+        partial.replace(destination)
+        return {
+            "path": str(destination), "sha256": digest,
+            "size_bytes": destination.stat().st_size,
+            "manifest": manifest,
+            "snapshot_at": datetime.now(UTC),
+        }
+    finally:
+        content.close()
+        if partial.exists():
+            partial.unlink()

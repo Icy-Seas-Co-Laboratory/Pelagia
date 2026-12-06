@@ -17,7 +17,10 @@ async function signIn(page: Page, returnTo?: string) {
 	if (baseline) await page.getByLabel('Project key').fill(project!);
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	if (!baseline) await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
-	await expect(page).toHaveURL(returnTo ?? `/projects/${project}/process`);
+	if (!baseline && !returnTo) {
+		await expect(page).toHaveURL(`/projects/${project}`);
+		await page.goto(`/projects/${project}/process`);
+	} else await expect(page).toHaveURL(returnTo ?? `/projects/${project}/process`);
 }
 
 async function setTheme(page: Page, theme: 'light' | 'dark') {
@@ -46,6 +49,14 @@ async function capture(page: Page, name: string) {
 	await page.screenshot({ path: join(captureDirectory, `${name}.png`) });
 }
 
+async function selectAllMatching(page: Page): Promise<void> {
+	const task = page.waitForResponse((response) => response.request().method() === 'POST'
+		&& new URL(response.url()).pathname.endsWith('/v2/selections/observations/async'));
+	await page.getByRole('button', { name: /^Select all matching/ }).click();
+	expect((await task).status()).toBe(202);
+	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toContainText('selected', { timeout: 30_000 });
+}
+
 test.skip(!project || !generation, 'Run from tests/test_review_ui.py or supply the isolated Review fixture environment.');
 
 test('scientific Review workbench visual and interaction acceptance', async ({ page }) => {
@@ -66,9 +77,11 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
  await page.getByRole('button', { name: 'import', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Import sources' })).toBeVisible();
-	await page.getByRole('button', { name: 'Use microscopy-sequence' }).click();
-	await page.getByRole('button', { name: 'Preview source' }).click();
-	await expect(page.getByRole('heading', { name: 'Verified preview' })).toBeVisible();
+	await page.getByRole('button', { name: 'Source microscopy-sequence', exact: true }).dblclick();
+	await page.getByRole('region', { name: 'Import selection summary', exact: true }).getByRole('button', { name: 'Preview selection', exact: true }).click();
+	const importSelection = page.getByRole('region', { name: 'Import selection', exact: true });
+	await importSelection.getByRole('button', { name: 'Preview selected', exact: true }).click();
+	await expect(importSelection.getByRole('list', { name: 'Import preview results' })).toBeVisible();
 	await capture(page, 'import-dark-1440x900');
 	await nav.getByRole('link', { name: 'Process' }).click();
 	await expect(assetButton).toHaveAttribute('aria-pressed', 'true');
@@ -76,7 +89,8 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await expect(page.getByRole('heading', { name: 'Retained ROIs' })).toBeVisible();
 	await expect(page.getByRole('region', { name: 'ROI gallery', exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: /^ROI / }).first()).toBeVisible();
-	await expect(page.getByRole('listitem').getByText('Diatom validation sample', { exact: true })).toBeVisible();
+	await page.getByRole('tab', { name: 'Labels', exact: true }).click();
+	await expect(page.getByLabel('Filter by human label', { exact: true })).toContainText('Diatom validation sample');
 	const fitStages = page.locator('button[aria-label^="ROI "] .image-stage');
 	const fitBounds = await Promise.all([0, 1, 2, 3].map(async (index) => fitStages.nth(index).boundingBox()));
 	if (fitBounds.some((bound) => bound === null)) throw new Error('Expected the first four fit tiles to have visible image stages.');
@@ -91,7 +105,7 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await capture(page, 'review-dark-1440x900-fit');
 
 	// Source dimensions, not rendered thumbnail dimensions, control original-pixel layout.
-	await page.getByLabel('Original pixels').check();
+	await page.getByLabel('1:1 pixels').check();
 	await expect(page.getByLabel('Gallery scale')).toBeEnabled();
 	await page.getByLabel('Gallery scale').fill('1.5');
 	await expect(page.getByText('150%', { exact: true })).toBeVisible();
@@ -178,6 +192,7 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await tiles.nth(1).click();
 	await expect(tiles.nth(1)).toHaveAttribute('aria-pressed', 'false');
 	await expect(page.getByRole('img', { name: `ROI preview for observation ${selectedId}` })).toBeVisible();
+	await expect(page.locator('.roi-preview .scale-bar')).toBeVisible();
 	await tiles.nth(1).dblclick();
 	await expect(tiles.nth(1)).toHaveAttribute('aria-pressed', 'true');
 	await expect(viewer).toHaveCount(0);
@@ -185,6 +200,7 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await page.getByRole('button', { name: 'Table', exact: true }).click();
 	await expect(page.getByRole('table', { name: 'Observation table' }).getByRole('button', { name: `ROI ${selectedId}`, exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+	await expect(page.getByLabel('Gallery scale')).toHaveValue('1.5');
 
 	// Resizable rails are real separators and retain their changed geometry.
 	for (const label of ['Resize filters', 'Resize inspector']) {
@@ -219,28 +235,26 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	await page.getByLabel('Gallery scale').fill('1');
 	await capture(page, 'review-dark-390x820-gallery');
 
-	await page.getByRole('link', { name: 'Export 1 selected' }).click();
-	await expect(page.getByRole('radio', { name: 'Selected ROIs (1)' })).toBeChecked();
-	await expect(page.getByRole('radio', { name: 'Whole generation (36)' })).toBeVisible();
+	await page.getByRole('button', { name: 'Export 1 selected', exact: true }).click();
+	await expect(page).toHaveURL(/\/export\?selection=/, { timeout: 30_000 });
+	const frozenGeometry = page.getByRole('region', { name: 'Selected ROI geometry', exact: true });
+	await expect(frozenGeometry.getByText('1 selected ROIs', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Preview geometry' }).click();
-	await expect(page.getByText('1 observation. 0 missing area values.')).toBeVisible();
+	await expect(frozenGeometry.getByText(/^1 observations ·/)).toBeVisible();
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await capture(page, 'export-dark-1280x800-selected');
+	await page.getByRole('button', { name: 'Queue selected-ROI geometry export', exact: true }).click();
+	await expect(frozenGeometry.getByRole('status').filter({ hasText: /Export succeeded/ })).toBeVisible({ timeout: 30_000 });
+	await page.evaluate(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true }));
 	const zip = page.waitForEvent('download');
-	await page.getByRole('button', { name: 'Download geometry ZIP' }).click();
+	await page.getByRole('button', { name: 'Download selected-ROI geometry ZIP', exact: true }).click();
 	const selectedExport = await zip;
-	expect(selectedExport.suggestedFilename()).toMatch(/-selected\.zip$/);
 	expect(await selectedExport.failure()).toBeNull();
-	await page.getByRole('radio', { name: 'Whole generation (36)' }).check();
-	await expect(page.getByRole('button', { name: 'Download geometry ZIP' })).toHaveCount(0);
-	await page.getByRole('button', { name: 'Preview geometry' }).click();
-	await expect(page.getByText('36 observations. 0 missing area values.')).toBeVisible();
 
-	// A fresh tab cannot recover the old session's selected observation IDs.
+	// The exact export context is server-backed and remains reproducible in a new tab.
 	const otherTab = await page.context().newPage();
 	await signIn(otherTab, page.url());
-	await expect(otherTab.getByRole('radio', { name: 'Selected ROIs (0)' })).toBeChecked();
-	await expect(otherTab.getByRole('button', { name: 'Preview geometry' })).toBeDisabled();
+	await expect(otherTab.getByRole('region', { name: 'Selected ROI geometry', exact: true }).getByText('1 selected ROIs', { exact: true })).toBeVisible();
 	await otherTab.close();
 });
 
@@ -262,7 +276,7 @@ test('scientific Review workbench baseline visual capture', async ({ page }) => 
 	await capture(page, 'baseline-dark-1280x800');
 });
 
-test('scientific Review workbench freezes complete populations across pages and refresh', async ({ page }) => {
+test('scientific Review workbench selects complete matching populations for exact export', async ({ page }) => {
 	test.skip(baseline || !offPage, 'Requires the two-asset microscopy fixture.');
 	const population = Number(process.env.PELAGIA_REVIEW_POPULATION ?? 240);
 	await page.setViewportSize({ width: 1440, height: 900 });
@@ -270,56 +284,33 @@ test('scientific Review workbench freezes complete populations across pages and 
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
 	const gallery = page.getByRole('region', { name: 'ROI gallery', exact: true });
 	const tiles = gallery.getByRole('button', { name: /^ROI / });
-	await expect(tiles).toHaveCount(50);
-	await page.getByText('Frozen selections', { exact: true }).click();
+	await expect(tiles).toHaveCount(100);
 	const started = performance.now();
-	const created = page.waitForResponse((response) => response.url().endsWith('/v2/selections/observations') && response.request().method() === 'POST');
-	await page.getByRole('button', { name: 'Freeze all matching', exact: true }).click();
-	const frozen = await (await created).json();
-	expect(frozen.member_count).toBe(population);
-	const frozenRegion = page.getByRole('region', { name: 'Frozen population', exact: true });
-	await expect(frozenRegion.getByText(`${population.toLocaleString()} frozen ROIs`, { exact: true })).toBeVisible();
-	await expect(page.getByRole('list', { name: 'Frozen members' }).getByRole('listitem')).toHaveCount(20);
-	await expect(tiles).toHaveCount(50);
-	const firstPreview = await page.getByRole('list', { name: 'Frozen members' }).getByRole('button').first().getAttribute('title');
-	await page.getByRole('button', { name: 'Next members', exact: true }).click();
-	await expect(page.getByRole('list', { name: 'Frozen members' }).getByRole('button').first()).not.toHaveAttribute('title', firstPreview!);
-	await page.getByRole('list', { name: 'Frozen members' }).getByRole('button').first().click();
-	await expect(page.getByRole('complementary').getByRole('img', { name: /^ROI preview/ })).toBeVisible();
-	console.log(`${population}-ROI loopback fixture: complete freeze and member paging ${Math.round(performance.now() - started)} ms`);
+	await selectAllMatching(page);
+	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toContainText(`${population.toLocaleString()} selected`);
+	await expect(tiles).toHaveCount(100);
+	console.log(`${population}-ROI exact selection prepared in ${Math.round(performance.now() - started)} ms`);
 	await setTheme(page, 'light');
-	await capture(page, `frozen-review-light-1440x900-${population}`);
+	await capture(page, `selected-review-light-1440x900-${population}`);
 	await setTheme(page, 'dark');
-	await capture(page, `frozen-review-dark-1440x900-${population}`);
+	await capture(page, `selected-review-dark-1440x900-${population}`);
 
-	await tiles.first().dblclick();
-	await page.getByLabel('Exclude selected from all matching').check();
-	await page.getByRole('button', { name: 'Freeze all matching', exact: true }).click();
-	await expect(frozenRegion.getByText(`${(population - 1).toLocaleString()} frozen ROIs`, { exact: true })).toBeVisible();
-	await page.getByRole('button', { name: 'Freeze selected (1)', exact: true }).click();
-	await expect(frozenRegion.getByText('1 frozen ROIs', { exact: true })).toBeVisible();
-	await page.getByLabel('Saved frozen selection').selectOption(frozen.id);
-	await frozenRegion.getByRole('link', { name: 'Export frozen geometry' }).click();
-	await expect(page).toHaveURL(new RegExp(`/export\\?selection=${frozen.id}$`));
+	await page.getByRole('button', { name: `Export ${population.toLocaleString()} selected`, exact: true }).click();
+	await expect(page).toHaveURL(/\/export\?selection=/);
 	await page.reload();
-	await expect(page.getByText(`${population.toLocaleString()} frozen ROIs`, { exact: true })).toBeVisible();
+	const selectedGeometry = page.getByRole('region', { name: 'Selected ROI geometry', exact: true });
+	await expect(selectedGeometry.getByText(`${population.toLocaleString()} selected ROIs`, { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Preview geometry', exact: true }).click();
 	await expect(page.getByText(new RegExp(`^${population.toLocaleString()} observations ·`))).toBeVisible();
+	await page.getByRole('button', { name: 'Queue selected-ROI geometry export', exact: true }).click();
+	await expect(page.getByRole('status').filter({ hasText: /Export succeeded/ })).toBeVisible({ timeout: 30_000 });
+	await page.evaluate(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true }));
 	const download = page.waitForEvent('download');
-	await page.getByRole('button', { name: 'Download frozen geometry ZIP' }).click();
+	await page.getByRole('button', { name: 'Download selected-ROI geometry ZIP', exact: true }).click();
 	expect(await (await download).failure()).toBeNull();
 	await page.setViewportSize({ width: 1280, height: 800 });
-	await capture(page, `frozen-export-dark-1280x800-${population}`);
+	await capture(page, `selected-export-dark-1280x800-${population}`);
 	await expect(page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).resolves.toBe(true);
-
-	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
-	await page.getByText('Frozen selections', { exact: true }).click();
-	await page.getByLabel('Saved frozen selection').selectOption(frozen.id);
-	await expect(frozenRegion.getByText(`${population.toLocaleString()} frozen ROIs`, { exact: true })).toBeVisible();
-	await page.setViewportSize({ width: 390, height: 820 });
-	await page.getByRole('button', { name: 'Open filters', exact: true }).click();
-	await expect(page.getByLabel('Saved frozen selection')).toBeVisible();
-	await capture(page, `frozen-review-dark-390x820-${population}`);
 });
 
 test('scientific Review workbench imports multiple paths and configures tables', async ({ page }) => {
@@ -334,12 +325,12 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await page.getByLabel('Source polarity', { exact: true }).selectOption('bright');
 	const table = page.getByRole('table', { name: 'Import source table' });
 	await expect(table.getByRole('button', { name: 'Source standalone.png', exact: true })).toBeVisible();
-	await page.getByText('Columns', { exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await page.getByRole('checkbox', { name: 'Modified', exact: true }).uncheck();
 	await page.getByRole('checkbox', { name: 'Path', exact: true }).check();
 	await page.getByRole('button', { name: 'Move Path left', exact: true }).click();
 	await expect(table.getByRole('columnheader').nth(2)).toHaveText('Path');
-	await page.getByText('Columns', { exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await table.getByRole('columnheader', { name: /^Size/ }).getByRole('button').click();
 	await expect(table.getByRole('columnheader', { name: /^Size/ })).toHaveAttribute('aria-sort', 'ascending');
 	await page.reload();
@@ -348,9 +339,9 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await expect(table.getByRole('columnheader', { name: 'Modified' })).toHaveCount(0);
 	await expect(table.getByRole('columnheader').nth(2)).toHaveText('Path');
 	await expect(table.getByRole('columnheader', { name: /^Size/ })).toHaveAttribute('aria-sort', 'ascending');
-	await page.getByText('Columns', { exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await page.getByRole('button', { name: 'Reset table', exact: true }).click();
-	await page.getByText('Columns', { exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 
 	const folder = table.getByRole('button', { name: 'Source microscopy-sequence', exact: true });
 	await folder.click();
@@ -408,12 +399,12 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await expect(basket.getByText('3 registered · 0 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
 	await nav.getByRole('link', { name: 'Process' }).click();
 	await expect(page.getByRole('table', { name: 'Project assets' }).getByRole('button', { name: 'standalone.png', exact: true })).toBeVisible();
-	await page.getByText('Columns', { exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await page.getByRole('checkbox', { name: 'Size', exact: true }).uncheck();
 	await page.getByRole('button', { name: 'Move Kind left', exact: true }).click();
 	await expect(page.getByRole('table', { name: 'Project assets' }).getByRole('columnheader').first()).toHaveText('Kind');
 	await expect(page.getByRole('table', { name: 'Project assets' }).getByRole('columnheader', { name: 'Size' })).toHaveCount(0);
-	await page.getByText('Columns', { exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await nav.getByRole('link', { name: 'Import' }).click();
 	await expect(basket.getByRole('list', { name: 'Selected import paths' }).getByRole('listitem')).toHaveCount(3);
 	await expect(basket.getByLabel('Include subfolders')).not.toBeChecked();
@@ -438,25 +429,41 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await capture(page, 'import-multiselect-dark-1280x800');
 	await expect(page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).resolves.toBe(true);
 	await page.setViewportSize({ width: 390, height: 820 });
-	await page.getByRole('button', { name: 'Columns', exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	const menuBounds = await page.locator('.column-menu:popover-open').boundingBox();
 	expect(menuBounds && menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 390).toBe(true);
 	await page.keyboard.press('Escape');
 	await expect(page.locator('.column-menu:popover-open')).toHaveCount(0);
 	await capture(page, 'import-multiselect-dark-390x820');
 	await page.setViewportSize({ width: 1440, height: 900 });
-	await page.route('**/api/exports?limit=50', (route) => route.fulfill({ json: { exports: [
+	const exportFixtures = [
 		{ id: 'artifact-a', status: 'succeeded', created_at: '2026-12-01T00:00:00Z', artifact_size_bytes: null },
 		{ id: 'artifact-b', status: 'succeeded', created_at: '2026-12-02T00:00:00Z', artifact_size_bytes: 2048 },
 		{ id: 'artifact-c', status: 'succeeded', created_at: '2026-12-03T00:00:00Z', artifact_size_bytes: 512 },
-	] } }), { times: 1 });
+	];
+	await page.route('**/exports?**', (route) => {
+		const url = new URL(route.request().url());
+		const sort = url.searchParams.get('sort') ?? 'created_at';
+		const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1;
+		const exports = [...exportFixtures].sort((left, right) => {
+			if (sort === 'byte_size') {
+				if (left.artifact_size_bytes === null) return 1;
+				if (right.artifact_size_bytes === null) return -1;
+				return direction * (left.artifact_size_bytes - right.artifact_size_bytes);
+			}
+			return direction * left.created_at.localeCompare(right.created_at);
+		});
+		return route.fulfill({ json: { exports } });
+	});
 	await nav.getByRole('link', { name: 'Export' }).click();
+	const showHistory = page.getByRole('button', { name: 'Show history', exact: true });
+	if (await showHistory.isVisible()) await showHistory.click();
 	const history = page.getByRole('table', { name: 'Export history', exact: true });
 	await expect(history).toBeVisible();
-	await page.getByRole('button', { name: 'Columns', exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await page.getByRole('checkbox', { name: 'Size (bytes)', exact: true }).check();
 	await page.keyboard.press('Escape');
-	await history.getByRole('columnheader', { name: 'Size (bytes)', exact: true }).getByRole('button').click();
+	await history.getByRole('columnheader', { name: /^Size \(bytes\)/ }).getByRole('button').click();
 	await expect(history.locator('tbody tr').first()).toContainText('artifact-c');
 	await expect(history.locator('tbody tr').last()).toContainText('artifact-a');
 	await page.getByRole('button', { name: 'User menu', exact: true }).click();
@@ -472,13 +479,13 @@ test('scientific Review workbench preserves selection through configurable table
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
 	await page.getByRole('button', { name: 'Table', exact: true }).click();
 	const table = page.getByRole('table', { name: 'Observation table' });
-	await expect(table.getByRole('button', { name: /^ROI / })).toHaveCount(50);
+	await expect(table.getByRole('button', { name: /^ROI / })).toHaveCount(100);
 	let queryRequests = 0;
 	page.on('request', (request) => { if (request.url().endsWith('/v2/query/observations')) queryRequests++; });
-	await page.getByText('Columns', { exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await page.getByRole('checkbox', { name: 'Source', exact: true }).uncheck();
 	await page.getByRole('button', { name: 'Move Area (px²) left', exact: true }).click();
-	await page.getByText('Columns', { exact: true }).click();
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await expect(table.getByRole('columnheader').nth(1)).toContainText('Area');
 	await table.getByRole('columnheader', { name: /Area/ }).getByRole('button').click();
 	await table.getByRole('columnheader', { name: /Area/ }).getByRole('button').click();
@@ -503,9 +510,9 @@ test('scientific Review workbench searches the whole Production project', async 
 	const started = performance.now();
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
 	await expect(page).toHaveURL(new RegExp(`/projects/${project}/review$`));
-	await expect(page.getByRole('heading', { name: 'Project observations' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Retained ROIs' })).toBeVisible();
 	const tiles = page.getByRole('region', { name: 'ROI gallery', exact: true }).getByRole('button', { name: /^ROI / });
-	await expect(tiles).toHaveCount(50);
+	await expect(tiles).toHaveCount(100);
 	await page.getByRole('region', { name: 'ROI gallery', exact: true }).locator('img').first().evaluate(async (image) => {
 		await (image as HTMLImageElement).decode();
 	});
@@ -521,9 +528,9 @@ test('scientific Review workbench searches the whole Production project', async 
 	await page.getByRole('button', { name: 'Table', exact: true }).click();
 	await expect(page.getByRole('table', { name: 'Observation table' })).toBeVisible();
 	await page.getByRole('button', { name: 'Gallery', exact: true }).click();
-	await expect(tiles).toHaveCount(50);
+	await expect(tiles).toHaveCount(100);
 	expect(queryRequests).toBe(requestsBeforeSwitch);
-	await page.getByRole('button', { name: 'Load more observations' }).click();
+	await page.getByRole('button', { name: 'Next page', exact: true }).click();
 	await expect(tiles).toHaveCount(100);
 
 	const searchStarted = performance.now();
@@ -535,7 +542,8 @@ test('scientific Review workbench searches the whole Production project', async 
 	await page.getByLabel('Production source').selectOption({ label: 'microscopy-validation-frame.png' });
 	await expect(page).toHaveURL(/\?asset=/);
 	await expect(tiles).toHaveCount(36);
-	await page.getByLabel('Sort observations', { exact: true }).selectOption('area');
+	await page.getByRole('button', { name: 'Order view', exact: true }).click();
+	await page.getByRole('group', { name: 'View order', exact: true }).getByRole('button', { name: 'Area', exact: true }).click();
 	await page.getByRole('button', { name: 'Table', exact: true }).click();
 	const table = page.getByRole('table', { name: 'Observation table' });
 	await expect(table.getByRole('row')).toHaveCount(37);
@@ -545,28 +553,22 @@ test('scientific Review workbench searches the whole Production project', async 
 	}).toBe(true);
 });
 
-test('scientific Review workbench links scatter, Registry and annotation', async ({ page }) => {
+test('scientific Review workbench links scatter, Annotate and annotation', async ({ page }) => {
 	test.skip(baseline || !offPage, 'Requires the two-asset microscopy fixture.');
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
 	const gallery = page.getByRole('region', { name: 'ROI gallery', exact: true });
 	const tiles = gallery.locator('button[aria-label^="ROI "]');
-	await expect(tiles).toHaveCount(50);
-	const loaded = new Set(await tiles.evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')?.slice(4))));
-	const switcher = page.locator('[aria-label="Review layout"]');
-	let requests = 0;
-	page.on('request', (request) => { if (request.url().endsWith('/v2/analysis/scatter')) requests++; });
+	await expect(tiles).toHaveCount(100);
+	const switcher = page.locator('[aria-label="Review view"]');
 	await switcher.getByRole('button', { name: 'Plot' }).click();
-	const plot = page.getByRole('region', { name: 'Scientific scatter plot' });
-	const stage = plot.getByRole('group', { name: /^Plot points/ });
+	const plots = page.getByRole('region', { name: 'Linked plot filters' });
+	await expect(plots).toBeVisible();
+	const plot = plots.getByRole('region', { name: 'Plot filter', exact: true }).first();
 	const points = plot.locator('[data-plot-point]');
 	await expect(points).toHaveCount(240);
-	await expect(plot.getByText('240 points', { exact: true })).toBeVisible();
-	await expect.poll(() => stage.evaluate((element) => {
-		const svg = element.querySelector('svg')!;
-		return svg.viewBox.baseVal.width === Math.max(300, element.clientWidth - 18);
-	})).toBe(true);
+	await expect(plot.getByRole('status')).toContainText('240 displayed');
 	// The fixture includes overlapping markers. Use an isolated point for an exact pointer target.
 	const targetPoint = await points.evaluateAll((nodes) => {
 		const centers = nodes.map((node) => {
@@ -582,72 +584,39 @@ test('scientific Review workbench links scatter, Registry and annotation', async
 	});
 	await page.mouse.click(targetPoint.x, targetPoint.y);
 	await expect(page.getByRole('img', { name: `ROI preview for observation ${targetPoint.id}` })).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toHaveCount(0);
-	const focusedPoint = await plot.locator(`[data-plot-point="${targetPoint.id}"]`).boundingBox();
-	if (!focusedPoint) throw new Error('The focused point has no screen position.');
-	await page.mouse.dblclick(focusedPoint.x + focusedPoint.width / 2, focusedPoint.y + focusedPoint.height / 2);
-	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toContainText('1 selected');
-	await expect(page.getByRole('dialog')).toHaveCount(0);
-	await page.getByRole('button', { name: 'Clear observation selection' }).click();
+	await plot.getByRole('button', { name: 'Edit X axis' }).click();
 	await plot.getByLabel('X axis', { exact: true }).selectOption('bbox_width_px');
-	await plot.getByLabel('Y axis', { exact: true }).selectOption('mean_gray_value');
-	await plot.getByLabel('Plot color').selectOption('cluster');
-	await expect(plot.getByText('Cluster 3', { exact: true })).toBeVisible();
-	await expect(points).toHaveCount(240);
+	await page.keyboard.press('Escape');
+	await plot.getByText('Set rectangle bounds', { exact: true }).click();
+	await plot.getByRole('button', { name: 'Start with displayed bounds', exact: true }).click();
+	await expect(plot.getByRole('button', { name: 'Clear rectangle', exact: true })).toBeVisible();
 	await setTheme(page, 'light');
 	await capture(page, 'review-plot-light-1440x900');
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await setTheme(page, 'dark');
 	await capture(page, 'review-plot-dark-1280x800');
-	const ids = await points.evaluateAll((dots) => dots.map((dot) => dot.getAttribute('data-plot-point')!));
-	const offPagePosition = ids.findIndex((id) => !loaded.has(id));
-	expect(offPagePosition).toBeGreaterThanOrEqual(0);
-	await stage.press('Home');
-	for (let i = 0; i < offPagePosition; i++) await stage.press('ArrowRight');
-	await expect(page.getByRole('img', { name: `ROI preview for observation ${ids[offPagePosition]}` })).toBeVisible();
-	await stage.press('Enter');
-	const viewer = page.getByRole('dialog', { name: /^Scientific image viewer for / });
-	await expect(viewer).toBeVisible();
-	await page.keyboard.press('Escape');
-	await expect(viewer).toHaveCount(0);
-	const frame = await plot.locator('.grid-frame').boundingBox();
-	if (!frame) throw new Error('The scatter plot has no drawing area.');
-	await page.mouse.move(frame.x + 3, frame.y + 3);
-	await page.mouse.down();
-	await page.mouse.move(frame.x + frame.width - 3, frame.y + frame.height - 3, { steps: 8 });
-	await page.mouse.up();
-	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toHaveText('240 selected · 190 hidden ×');
+	await plot.getByRole('button', { name: 'Clear rectangle', exact: true }).click();
 	await switcher.getByRole('button', { name: 'Gallery' }).click();
 	await expect(gallery).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toHaveText('240 selected · 190 hidden ×');
-	const requestsBeforeSwitch = requests;
 	await switcher.getByRole('button', { name: 'Plot' }).click();
 	await expect(points).toHaveCount(240);
-	await expect(plot.getByLabel('Plot color')).toHaveValue('cluster');
-	expect(requests).toBe(requestsBeforeSwitch);
-	await page.getByRole('button', { name: 'Clear observation selection' }).click();
+	await expect(plot.getByRole('button', { name: 'Edit X axis' })).toContainText('Detection width');
 
-	await switcher.getByRole('button', { name: 'Registry' }).click();
-	await page.getByRole('button', { name: 'List', exact: true }).click();
-	const registry = page.getByRole('table', { name: 'Observation registry' });
-	await expect(registry.getByText('Diatom validation sample', { exact: false }).first()).toBeVisible();
-	const unannotated = registry.getByRole('row').filter({ hasText: 'No human label' }).first();
-	const registryPreview = unannotated.getByRole('button', { name: /^ROI / });
-	await expect.poll(() => registryPreview.locator('img').evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-	const registryId = (await registryPreview.getAttribute('aria-label'))!.slice(4);
-	await unannotated.getByRole('cell').filter({ hasText: 'No human label' }).click();
-	await expect(page.getByRole('img', { name: `ROI preview for observation ${registryId}` })).toBeVisible();
+	await switcher.getByRole('button', { name: 'Annotate' }).click();
+	const registry = page.getByRole('region', { name: 'ROI gallery', exact: true });
+	const registryPreview = registry.locator('button[id^="observation-tile-"]').nth(1);
+	await expect(registryPreview).toBeVisible();
+	await registryPreview.click();
+	await expect(page.getByRole('complementary').getByRole('img', { name: /^ROI preview for observation / })).toBeVisible();
 	await expect(registryPreview).toHaveAttribute('aria-pressed', 'false');
 	await registryPreview.dblclick();
 	await expect(registryPreview).toHaveAttribute('aria-pressed', 'true');
-	await expect(viewer).toHaveCount(0);
-	await capture(page, 'review-registry-thumbnail-list-dark-1280x800');
+	await capture(page, 'review-annotate-tiles-dark-1280x800');
 	await registryPreview.dblclick();
 	await expect(registryPreview).toHaveAttribute('aria-pressed', 'false');
 	await expect(registry.getByRole('checkbox')).toHaveCount(0);
-	await unannotated.getByRole('button', { name: 'Annotate' }).click();
-	const annotation = page.getByRole('region', { name: 'Human annotation' });
-	await expect(annotation.getByRole('heading', { name: 'Human annotation' })).toBeFocused();
+	const annotation = page.locator('details.annotation-panel').filter({ has: page.getByText('Annotation history', { exact: true }) });
+	await annotation.getByText('Annotation history', { exact: true }).click();
 	await annotation.getByText('Add project label', { exact: true }).click();
 	await annotation.getByLabel('New label name').fill('Second fixture label');
 	const creating = page.waitForResponse((response) => response.url().includes('/v2/labels') && response.request().method() === 'POST');
@@ -655,36 +624,35 @@ test('scientific Review workbench links scatter, Registry and annotation', async
 	const created = await creating;
 	expect(created.status()).toBe(201);
 	await expect(annotation.getByLabel('Label', { exact: true })).toHaveValue((await created.json()).id);
-	await annotation.getByLabel('Notes').fill('Reviewed from Registry.');
 	const recording = page.waitForResponse((response) => response.url().endsWith('/annotations') && response.request().method() === 'POST');
 	await annotation.getByRole('button', { name: 'Record label' }).click();
 	expect((await recording).status()).toBe(201);
-	await expect(annotation.getByText('Reviewed from Registry.')).toBeVisible();
-	await expect(registry.getByText('Second fixture label · accepted', { exact: true })).toBeVisible();
+	await expect(annotation.locator('.annotation-history')).toContainText('Second fixture label');
+	await expect(page.locator('.inspector[aria-label="Selected observation"]')).toContainText('Second fixture label');
 	const filtering = page.waitForResponse((response) => response.url().endsWith('/v2/query/observations') && response.request().postDataJSON()?.annotation_state === 'annotated');
-	await page.getByLabel('Human annotation state').selectOption('annotated');
+	await page.getByRole('region', { name: 'Annotation state' }).getByRole('button', { name: 'Labeled', exact: true }).click();
 	const filtered = await filtering;
 	expect(filtered.status()).toBe(200);
 	expect((await filtered.json()).observations.map((item: { current_annotation: { label_name: string } }) => item.current_annotation.label_name).sort()).toEqual(['Diatom validation sample', 'Second fixture label']);
-	await expect(registry.getByRole('row').filter({ has: page.getByRole('button', { name: /^ROI / }) })).toHaveCount(2);
-	await capture(page, 'review-registry-dark-1280x800');
+	await expect(registry.locator('button[id^="observation-tile-"]')).toHaveCount(2);
+	await capture(page, 'review-annotate-dark-1280x800');
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await setTheme(page, 'light');
-	await capture(page, 'review-registry-light-1440x900');
+	await capture(page, 'review-annotate-light-1440x900');
 	await page.setViewportSize({ width: 390, height: 820 });
-	await capture(page, 'review-registry-light-390x820');
+	await capture(page, 'review-annotate-light-390x820');
 	await switcher.getByRole('button', { name: 'Plot' }).click();
 	await expect(points).toHaveCount(2);
-	await expect(plot.getByText('2 points', { exact: true })).toBeVisible();
+	await expect(plot.getByRole('status')).toContainText('2 displayed');
 	await capture(page, 'review-plot-light-390x820');
 });
 
-test('scientific Review workbench scales table thumbnails and classifies from Registry images', async ({ page }) => {
+test('scientific Review workbench scales table thumbnails and classifies from Annotate images', async ({ page }) => {
 	test.skip(baseline || !offPage, 'Requires the two-asset microscopy fixture.');
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
-	const switcher = page.locator('[aria-label="Review layout"]');
+	const switcher = page.locator('[aria-label="Review view"]');
 	await switcher.getByRole('button', { name: 'Table', exact: true }).click();
 	const table = page.getByRole('table', { name: 'Observation table' });
 	const previews = table.locator('tbody button');
@@ -722,29 +690,26 @@ test('scientific Review workbench scales table thumbnails and classifies from Re
 	await page.keyboard.press('Escape');
 	await expect(viewer).toHaveCount(0);
 
-	await switcher.getByRole('button', { name: 'Registry' }).click();
+	await switcher.getByRole('button', { name: 'Annotate' }).click();
 	const gallery = page.getByRole('region', { name: 'ROI gallery', exact: true });
 	const tiles = gallery.locator('button[id^="observation-tile-"]');
-	await expect(tiles).toHaveCount(50);
-	await expect(gallery.getByText('Diatom validation sample · accepted', { exact: true })).toBeVisible();
+	await expect(tiles).toHaveCount(100);
 	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toContainText('2 selected');
 	const tools = page.getByRole('region', { name: 'Classification tools' });
 	await expect(tools).toBeVisible();
 	await page.getByRole('button', { name: 'Expand Microscopy fixture labels' }).click();
 	await page.getByRole('button', { name: 'Use Diatom validation sample for the pending annotation' }).click();
-	await expect(tools.getByRole('button', { name: 'Assign label' })).toBeEnabled();
-	await gallery.getByLabel('Normalize height', { exact: true }).check();
+	await expect(tools.getByRole('button', { name: 'Apply label' })).toBeEnabled();
 	const stages = gallery.locator('.image-stage');
-	await expect.poll(async () => (await stages.nth(0).boundingBox())?.height).toBe((await stages.nth(1).boundingBox())?.height);
-	const widthSet = await stages.evaluateAll((elements) => new Set(elements.slice(0, 8).map((element) => element.getBoundingClientRect().width)).size);
-	expect(widthSet).toBeGreaterThan(1);
+	await expect(gallery.getByLabel('Normalize height', { exact: true })).toHaveCount(0);
+	await expect(gallery.locator('.scale-bar').first()).toBeVisible();
+	await expect(gallery.locator('.scale-bar').first()).toContainText(/px$/);
 	await tools.getByRole('button', { name: 'Shortcuts', exact: true }).click();
 	const shortcuts = page.getByRole('dialog', { name: 'Classification shortcuts' });
 	await shortcuts.getByLabel('Assign shortcut 1').selectOption({ label: 'Diatom validation sample' });
 	await shortcuts.getByRole('button', { name: 'Close classification shortcuts' }).click();
 	await expect(tools.getByLabel('Auto-advance')).toBeChecked();
-	await capture(page, 'review-registry-images-dark-1280x800');
-	await page.getByRole('button', { name: 'Close inspector', exact: true }).click();
+	await capture(page, 'review-annotate-images-dark-1280x800');
 	await tiles.first().focus();
 	await tiles.first().click();
 	const saving = page.waitForResponse((response) => response.url().endsWith('/annotations') && response.request().method() === 'POST');
@@ -753,23 +718,22 @@ test('scientific Review workbench scales table thumbnails and classifies from Re
 	await expect(tools.getByRole('status')).toContainText('Diatom validation sample recorded');
 	await expect(tiles.nth(1)).toBeFocused();
 	await expect(page.getByRole('button', { name: 'Clear observation selection' })).toContainText('2 selected');
-	await page.getByRole('button', { name: 'Open inspector', exact: true }).click();
 
 	const search = tools.getByRole('combobox', { name: 'Search classifications' });
 	await search.fill('microscopy fixture');
 	await expect(tools.getByRole('option', { name: 'Microscopy fixture labels' })).toBeVisible();
 	await search.press('Escape');
-	await page.getByRole('button', { name: 'Images', exact: true }).focus();
+	await page.getByRole('button', { name: 'Annotate', exact: true }).focus();
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await setTheme(page, 'light');
-	await capture(page, 'review-registry-images-light-1440x900');
+	await capture(page, 'review-annotate-images-light-1440x900');
 	await page.setViewportSize({ width: 390, height: 820 });
 	await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
 	await gallery.getByRole('slider', { name: 'Gallery scale' }).click({ position: { x: 28, y: 10 } });
 	await gallery.getByRole('slider', { name: 'Gallery scale' }).fill('1');
-	await expect(page.getByRole('heading', { name: 'Project observations' })).toBeInViewport();
+	await expect(page.getByRole('heading', { name: 'ROIs', exact: true })).toBeInViewport();
 	await expect(stages.first()).toBeInViewport({ ratio: .25 });
-	await capture(page, 'review-registry-images-light-390x820');
+	await capture(page, 'review-annotate-images-light-390x820');
 	await switcher.getByRole('button', { name: 'Table', exact: true }).click();
 	await expect(scale).toHaveValue('1.5');
 	await page.getByRole('button', { name: 'Reset table thumbnail scale' }).click();
@@ -810,8 +774,20 @@ test('scientific Review workbench account administration and advanced project op
 	await capture(page, 'administration-overview-light-1440x900');
 	const sections = page.getByRole('navigation', { name: 'Administration sections' });
 	await sections.getByRole('button', { name: 'Projects', exact: true }).click();
-	await page.getByRole('button', { name: project!, exact: true }).click();
+	const projectsTable = page.getByRole('region', { name: 'Project administration', exact: true }).getByRole('table');
+	const projectStateSort = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return url.pathname.endsWith('/v2/administration/projects') && url.searchParams.get('sort') === 'is_active' && url.searchParams.get('direction') === 'asc';
+	});
+	const projectStateHeader = projectsTable.getByRole('columnheader', { name: /^State/ });
+	await projectStateHeader.getByRole('button').click();
+	await projectStateSort;
+	await expect(projectStateHeader).toHaveAttribute('aria-sort', 'ascending');
 	const details = page.getByRole('complementary', { name: 'Project details' });
+	const projectRow = projectsTable.locator('tbody tr').filter({ hasText: project! });
+	await projectRow.getByRole('cell').nth(1).click();
+	await expect(projectRow).toHaveClass(/focused/);
+	await expect(details.getByLabel('Project name', { exact: true })).toHaveValue(project!);
 	await details.getByLabel('Description', { exact: true }).fill('Administration browser fixture description');
 	await details.getByRole('button', { name: 'Save project details' }).click();
 	await expect(details.getByText('Project details saved.')).toBeVisible();
@@ -820,8 +796,19 @@ test('scientific Review workbench account administration and advanced project op
 	await expect(details.getByLabel('Description', { exact: true })).toHaveValue('Administration browser fixture description');
 	await capture(page, 'administration-projects-light-1440x900');
 	await sections.getByRole('button', { name: 'People', exact: true }).click();
-	await expect(page.getByRole('table', { name: 'People' })).toBeVisible();
-	await page.getByRole('table', { name: 'People' }).getByRole('button', { name: /review-visual-viewer/ }).click();
+	const peopleTable = page.getByRole('table', { name: 'People' });
+	await expect(peopleTable).toBeVisible();
+	const accountSort = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return url.pathname.endsWith('/users') && url.searchParams.get('sort') === 'is_active' && url.searchParams.get('direction') === 'asc';
+	});
+	const accountHeader = peopleTable.getByRole('columnheader', { name: /^Account status/ });
+	await accountHeader.getByRole('button').click();
+	await accountSort;
+	await expect(accountHeader).toHaveAttribute('aria-sort', 'ascending');
+	const viewerRow = peopleTable.locator('tbody tr').filter({ hasText: 'review-visual-viewer' });
+	await viewerRow.getByRole('cell').last().click();
+	await expect(viewerRow).toHaveClass(/selected/);
 	await capture(page, 'administration-people-initial');
 	const membership = page.getByRole('group', { name: 'Project membership' });
 	await membership.getByLabel('Role', { exact: true }).selectOption('editor');
@@ -881,7 +868,7 @@ test('scientific Review workbench account administration and advanced project op
 	expect(body.project.metadata.instrument).toBe('microscopy fixture');
 	expect(body.project.settings.storage.frame).toEqual({ encoding: 'png', quality: 93 });
 	expect(body.project.settings.storage.roi).toEqual({ large_min_pixels: 64000, mask_encoding: 'zstd' });
-	await expect(page).toHaveURL(`/projects/${body.project.project_key}/process`);
+	await expect(page).toHaveURL(`/projects/${body.project.project_key}`);
 	await page.reload();
 	await expect(page.getByLabel('Active project')).toHaveValue(body.project.project_key);
 });
@@ -1134,7 +1121,7 @@ test('scientific Review workbench requires an explicit preset before processing'
  const nav = page.getByRole('navigation', { name: 'Workspace modes' });
  await page.getByRole('table', { name: 'Project assets' }).locator('button.asset-name').first().dblclick();
  await expect(page.getByRole('button', { name: 'Prepare source assets', exact: true })).toHaveCount(0);
- await expect(page.getByRole('button', { name: 'Apply preset to selected assets', exact: true })).toBeDisabled();
+ await expect(page.getByRole('button', { name: 'Preview run', exact: true })).toBeDisabled();
  await page.getByRole('link', { name: 'Open Explorer', exact: true }).click();
  await page.getByRole('button', { name: /^Preprocessing/ }).click();
  await page.getByLabel('Correction mode', { exact: true }).selectOption('none');
@@ -1153,7 +1140,7 @@ test('scientific Review workbench requires an explicit preset before processing'
  await expect(revisions.locator('option')).toHaveCount(2);
  await revisions.selectOption({ index: 1 });
  await expect(page.getByText('Processes every source frame through this exact recipe.', { exact: false })).toBeVisible();
- await expect(page.getByRole('button', { name: 'Apply preset to selected assets', exact: true })).toBeEnabled();
+ await expect(page.getByRole('button', { name: 'Preview run', exact: true })).toBeEnabled();
  await capture(page, 'preset-process-explicit');
 });
 
@@ -1176,7 +1163,7 @@ test('scientific Review workbench selects displayed ranges with Shift-click', as
 
  await nav.getByRole('link', { name: 'Review' }).click();
  const tiles = page.getByRole('region', { name: 'ROI gallery', exact: true }).getByRole('button', { name: /^ROI / });
- await expect(tiles).toHaveCount(50);
+ await expect(tiles).toHaveCount(100);
  await tiles.nth(4).dblclick();
  await tiles.first().click();
  await tiles.nth(2).click({ modifiers: ['Shift'] });
@@ -1196,10 +1183,10 @@ test('scientific Review workbench selects displayed ranges with Shift-click', as
  await setTheme(page, 'dark');
  await capture(page, 'shift-click-table-dark');
  await page.getByRole('button', { name: 'Clear observation selection' }).click();
- await page.locator('[aria-label="Review layout"]').getByRole('button', { name: 'Registry' }).click();
+ await page.locator('[aria-label="Review view"]').getByRole('button', { name: 'Annotate' }).click();
  await page.getByRole('button', { name: 'List', exact: true }).click();
- const registry = page.getByRole('table', { name: 'Observation registry' });
- const registryRows = registry.getByRole('button', { name: /^ROI / });
+ const registry = page.getByRole('table', { name: 'Annotation registry table' });
+ const registryRows = registry.locator('tbody .preview button');
  await registryRows.first().click();
  await registryRows.nth(2).click({ modifiers: ['Shift'] });
  await expect(registry.getByRole('button', { pressed: true })).toHaveCount(3);
@@ -1237,7 +1224,7 @@ test('scientific Review workbench keeps large selections and sends query populat
  await expect(basket).toContainText('25 selected');
  await page.reload();
  await expect(basket).toContainText('25 selected');
- await expect(basket.getByRole('button', { name: 'Apply preset to selected assets', exact: true })).toBeDisabled();
+ await expect(basket.getByRole('button', { name: 'Preview run', exact: true })).toBeDisabled();
  await page.getByRole('button', { name: 'Select all 1000000 matching assets', exact: true }).click();
  await expect(basket).toContainText('1000000 matching');
  await expect(basket.getByRole('button', { name: 'Prepare source assets', exact: true })).toHaveCount(0);

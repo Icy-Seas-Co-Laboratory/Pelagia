@@ -96,11 +96,17 @@ default_mask_model = ""            # sealed catalog artifact UUID, if desired
 default_classification_model = ""  # sealed catalog artifact UUID, if desired
 connect_timeout_seconds = 5
 read_timeout_seconds = 120
-max_items_per_request = 64
+max_items_per_request = 1024
 max_payload_bytes = 33554432
 max_output_bytes_per_item = 33554432
 retry_attempts = 2
 ```
+
+The 1,024-item value is a ceiling, not a promise that every request reaches
+that size. Pelagia first warms the pinned model and uses Oracle Builder's
+OOM-resolved effective batch limit, then further splits frames at the unchanged
+32 MiB encoded-input boundary. Per-item output limits remain independently
+enforced.
 
 Set `PELAGIA_ORACLE_API_TOKEN` to an Oracle Builder analyst-or-higher role
 token. Keep it server-side. The Oracle Builder stack must run its Orchestrator

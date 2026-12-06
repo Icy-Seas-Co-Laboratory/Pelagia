@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from math import prod
-from typing import Literal
+from typing import Literal, Mapping
 from uuid import UUID
 
 try:
@@ -14,6 +14,7 @@ else:
     import numpy as np
 
     from ...storage.refinement_generations import RefinementGenerationRepository
+    from ...services.scientific_array_io import ScientificArrayIOError, read_array
     from ..auth import require_project_read
     from ._common import get_repository
     from ._images import preview_image
@@ -29,6 +30,32 @@ else:
 
     def _array_from_output(output: dict, kind: Literal["roi", "mask"], repository) -> np.ndarray:
         prefix = "roi" if kind == "roi" else "mask"
+        descriptor = _recipe_product_descriptor(output, kind)
+        if descriptor is not None:
+            store = repository.hot_store
+            if store is None:
+                raise HTTPException(status_code=503, detail="Hot object storage is unavailable.")
+            try:
+                # Recipe product descriptors include a content hash and the
+                # encoded and decoded byte counts.  Use the central decoder so
+                # every configured scientific codec follows the same
+                # verification and admission rules as recipe execution.
+                value = read_array(
+                    store,
+                    descriptor,
+                    max_decoded_bytes=_MAX_STORED_BYTES,
+                    max_payload_bytes=_MAX_STORED_BYTES,
+                    trusted_metadata=True,
+                )
+            except ScientificArrayIOError as exc:
+                if str(exc).startswith("Could not read scientific array payload"):
+                    raise _missing() from exc
+                raise HTTPException(status_code=422, detail="Observation image descriptor is invalid for preview.") from exc
+            return _previewable_array(value)
+
+        # Older versioned observations retain raw fields instead of a complete
+        # recipe descriptor.  Keep their exact validation behavior for
+        # compatibility, rather than treating their fields as hash-verified.
         payload_ref = output.get(f"{prefix}_payload_ref")
         payload_bytes = output.get(f"{prefix}_payload_bytes")
         if not isinstance(payload_ref, str) or not payload_ref:
@@ -66,6 +93,28 @@ else:
             raise HTTPException(status_code=422, detail="Observation payload bytes do not match frozen metadata.")
         return np.frombuffer(payload, dtype=dtype).reshape(tuple(shape)).copy(order="C")
 
+    def _recipe_product_descriptor(output: Mapping[str, object], kind: Literal["roi", "mask"]) -> Mapping[str, object] | None:
+        metadata = output.get("metadata")
+        if not isinstance(metadata, Mapping):
+            return None
+        descriptors = metadata.get("recipe_product_descriptors")
+        if not isinstance(descriptors, Mapping):
+            return None
+        descriptor = descriptors.get(kind)
+        return descriptor if isinstance(descriptor, Mapping) else None
+
+    def _previewable_array(value: np.ndarray) -> np.ndarray:
+        """Limit recipe products to layouts renderable by the preview encoder."""
+        array = np.asarray(value)
+        if (
+            array.ndim not in {2, 3}
+            or (array.ndim == 3 and array.shape[2] not in {1, 3, 4})
+            or array.dtype.hasobject
+            or array.dtype.kind not in {"b", "u", "i", "f"}
+        ):
+            raise HTTPException(status_code=422, detail="Observation image is not a previewable numeric image.")
+        return np.ascontiguousarray(array)
+
     @router.get(
         "/observations/{observation_id}/image", response_class=Response,
         responses={200: {"content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}}},
@@ -86,7 +135,7 @@ else:
         if output is None:
             raise _missing()
         source = _array_from_output(output, kind, repository)
-        height, width = source.shape
+        height, width = source.shape[:2]
         if original:
             if source.size > _MAX_ORIGINAL_PIXELS or max(source.shape) > _MAX_ORIGINAL_SIDE:
                 raise HTTPException(status_code=422, detail="The original crop exceeds the interactive image limit.")

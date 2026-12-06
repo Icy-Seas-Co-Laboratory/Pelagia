@@ -2,10 +2,13 @@
 	import '../app.css';
 	import { onMount, untrack } from 'svelte';
 	import { setWorkspace } from '#lib/workspace.svelte';
+	import { page } from '$app/state';
+	import HelpCenter from '../lib/help/HelpCenter.svelte';
 
 	let { children, data } = $props();
 	const workspace = setWorkspace(untrack(() => data.servers));
 	let sessionState = $state<'restoring' | 'ready' | 'unavailable'>('restoring');
+	const helpRoute = $derived(page.route.id?.startsWith('/help') ?? false);
 
 	async function restore() {
 		sessionState = 'restoring';
@@ -28,7 +31,7 @@
 </script>
 
 <svelte:head><title>Pelagia</title><meta name="color-scheme" content="light dark" /><link rel="icon" href="/brand/pelagia_icon.png" /></svelte:head>
-{#if sessionState === 'ready'}
+{#if sessionState === 'ready' || helpRoute}
 	{@render children()}
 {:else}
 	<main class="login-shell">
@@ -44,3 +47,4 @@
 		</section>
 	</main>
 {/if}
+<HelpCenter />

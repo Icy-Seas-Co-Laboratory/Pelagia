@@ -1,0 +1,159 @@
+{
+  "frames": 10,
+  "repeats": 3,
+  "source": "data/import/test1/camera1-101-2025-06-27 00-05-29.471.avi",
+  "source_preset_revision_id": "995b17e4-7fd0-4e12-b796-693964f27288",
+  "settings": {
+    "ml_evidence": {
+      "enabled": true,
+      "model_ref": "8d0e9b97-6cb6-49c7-94bf-407ce3865d82",
+      "model_fingerprint_sha256": "0dc41404d647261ebd34eafd521e99ea2d8a060a9c62f9ac6085454750cdf356"
+    },
+    "segmentation": {
+      "padding": 50,
+      "max_area": null,
+      "min_area": null,
+      "max_width": null,
+      "min_width": 10,
+      "adaptive_c": 5.0,
+      "max_height": null,
+      "min_height": 10,
+      "canny_enabled": false,
+      "max_perimeter": null,
+      "min_perimeter": null,
+      "sobel_threshold": null,
+      "manual_threshold": 100.0,
+      "sobel_percentile": 90.0,
+      "threshold_method": "manual",
+      "canny_blur_kernel": 5,
+      "sobel_kernel_size": 3,
+      "adaptive_block_size": 31,
+      "canny_low_threshold": 60.0,
+      "roi_assembly_method": "connected_components",
+      "canny_high_threshold": 120.0,
+      "max_width_plus_height": null,
+      "min_width_plus_height": null,
+      "hysteresis_connectivity": 8,
+      "percentile_min_contrast": 50.0,
+      "hysteresis_low_threshold": 30.0,
+      "mask_augmentation_layers": [
+        {
+          "id": "legacy-001-fill_holes",
+          "enabled": true,
+          "operation": "fill_holes",
+          "parameters": {}
+        }
+      ],
+      "bounded_otsu_min_contrast": 50.0,
+      "hysteresis_high_threshold": 80.0,
+      "roi_assembly_connectivity": 8,
+      "thresholding_maximum_value": 100.0,
+      "percentile_background_percentile": 50.0,
+      "bounded_otsu_max_foreground_fraction": 0.5
+    },
+    "preprocessing": {
+      "crop_h": null,
+      "crop_w": null,
+      "crop_x": null,
+      "crop_y": null,
+      "apply_mask": false,
+      "crop_enabled": false,
+      "correction_mode": "flatfield_profile",
+      "max_field_value": 255,
+      "min_field_value": 20,
+      "invert_intensity": true,
+      "correction_window_size": 3
+    },
+    "roi_refinement": {
+      "method": "heuristic_v2",
+      "model_ref": null,
+      "max_iterations": 5,
+      "expansion_pixels": 256,
+      "residual_padding": null,
+      "edge_touch_margin": 2,
+      "residual_min_area": null,
+      "v2_threshold_step": 4,
+      "v3_gradient_sigma": null,
+      "v3_growth_penalty": 0.2,
+      "residual_min_width": null,
+      "v3_boundary_weight": 3,
+      "residual_min_height": null,
+      "v3_intensity_weight": 2,
+      "v3_max_graph_pixels": 100000,
+      "v2_max_growth_pixels": 32,
+      "v3_max_growth_pixels": 32,
+      "allow_frame_expansion": true,
+      "overlap_iou_threshold": 0.5,
+      "v3_foreground_fraction": 0.1,
+      "residual_max_iterations": 1,
+      "residual_discovery_enabled": true,
+      "heuristic_max_growth_pixels": 32,
+      "v2_stable_area_growth_ratio": 0.35,
+      "residual_roi_assembly_method": null,
+      "v2_minimum_boundary_coverage": 0.55,
+      "heuristic_gradient_percentile": 90,
+      "overlap_containment_threshold": 0.8,
+      "overlap_reconciliation_enabled": true,
+      "residual_min_width_plus_height": null,
+      "v2_minimum_foreground_intensity": null,
+      "heuristic_axis_exclusion_degrees": 10,
+      "residual_roi_assembly_connectivity": 8
+    }
+  },
+  "methodology": "CPU-only paired refinement, warmed first frame, alternating method order; preprocessing/segmentation, fixture copies and parity serialization excluded from timer; no cProfile.",
+  "trials": [
+    {
+      "repeat": 0,
+      "method": "heuristic_v2",
+      "refinement_seconds": 5.231121458986308,
+      "rois": 727
+    },
+    {
+      "repeat": 0,
+      "method": "heuristic_v2b",
+      "refinement_seconds": 3.3060506650363095,
+      "rois": 727
+    },
+    {
+      "repeat": 1,
+      "method": "heuristic_v2b",
+      "refinement_seconds": 3.231051708047744,
+      "rois": 727
+    },
+    {
+      "repeat": 1,
+      "method": "heuristic_v2",
+      "refinement_seconds": 5.21245929208817,
+      "rois": 727
+    },
+    {
+      "repeat": 2,
+      "method": "heuristic_v2",
+      "refinement_seconds": 5.195372124959249,
+      "rois": 727
+    },
+    {
+      "repeat": 2,
+      "method": "heuristic_v2b",
+      "refinement_seconds": 3.2260949160554446,
+      "rois": 727
+    }
+  ],
+  "median_refinement_seconds": {
+    "heuristic_v2": 5.21245929208817,
+    "heuristic_v2b": 3.231051708047744
+  },
+  "median_speedup": 1.6132392060161815,
+  "parity": {
+    "all_masks_images_measurements_exact": true,
+    "selected_thresholds_exact": true,
+    "audit_max_absolute_drift": {}
+  },
+  "implementation_sha256": {
+    "Pelagia/processing/heuristic_refinement_v2.py": "e20d3d73244e1b5b9423b9d1dddec42df03763e431cd058b223a1a2b91fe19b3",
+    "Pelagia/processing/heuristic_refinement_v2b.py": "abbd9656d65ded3f9e54e848f6cf78373909f48b93186d1058396eb9dc0e8503",
+    "Pelagia/processing/detection_refinement.py": "c1355793def092524cc487de0d2eea69114ca9abacc1a721271365402fc4054d",
+    "Pelagia/processing/memory_recipe.py": "25c9a4ef82e3a458d4da908d1fe3c5815dcf3f3fc7e7d083eecc401f521fb655",
+    "scripts/benchmark_heuristic_v2b.py": "2c4d9c2c04cc7202822bdcc71be816f680a7bec9d84d717518b95c143230a630"
+  }
+}

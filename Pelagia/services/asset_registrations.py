@@ -279,7 +279,7 @@ class AssetRegistrationService:
                             "kind": str(verified_asset["kind"]),
                             "size_bytes": int(verified_asset["size_bytes"]),
                             "checksum": str(verified_asset["checksum"]),
-                            "checksum_status": "computed",
+                            "checksum_status": str(verified_asset.get("checksum_status", "computed")),
                             "media_count": int(verified_asset["media_count"]),
                             "warnings": list(verified_asset.get("warnings") or [])[:20],
                             "collections": collections,

@@ -384,6 +384,7 @@ class ProcessingPopulationService:
                 return _Outcome(asset_id, "planned", None, str(job["id"]), {
                     "preset_revision_id": snapshot["preset_revision_id"],
                     "job_id": str(job["id"]), "execution_contract": "pelagia-registered-preset-recipe-v1",
+                    "reuse": (job.get("payload") or {}).get("registered_preset_recipe", {}).get("reuse"),
                 })
             if body["operation"] == "prepare":
                 response = AssetPreparationService(self.repository).submit(
@@ -534,6 +535,8 @@ class ProcessingPopulationService:
                     ORDER BY population.position LIMIT %s
                 )
                 SELECT page.*, root.status::text AS job_status,
+                       root.result->'reused_stages' AS reused_stages,
+                       root.result->'executed_stages' AS executed_stages,
                        COUNT(dispatch.id)::bigint AS successor_count,
                        COALESCE(BOOL_OR(dispatch.status = 'pending'), false) AS successor_pending,
                        COALESCE(BOOL_OR(child.status::text IN ('queued','leased','working','paused')), false)
@@ -548,7 +551,8 @@ class ProcessingPopulationService:
                 LEFT JOIN {self.repository.schema}.processing_jobs child
                   ON child.id = dispatch.child_job_id
                 GROUP BY page.position, page.asset_id, page.filename, page.state,
-                         page.child_run_id, page.child_job_id, page.outcome, root.status
+                         page.child_run_id, page.child_job_id, page.outcome, root.status,
+                         root.result->'reused_stages', root.result->'executed_stages'
                 ORDER BY page.position""",
                 (submission_id, max(0, int(child_after)), limit + 1),
             )
@@ -569,7 +573,10 @@ class ProcessingPopulationService:
                 "status": self._child_status(
                     row, operation=str((submission.get("request") or {}).get("operation") or ""),
                 ),
-                "outcome": row.get("outcome") or {},
+                "outcome": {**(row.get("outcome") or {}), **{
+                    name: row[name] for name in ("reused_stages", "executed_stages")
+                    if row.get(name) is not None
+                }},
             } for row in page],
             "next_child_after": int(page[-1]["position"]) if len(rows) > limit else None,
             "error": submission.get("error"), "progress": progress,

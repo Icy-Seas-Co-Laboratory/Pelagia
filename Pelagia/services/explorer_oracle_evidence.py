@@ -61,6 +61,15 @@ class _PreparedRoi:
     crop: dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class _LabelCatalog:
+    by_index: dict[int, str]
+    by_id: dict[str, str]
+
+
+_EMPTY_LABEL_CATALOG = _LabelCatalog(by_index={}, by_id={})
+
+
 def _client_for(context: AppContext) -> tuple[Any, bool]:
     if context.oracle is not None and all(
         hasattr(context.oracle, name) for name in ("list_models", "get_model", "predict_batch")
@@ -158,6 +167,110 @@ def _public_error(value: Any) -> dict[str, Any]:
     }
 
 
+def _nonempty_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    return normalized or None
+
+
+def _sealed_label_catalog(capabilities: dict[str, Any]) -> _LabelCatalog:
+    """Read an optional label vocabulary from fingerprint-pinned model detail.
+
+    Oracle V2 normally returns ``label_name`` with every prediction. Some
+    resident runtimes also expose their sealed label vocabulary in model
+    capabilities. That vocabulary is useful only as an exact fallback; it must
+    never be treated as a positional taxonomy guess.
+    """
+    rows = capabilities.get("labels")
+    if rows is None:
+        return _EMPTY_LABEL_CATALOG
+    if not isinstance(rows, list):
+        raise ExplorerOracleEvidenceError("The selected model has an invalid sealed label catalog.")
+    by_index: dict[int, str] = {}
+    by_id: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ExplorerOracleEvidenceError("The selected model has an invalid sealed label catalog.")
+        name = _nonempty_text(row.get("name")) or _nonempty_text(row.get("label_name"))
+        if name is None:
+            # An identifier without a name cannot resolve a readable label.
+            continue
+        index = row.get("class_index")
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise ExplorerOracleEvidenceError("The selected model has an invalid sealed label catalog.")
+        label_id = _nonempty_text(row.get("label_id"))
+        existing = by_index.get(index)
+        if existing is not None and existing != name:
+            raise ExplorerOracleEvidenceError("The selected model has conflicting sealed class labels.")
+        by_index[index] = name
+        if label_id is not None:
+            existing = by_id.get(label_id)
+            if existing is not None and existing != name:
+                raise ExplorerOracleEvidenceError("The selected model has conflicting sealed label identifiers.")
+            by_id[label_id] = name
+    return _LabelCatalog(by_index=by_index, by_id=by_id)
+
+
+def _readable_class_row(value: Any, catalog: _LabelCatalog) -> Any:
+    """Add a stable display label without replacing Oracle's raw identifiers."""
+    if not isinstance(value, dict):
+        return value
+    row = dict(value)
+    index_value = row.get("class_index")
+    class_index = (
+        index_value
+        if isinstance(index_value, int) and not isinstance(index_value, bool)
+        else None
+    )
+    label_id = _nonempty_text(row.get("label_id"))
+    v2_output_name = _nonempty_text(row.get("label_name"))
+    legacy_output_name = next(
+        (
+            name
+            for name in (
+                _nonempty_text(row.get("class_name")),
+                _nonempty_text(row.get("display_name")),
+                _nonempty_text(row.get("label")),
+            )
+            if name is not None
+        ),
+        None,
+    )
+    output_name = v2_output_name or legacy_output_name
+    mapped_names = {
+        name
+        for name in (
+            catalog.by_index.get(class_index) if class_index is not None else None,
+            catalog.by_id.get(label_id) if label_id is not None else None,
+        )
+        if name is not None
+    }
+    if len(mapped_names) > 1:
+        raise ExplorerOracleEvidenceError(
+            "Oracle Builder returned class identifiers that disagree with sealed model labels."
+        )
+    mapped_name = next(iter(mapped_names), None)
+    if output_name is not None:
+        if mapped_name is not None and mapped_name != output_name:
+            raise ExplorerOracleEvidenceError(
+                "Oracle Builder returned a class label that disagrees with sealed model metadata."
+            )
+        label = output_name
+        source = "oracle_output" if v2_output_name is not None else "legacy_oracle_output"
+    elif mapped_name is not None:
+        label, source = mapped_name, "sealed_model_metadata"
+    elif class_index is not None:
+        label, source = f"Unresolved class {class_index}", "unresolved"
+    elif label_id is not None:
+        label, source = f"Unresolved label {label_id}", "unresolved"
+    else:
+        label, source = "Unresolved class", "unresolved"
+    row["label"] = label
+    row["label_source"] = source
+    return row
+
+
 class ExplorerOracleEvidenceService:
     """List and run remote evidence models against one exact RAM-only preview."""
 
@@ -192,6 +305,7 @@ class ExplorerOracleEvidenceService:
         try:
             detail = client.get_model(model_ref)
             model = self._validated_model(detail, model_ref)
+            label_catalog = _sealed_label_catalog(detail["capabilities"])
             if not refinements:
                 return self._empty_response(model, preview, preview_provenance)
             prepared = self._prepare_rois(client, refinements, model, preview_provenance)
@@ -205,7 +319,7 @@ class ExplorerOracleEvidenceService:
             if len(responses) != len(prepared):
                 raise ExplorerOracleEvidenceError("Oracle Builder returned an incomplete ROI evidence set.")
             items = [
-                self._result_item(roi, response.result, model)
+                self._result_item(roi, response.result, model, label_catalog)
                 for roi, response in zip(prepared, responses, strict=True)
             ]
         except ExplorerOracleEvidenceError:
@@ -317,7 +431,12 @@ class ExplorerOracleEvidenceService:
         ]
 
     @staticmethod
-    def _result_item(roi: _PreparedRoi, row: Any, model: dict[str, Any]) -> dict[str, Any]:
+    def _result_item(
+        roi: _PreparedRoi,
+        row: Any,
+        model: dict[str, Any],
+        label_catalog: _LabelCatalog,
+    ) -> dict[str, Any]:
         if not isinstance(row, dict) or row.get("item_id") != roi.item.item_id:
             raise ExplorerOracleEvidenceError("Oracle Builder returned evidence for a different ROI.")
         if row.get("input_sha256") != roi.input_sha256:
@@ -349,16 +468,22 @@ class ExplorerOracleEvidenceService:
         duration = row.get("duration_ms", execution.get("duration_ms"))
         duration_ms = float(duration) if isinstance(duration, (int, float)) and math.isfinite(duration) else None
         probabilities = sorted(
-            (json_image_output(value) for value in normalized["probabilities"]),
+            (
+                _readable_class_row(json_image_output(value), label_catalog)
+                for value in normalized["probabilities"]
+            ),
             key=lambda value: float(value.get("probability", value.get("score", 0.0)))
             if isinstance(value, dict) else 0.0,
             reverse=True,
         )
+        decision = json_image_output(normalized["decision"])
+        if model["task"] == "classification":
+            decision = _readable_class_row(decision, label_catalog)
         return {
             **common,
             "status": "ok",
             "duration_ms": duration_ms,
-            "decision": json_image_output(normalized["decision"]),
+            "decision": decision,
             "probabilities": probabilities,
             "embedding": _embedding_summary(
                 normalized["embedding"], normalized["embedding_normalized"]

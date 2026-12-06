@@ -101,3 +101,22 @@ The production Node build and Caddy 2.10.2 passed the smoke check with both
 direct and `/api`-prefixed upstreams. Compose configuration validation also
 passed. Building the images and running the full Compose project still need
 verification on a working Docker host.
+
+## CPU and ML workers
+
+Apply migration `0072_preset_ml_handoffs` before starting workers using the
+independent preset ML consumer. Keep `segment` CPU workers separate from
+`classify` dispatch workers. The development launchers include `classify` and
+`PELAGIA_ML_WORKER_COUNT` defaults to one independently of the CPU count. Run one
+ML dispatcher for this instance's GPU pool. The example TOML stack includes
+`ml-1`; explicit stage counts can describe multiple GPU pools. Oracle Builder,
+not Pelagia, owns GPU execution. See [queue and capacity policy](oracle-outage-recovery.md#separate-cpu-and-ml-execution).
+
+Development recipe fingerprints include the executor source. Before upgrading,
+inspect queued recipes and safely checkpoint active work. A changed fingerprint
+must not resume into the same scientific generation: finish on the exact previous
+build or create a linked replacement operation under current fingerprints while
+retaining historical products. Do not edit immutable snapshots to bypass this
+check. Fingerprint drift is a terminal `implementation_changed` failure rather
+than a transient dependency error. An optional-ML stage split alone does not
+justify declaring two unknown execution builds equivalent.

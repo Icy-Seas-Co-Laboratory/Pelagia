@@ -19,8 +19,9 @@ def create_app(config: CoreConfig | None = None):
     clear error if the dependency has not been installed.
     """
     try:
-        from fastapi import FastAPI
+        from fastapi import FastAPI, Request
         from fastapi.middleware.cors import CORSMiddleware
+        from fastapi.responses import JSONResponse
     except ImportError as exc:
         raise RuntimeError("Install FastAPI to run the Pelagia API.") from exc
 
@@ -70,11 +71,47 @@ def create_app(config: CoreConfig | None = None):
                     pass
 
         output_task = asyncio.create_task(maintain_output())
+
+        async def recover_oracle_jobs() -> None:
+            if (
+                context.repository is None
+                or not hasattr(context.repository, "connect")
+                or not hasattr(context.repository, "schema")
+            ):
+                return
+            from ..services.oracle_job_recovery import OracleJobRecoveryWatcher
+
+            watcher = OracleJobRecoveryWatcher(
+                context.repository, oracle_config=resolved_config.oracle,
+            )
+            interval = max(1.0, float(resolved_config.oracle.recovery_poll_seconds))
+            try:
+                while not stop_dispatcher.is_set():
+                    try:
+                        context.refresh_oracle_config()
+                        if watcher.oracle_config != context.config.oracle:
+                            watcher.close()
+                            watcher = OracleJobRecoveryWatcher(context.repository, oracle_config=context.config.oracle)
+                        released = await asyncio.to_thread(watcher.poll_once)
+                        if released:
+                            core_logger.info(
+                                "Released %s Oracle Builder dependency-waiting jobs", released,
+                            )
+                    except Exception:
+                        core_logger.exception("Oracle Builder recovery watcher pass failed")
+                    try:
+                        await asyncio.wait_for(stop_dispatcher.wait(), timeout=interval)
+                    except TimeoutError:
+                        pass
+            finally:
+                watcher.close()
+
+        oracle_recovery_task = asyncio.create_task(recover_oracle_jobs())
         try:
             yield
         finally:
             stop_dispatcher.set()
-            await asyncio.gather(dispatcher_task, output_task)
+            await asyncio.gather(dispatcher_task, output_task, oracle_recovery_task)
             context.close()
 
     app = FastAPI(
@@ -83,6 +120,11 @@ def create_app(config: CoreConfig | None = None):
         lifespan=lifespan,
         root_path=resolved_config.api.root_path,
     )
+    from ..storage.postgres import ProjectAssetsFinalized
+
+    @app.exception_handler(ProjectAssetsFinalized)
+    async def project_assets_finalized(_request: Request, exc: ProjectAssetsFinalized):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
     exposed_headers = [
         "X-Pelagia-Frame-Id",
         "X-Pelagia-Payload-Kind",

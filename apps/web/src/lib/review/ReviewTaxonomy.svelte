@@ -4,6 +4,7 @@
 		name: string;
 		display_name?: string | null;
 		stable_concept_id?: string | null;
+		searchText?: string;
 		parent_label_id?: string | null;
 		deprecated_at?: string | null;
 	};
@@ -19,13 +20,18 @@
 		activeId = null,
 		onfilter,
 		onpick,
+		facets = [],
+		countStatus = 'exact',
 	}: {
 		labels: TaxonomyLabel[];
 		activeId?: string | null;
 		onfilter: (id: string) => void;
 		onpick?: (id: string) => void;
+		facets?: { label_id: string; verified_count: number; unverified_count: number; ml_count: number }[];
+		countStatus?: string;
 	} = $props();
 
+	let search = $state('');
 	let expanded = $state<ReadonlySet<string>>(new Set());
 
 	function labelName(label: TaxonomyLabel): string {
@@ -91,7 +97,7 @@
 		return rows;
 	}
 
-	let rows = $derived(buildRows(labels));
+	let rows = $derived(buildRows(search.trim() ? labels.filter((label) => `${labelName(label)} ${label.name} ${label.stable_concept_id ?? ''} ${label.searchText ?? ''}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) : labels));
 
 	function toggle(labelId: string): void {
 		const next = new Set(expanded);
@@ -104,19 +110,22 @@
 <section class="taxonomy" aria-labelledby="taxonomy-heading">
 	<header>
 		<div>
-			<h3 id="taxonomy-heading">Project labels</h3>
+			<h3 id="taxonomy-heading">Taxonomy</h3>
 		</div>
 		{#if activeId}
 			<button class="clear" type="button" onclick={() => onfilter('')}>Clear</button>
 		{/if}
 	</header>
 
+	<label class="taxonomy-search">Find label<input type="search" aria-label="Search taxonomy" bind:value={search} /></label>
+	<div class="count-key" title={countStatus === 'exact' ? 'Verified / unverified human labels / ML predictions' : 'Counts are lower bounds'}><span>Label</span><span>V</span><span>U</span><span>ML</span><span></span></div>
 	<button class:active={!activeId} class="all-labels" type="button" aria-pressed={!activeId} onclick={() => onfilter('')}>All labels</button>
 
 	{#if rows.length}
 		<ul class="tree" role="tree" aria-label="Project label taxonomy">
 			{#each rows as row (row.label.id)}
 				{@const active = activeId === row.label.id}
+				{@const counts = facets.find((facet) => facet.label_id === row.label.id) ?? { verified_count: 0, unverified_count: 0, ml_count: 0 }}
 				{@const isExpanded = expanded.has(row.label.id)}
 				<li role="treeitem" aria-level={row.depth} aria-selected={active} aria-expanded={row.hasChildren ? isExpanded : undefined}>
 					<div class:active class:deprecated={Boolean(row.label.deprecated_at)} class="label-row" style={`--depth: ${row.depth - 1}`}>
@@ -131,8 +140,9 @@
 							<span>{labelName(row.label)}</span>
 							{#if row.label.stable_concept_id}<small title={`Standard concept: ${row.label.stable_concept_id}`}>{row.label.stable_concept_id}</small>{/if}
 						</button>
+						{#each [['Verified', counts.verified_count], ['Unverified', counts.unverified_count], ['ML', counts.ml_count]] as [label, value]}<span class="label-counts" title={`${label}: ${value}${countStatus === 'exact' ? '' : '+'}`}>{Number(value).toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 })}{countStatus === 'exact' ? '' : '+'}</span>{/each}
 						{#if onpick && !row.label.deprecated_at}
-							<button class="pick" type="button" onclick={() => onpick?.(row.label.id)} aria-label={`Use ${labelName(row.label)} for the pending annotation`}>Use</button>
+							<button class="pick" type="button" onclick={() => onpick?.(row.label.id)} aria-label={`Use ${labelName(row.label)} for the pending annotation`}>+</button>
 						{/if}
 					</div>
 				</li>
@@ -144,6 +154,7 @@
 </section>
 
 <style>
+	.taxonomy-search { display: grid; gap: .2rem; margin: .35rem .45rem; font-size: var(--wb-font-caption); }.taxonomy-search input { min-width: 0; width: 100%; }.count-key { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 2rem) 1.2rem; text-align: right; margin: .2rem .45rem; font-size: var(--wb-font-caption); color: var(--wb-text-secondary); }.count-key > span:first-child { text-align: left; }.label-counts { text-align: right; font-variant-numeric: tabular-nums; font-size: var(--wb-font-caption); color: var(--wb-text-secondary); }
 	.taxonomy { display: flex; flex-direction: column; min-width: 0; width: 270px; max-width: 100%; min-height: 0; background: var(--wb-surface); border-right: 1px solid var(--wb-divider); color: var(--wb-text); }
 	header { display: flex; align-items: start; justify-content: space-between; gap: .5rem; padding: .6rem .7rem .45rem; border-bottom: 1px solid var(--wb-divider); }
 	h3 { margin: 0; font-size: var(--wb-font-heading); }
@@ -153,7 +164,7 @@
 	.all-labels:hover, .all-labels.active { border-color: var(--wb-divider-strong); background: var(--wb-accent-soft); color: var(--wb-accent-strong); }
 	.tree { flex: 1; min-height: 0; margin: 0; padding: 0 .25rem .45rem; overflow: auto; list-style: none; }
 	.tree li { margin: 0; padding: 0; }
-	.label-row { display: grid; grid-template-columns: 1.3rem minmax(0, 1fr) auto; align-items: center; min-height: 1.85rem; padding-left: calc(var(--depth) * .72rem); border-radius: .18rem; }
+	.label-row { display: grid; grid-template-columns: 1.1rem minmax(0, 1fr) repeat(3, 2rem) 1.2rem; align-items: center; min-height: 1.85rem; padding-left: calc(var(--depth) * .72rem); border-radius: .18rem; }
 	.label-row:hover { background: var(--wb-surface-subtle); }
 	.label-row.active { background: var(--wb-accent-soft); box-shadow: inset 2px 0 0 var(--wb-accent); }
 	.label-row.deprecated .label { color: var(--wb-text-secondary); text-decoration: line-through; }
@@ -164,7 +175,7 @@
 	.label > span, .label small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.label small { color: var(--wb-text-muted); font-size: .68rem; line-height: 1.05; }
 	.label:hover, .label[aria-current='true'] { color: var(--wb-accent-strong); }
-	.pick { align-self: center; margin-right: .25rem; padding: .2rem; opacity: .7; }
+	.pick { min-height: 1.4rem; align-self: center; margin-right: .25rem; padding: .2rem; opacity: .7; }
 	.label-row:hover .pick, .pick:focus-visible { opacity: 1; }
 	button:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 1px; }
 	.empty { margin: .7rem; color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }

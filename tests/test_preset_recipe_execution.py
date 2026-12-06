@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from Pelagia.domain import PipelineStage
-from Pelagia.services.preset_recipe_execution import centered_frames
+from Pelagia.services.preset_recipe_execution import _frames, centered_frames, queue_asset
 from Pelagia.services.processing_populations import ProcessingPopulationService
 from Pelagia.services.processing_presets import (
     ProcessingPresetService,
@@ -38,6 +38,253 @@ def test_streaming_centered_windows_keep_width_and_decode_once():
         [2, 3, 4, 5, 6]
     ] * 3
     assert [int(item[1][0, 0]) for item in result] == list(range(7))
+
+
+class _ReportedVideoCapture:
+    def __init__(self, reported_count, reads):
+        self.reported_count = reported_count
+        self.reads = list(reads)
+        self.read_count = 0
+        self.released = False
+
+    def isOpened(self):
+        return True
+
+    def get(self, prop):
+        assert prop == cv2.CAP_PROP_FRAME_COUNT
+        return self.reported_count
+
+    def read(self):
+        self.read_count += 1
+        result = self.reads.pop(0) if self.reads else (False, None)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def release(self):
+        self.released = True
+
+
+@pytest.mark.parametrize("reported_count", [0, 6])
+def test_video_unknown_or_underreported_count_decodes_to_first_eof(
+    monkeypatch, reported_count
+):
+    decoded = [np.full((3, 4), index, np.uint8) for index in range(7)]
+    capture = _ReportedVideoCapture(
+        reported_count, [(True, image) for image in decoded] + [(False, None)]
+    )
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _path: capture)
+    monkeypatch.setattr(
+        "Pelagia.services.preset_recipe_execution._verify_video_packet_count",
+        lambda *_args, **_kwargs: pytest.fail("underreports do not need packet proof"),
+    )
+    diagnostics = {}
+    reported, frames = _frames(__file__, "video", diagnostics=diagnostics)
+    result = list(centered_frames(frames, reported, 5))
+    assert reported == reported_count
+    assert [item[3] for item in result] == [[0, 1, 2, 3, 4]] * 3 + [
+        [1, 2, 3, 4, 5], [2, 3, 4, 5, 6], [2, 3, 4, 5, 6], [2, 3, 4, 5, 6]
+    ]
+    assert [int(item[1][0, 0]) for item in result] == list(range(7))
+    assert diagnostics["source_frame_count_decoded"] == 7
+    assert diagnostics["frame_count_mismatch"] is bool(reported_count)
+    assert capture.read_count == 8
+    assert capture.released
+
+
+def test_video_header_overreport_requires_matching_packet_proof(monkeypatch):
+    decoded = [np.full((3, 4), index, np.uint8) for index in range(7)]
+    capture = _ReportedVideoCapture(
+        20, [(True, image) for image in decoded] + [(False, None)]
+    )
+    verified = []
+
+    def verify(path, *, decoded_count, reported_count):
+        verified.append((path, decoded_count, reported_count))
+        return {"tool": "ffprobe", "packet_count": decoded_count}
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _path: capture)
+    monkeypatch.setattr(
+        "Pelagia.services.preset_recipe_execution._verify_video_packet_count", verify
+    )
+    diagnostics = {}
+    reported, frames = _frames(__file__, "video", diagnostics=diagnostics)
+    result = list(centered_frames(frames, reported, 5))
+    assert [int(item[1][0, 0]) for item in result] == list(range(7))
+    assert verified == [(__file__, 7, 20)]
+    assert diagnostics["packet_count_verification"] == {
+        "tool": "ffprobe", "packet_count": 7
+    }
+    assert diagnostics["frame_count_completion_basis"] == (
+        "opencv_first_decoder_eof_verified_against_ffprobe_packet_count"
+    )
+    assert capture.read_count == 8
+    assert capture.released
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "ffprobe is unavailable; decoded prefix retained",
+        "packet count does not match decoded prefix",
+    ],
+)
+def test_video_header_overreport_keeps_decoded_prefix_when_ffprobe_is_unavailable_or_disagrees(
+    monkeypatch, failure
+):
+    decoded = [np.full((3, 4), index, np.uint8) for index in range(4)]
+    capture = _ReportedVideoCapture(
+        20, [(True, image) for image in decoded] + [(False, None)]
+    )
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _path: capture)
+
+    def reject(*_args, **_kwargs):
+        raise ValueError(failure)
+
+    monkeypatch.setattr(
+        "Pelagia.services.preset_recipe_execution._verify_video_packet_count", reject
+    )
+    diagnostics = {}
+    reported, frames = _frames(__file__, "video", diagnostics=diagnostics)
+    result = list(centered_frames(frames, reported, 1))
+    assert [int(item[1][0, 0]) for item in result] == list(range(4))
+    assert diagnostics["packet_count_verification"] == {
+        "tool": "ffprobe", "verified": False, "error": failure,
+    }
+    assert diagnostics["coverage_uncertain"] is True
+    assert failure in diagnostics["warnings"][-1]
+    assert capture.read_count == 5
+    assert capture.released
+
+
+def test_video_first_failed_read_is_terminal_even_if_a_later_read_would_succeed(monkeypatch):
+    decoded = [np.full((3, 4), index, np.uint8) for index in range(5)]
+    capture = _ReportedVideoCapture(
+        8,
+        [(True, image) for image in decoded[:4]]
+        + [(False, None), (True, decoded[4])],
+    )
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _path: capture)
+    monkeypatch.setattr(
+        "Pelagia.services.preset_recipe_execution._verify_video_packet_count",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ValueError("packet count does not match decoded prefix")
+        ),
+    )
+    diagnostics = {}
+    reported, frames = _frames(__file__, "video", diagnostics=diagnostics)
+    result = list(centered_frames(frames, reported, 1))
+    assert [int(item[1][0, 0]) for item in result] == list(range(4))
+    assert diagnostics["source_frame_count_decoded"] == 4
+    assert diagnostics["decoder_termination"] == "first_failed_read"
+    assert diagnostics["coverage_uncertain"] is True
+    assert capture.read_count == 5
+    assert capture.released
+
+
+def test_video_decoder_error_is_terminal_and_preserves_its_contiguous_prefix(monkeypatch):
+    decoded = [np.full((3, 4), index, np.uint8) for index in range(5)]
+    capture = _ReportedVideoCapture(
+        8,
+        [(True, image) for image in decoded[:4]]
+        + [cv2.error("damaged stream"), (True, decoded[4])],
+    )
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _path: capture)
+    monkeypatch.setattr(
+        "Pelagia.services.preset_recipe_execution._verify_video_packet_count",
+        lambda *_args, **_kwargs: {"tool": "ffprobe", "packet_count": 4},
+    )
+    diagnostics = {}
+    reported, frames = _frames(__file__, "video", diagnostics=diagnostics)
+    result = list(centered_frames(frames, reported, 1))
+    assert [int(item[1][0, 0]) for item in result] == list(range(4))
+    assert diagnostics["source_frame_count_decoded"] == 4
+    assert diagnostics["decoder_termination"] == "opencv_read_error"
+    assert diagnostics["corruption_suspected"] is True
+    assert diagnostics["coverage_uncertain"] is True
+    assert "source coverage remains uncertain" in diagnostics["warnings"][0]
+    assert capture.read_count == 5
+    assert capture.released
+
+
+def test_packet_count_verification_accepts_supported_one_packet_per_frame_codec(
+    monkeypatch,
+):
+    from Pelagia.services.preset_recipe_execution import _verify_video_packet_count
+
+    observed = {}
+
+    class FakeProcess:
+        def __init__(self, command, *, stdout, stderr):
+            observed["command"] = command
+            stdout.write(
+                json.dumps(
+                    {
+                        "streams": [
+                            {
+                                "codec_name": "mjpeg",
+                                "codec_tag_string": "MJPG",
+                                "nb_read_packets": "7",
+                            }
+                        ]
+                    }
+                ).encode()
+            )
+
+        def wait(self, *, timeout=None):
+            observed["timeout"] = timeout
+            return 0
+
+    monkeypatch.setattr(
+        "Pelagia.services.preset_recipe_execution.subprocess.Popen", FakeProcess
+    )
+    result = _verify_video_packet_count(
+        __file__, decoded_count=7, reported_count=20
+    )
+    assert result["packet_count"] == 7
+    assert result["verified_one_packet_per_frame"] is True
+    assert observed["command"][-2:] == ["--", __file__]
+    assert observed["timeout"] == 10
+
+
+def test_decoded_population_must_fit_correction_window():
+    frames = iter([np.zeros((3, 4), np.uint8), np.ones((3, 4), np.uint8)])
+    with pytest.raises(ValueError, match="fit the decoded source frame count"):
+        list(centered_frames(frames, 20, 3))
+
+
+def test_video_insufficient_population_produces_no_shrunken_correction_window(monkeypatch):
+    decoded = [np.full((3, 4), index, np.uint8) for index in range(2)]
+    capture = _ReportedVideoCapture(
+        20, [(True, image) for image in decoded] + [(False, None)]
+    )
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _path: capture)
+    monkeypatch.setattr(
+        "Pelagia.services.preset_recipe_execution._verify_video_packet_count",
+        lambda *_args, **_kwargs: {"tool": "ffprobe", "packet_count": 2},
+    )
+    diagnostics = {}
+    reported, frames = _frames(__file__, "video", diagnostics=diagnostics)
+    assert list(
+        centered_frames(frames, reported, 3, allow_insufficient_population=True)
+    ) == []
+    assert diagnostics["source_frame_count_decoded"] == 2
+    assert capture.read_count == 3
+    assert capture.released
+
+
+def test_unopenable_video_records_zero_decoded_warning(monkeypatch):
+    capture = _ReportedVideoCapture(0, [])
+    monkeypatch.setattr(capture, "isOpened", lambda: False)
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _path: capture)
+    diagnostics = {}
+    reported, frames = _frames(__file__, "video", diagnostics=diagnostics)
+    assert reported == 0
+    assert list(frames) == []
+    assert diagnostics["source_frame_count_decoded"] == 0
+    assert diagnostics["coverage_uncertain"] is True
+    assert diagnostics["warnings"]
+    assert capture.released
 
 
 def _setup(repository, tmp_path, *, correction="none"):
@@ -271,6 +518,91 @@ def test_verification_rejects_hash_to_decode_race(tmp_path):
 
     with pytest.raises(ValueError, match="changed while"):
         _verify_source(path, "image", checksum, mutate_after_read)
+
+
+def test_bounded_source_identity_reads_only_the_prefix_and_processing_accepts_it(tmp_path):
+    from Pelagia.processing.ingest_analysis import (
+        BOUNDED_SOURCE_IDENTITY_PREFIX_BYTES,
+        bounded_source_identity,
+        is_bounded_source_identity,
+    )
+    from Pelagia.services.preset_recipe_execution import _verify_source
+
+    path = tmp_path / "source.bin"
+    path.write_bytes(b"a" * BOUNDED_SOURCE_IDENTITY_PREFIX_BYTES + b"tail")
+    identity = bounded_source_identity(path, "image")
+    assert identity.startswith("sha256-prefix16m-v1:")
+    assert is_bounded_source_identity(identity)
+    assert not is_bounded_source_identity("sha256-prefix16m-v1:01:" + "0" * 64)
+    assert not is_bounded_source_identity("sha256-prefix16m-v1:١:" + "0" * 64)
+    assert _verify_source(path, "image", identity, lambda: None)["root"]["st_size"] == str(path.stat().st_size)
+
+
+def test_bounded_sequence_identity_has_one_asset_wide_read_budget_and_folds_all_members(tmp_path):
+    from Pelagia.processing.ingest_analysis import (
+        BOUNDED_SOURCE_IDENTITY_PREFIX_BYTES,
+        bounded_source_identity,
+    )
+
+    source = tmp_path / "sequence"
+    source.mkdir()
+    member_size = 8 * 1024 * 1024
+    for name in ("001.png", "002.png", "003.png"):
+        (source / name).write_bytes(b"a" * member_size)
+
+    checkpoints = 0
+
+    def checkpoint():
+        nonlocal checkpoints
+        checkpoints += 1
+
+    initial = bounded_source_identity(source, "image_sequence", checkpoint=checkpoint)
+    # Hashing reads in 1 MiB chunks, so 16 checkpoints proves the aggregate
+    # source budget rather than 16 MiB per member.
+    assert checkpoints == BOUNDED_SOURCE_IDENTITY_PREFIX_BYTES // (1024 * 1024)
+
+    # The third member receives no content budget, but its membership and size
+    # are still folded into the source identity.
+    (source / "003.png").write_bytes(b"z" * (member_size + 1))
+    assert bounded_source_identity(source, "image_sequence") != initial
+
+
+def test_recipe_fingerprint_drift_is_a_nonretryable_implementation_change(
+    postgres_repo, tmp_path,
+):
+    env, preset = _setup(postgres_repo, tmp_path)
+    snapshot = ProcessingPopulationService(postgres_repo)._preset_snapshot(
+        env.project_id, str(preset["current_revision"]["id"]),
+    )
+    job = queue_asset(
+        env.context,
+        project_id=env.project_id,
+        asset=postgres_repo.get_asset(env.asset_id, project_id=env.project_id),
+        snapshot=snapshot,
+        request_id=str(uuid4()),
+        actor={},
+    )
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"""UPDATE {postgres_repo.schema}.processing_jobs
+                SET payload=jsonb_set(
+                    payload,
+                    '{{registered_preset_recipe,preset,stage_fingerprints,roi_refinement}}',
+                    '"drifted-implementation"'::jsonb
+                )
+                WHERE id=%s AND project_id=%s""",
+            (job["id"], env.project_id),
+        )
+        connection.commit()
+
+    assert Worker(
+        env.context, default_handler_registry(), worker_id="fingerprint-drift-test",
+    ).run_once(stages=[PipelineStage.SEGMENT]) == 1
+    failed = postgres_repo.get_job(str(job["id"]), project_id=env.project_id)
+    assert failed["status"] == "failed"
+    assert failed["failure_category"] == "implementation_changed"
+    assert failed["attempt_count"] == 1
+    assert "implementation changed" in failed["error_message"].lower()
 
 
 def test_sequence_decoder_uses_verified_member_revisions(tmp_path):

@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 from .explorer_processing_preview import MAX_INPUT_BYTES, MAX_RESPONSE_BYTES
+from ..processing.recipe_fingerprints import stage_operation_keys
 from .source_explorer_preview import ResolvedExplorerSource, SourceExplorerPreviewService
 
 
@@ -92,6 +93,14 @@ _PRODUCT_STAGE = {
     "segmentation_frame": "segmentation",
     "refined_mask": "roi_refinement",
     "refinements": "roi_refinement",
+}
+
+# Explorer retains decoded arrays only in its sandbox.  This explicit policy
+# distinguishes those transient inputs from production's project codec policy,
+# while allowing the same upstream-stage key construction and invalidation
+# rules to be exercised by both paths.
+_EXPLORER_MEMORY_STORAGE_POLICY = {
+    "representation": "explorer_in_memory_decoded_array_v1",
 }
 
 
@@ -844,29 +853,37 @@ def _run(
         raise InMemoryRecipeError(
             "Correction artifact leaves no in-memory budget for the Explorer recipe."
         )
-    preprocessing_key = _operation_key("preprocessing", {
-        "source": source_scientific_key,
-        "source_foreground_polarity": source_view.get("source_foreground_polarity"),
-        "settings": settings["preprocessing"],
-        "correction_binding": correction_scientific_key,
-        "mask_binding": None,
-    })
+    # Keep the Explorer-only source/correction cache keys above (they express
+    # decoded-frame/session lifetime), but use the production stage-key chain
+    # for scientific processing.  Thus a parameter edit invalidates exactly
+    # its downstream sandbox arrays just as it does a durable recipe stage.
+    stage_keys = stage_operation_keys(
+        source_binding={
+            "source_revision": source_revision,
+            "decoded_array_sha256": source_array_hash,
+            "dtype": np.dtype(image.dtype).str,
+            "shape": list(image.shape),
+            "scientific_metadata": {
+                "source_foreground_polarity": source_view.get("source_foreground_polarity"),
+                "source_scan_mode": source_view.get("source_scan_mode"),
+                "line_scan_geometry": source_view.get("line_scan_geometry"),
+            },
+        },
+        settings=settings,
+        storage_policy=_EXPLORER_MEMORY_STORAGE_POLICY,
+        correction_binding={"operation_key": correction_scientific_key},
+    )
+    preprocessing_key = stage_keys["preprocessing"]
     segmentation_key = None
     if _STAGE_ORDER[target_stage] >= _STAGE_ORDER["segmentation"]:
         if "segmentation" not in settings:
             raise InMemoryRecipeError("Target segmentation stage is not configured.")
-        segmentation_key = _operation_key("segmentation", {
-            "preprocessing": preprocessing_key,
-            "settings": settings["segmentation"],
-        })
+        segmentation_key = stage_keys["segmentation"]
     refinement_key = None
     if target_stage == "roi_refinement":
         if "roi_refinement" not in settings:
             raise InMemoryRecipeError("Target refinement stage is not configured.")
-        refinement_key = _operation_key("roi-refinement", {
-            "segmentation": segmentation_key,
-            "settings": settings["roi_refinement"],
-        })
+        refinement_key = stage_keys["roi_refinement"]
 
     resident = cache.result if cache is not None else None
     preprocessing_reused = bool(

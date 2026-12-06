@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 try:
@@ -45,6 +46,7 @@ else:
         id: UUID
         observation_id: UUID
         label_id: UUID
+        label_snapshot: dict[str, Any] | None = None
         actor_user_id: UUID | None = None
         actor_username: str
         parent_annotation_id: UUID | None = None
@@ -81,7 +83,7 @@ else:
     @router.get("/labels", response_model=LabelList)
     def labels(request: Request, include_deprecated: bool = False) -> dict:
         auth = require_project_read(request)
-        return {"labels": get_repository(request).list_curation_labels(
+        return {"labels": ObservationAnnotationRepository(get_repository(request)).list_labels(
             project_id=auth.project_id, include_deprecated=include_deprecated,
         )}
 

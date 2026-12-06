@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
 	import WorkspaceRail from '../../../../lib/workbench/WorkspaceRail.svelte';
@@ -7,7 +7,8 @@
 	import CorrectionInputs from '../../../../lib/explorer/CorrectionInputs.svelte';
 	import PresetSettingsEditor from '../../../../lib/presets/PresetSettingsEditor.svelte';
 	import { emptyCapabilities, loadPresetCapabilities } from '../../../../lib/presets/capabilities';
-	import { anyCompatibility, initialPresetSettings, migrateLegacyMaskAugmentationSettings, presetSettingsValidationError, type CapabilityBundle, type PresetSettings, type ProcessingPreset } from '../../../../lib/presets/types';
+	import { anyCompatibility, initialPresetSettings, migrateLegacyMaskAugmentationSettings, presetSettingsValidationError, type CapabilityBundle, type MlEvidenceSettings, type PresetSettings, type ProcessingPreset } from '../../../../lib/presets/types';
+	import { loadProductionTarget, updateProductionTarget, type ProductionPresetTarget } from '../../../../lib/presets/productionTarget';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import type { PelagiaClient, Schema } from '@pelagia/api-client';
 	import ConfigurationBar from '../../../../lib/explorer/ConfigurationBar.svelte';
@@ -38,6 +39,7 @@
 	let capabilities = $state<CapabilityBundle>(emptyCapabilities);
 	let presets = $state<ProcessingPreset[]>([]);
 	let assets = $state<Asset[]>([]);
+	let assetCount = $state(0);
 	let nextAssetId = $state<string | null>(null);
 	let assetsLoading = $state(false);
 	let selectedAssetId = $state('');
@@ -57,6 +59,8 @@
 	let comparisonIds = $state<string[]>([]);
 	let presentation = $state<ExplorerPresentation>('develop');
 	let selectedStage = $state<ExplorerStage>('source');
+	let evidenceVisited = $state(false);
+	let evidenceStatus = $state<'ready' | 'pending' | 'stale' | 'not_run' | 'unavailable'>('not_run');
 	let selectedProduct = $state<ExplorerProduct>('source');
 	let results = $state<Record<string, PreviewRecord>>({});
 	let evicted = $state<Set<string>>(new Set());
@@ -71,6 +75,9 @@
 	let presetDialogError = $state('');
 	let savingNamedPreset = $state(false);
 	let presetPickerOpen = $state(false);
+	let pendingTargetUpdate = $state<{ target: ProductionPresetTarget; presetName: string; revisionId: string; revisionNumber: number } | null>(null);
+	let targetUpdateBusy = $state(false);
+	let targetPrompt = $state<HTMLDialogElement | null>(null);
 	let runtimeSessionId = $state('');
 	let routeAuthority: RouteAuthority | null = null;
 	let assetController: AbortController | null = null;
@@ -109,6 +116,7 @@
 	const activeSettingsError = $derived(activeConfiguration ? presetSettingsValidationError(activeConfiguration.settings, capabilities) : 'Load a complete configuration.');
 	const correctionError = $derived(activeConfiguration ? correctionInputError(activeConfiguration) : null);
 	const canSave = $derived(['editor', 'manager', 'admin'].includes(workspace.project?.role ?? ''));
+	const canManageTarget = $derived(['manager', 'admin'].includes(workspace.project?.role ?? ''));
 	const selectedConfigs = $derived(configurations.filter((item) => comparisonIds.includes(item.id)));
 	const productsForStage = $derived(stages.find((item) => item.id === selectedStage)?.products ?? []);
 	const selectedAssetOutsideResults = $derived(Boolean(selectedAssetId && !assets.some((asset) => asset.id === selectedAssetId)));
@@ -152,7 +160,7 @@
 		correction_input: activeConfiguration.correction_input ?? null,
 	}) : '');
 	const evidenceDisabled = $derived(Boolean(
-		previewBusy || !evidenceRequestBody || !controlsValid || activeSettingsError || correctionError || sourceBindingRecoveryNeeded,
+		!activeConfiguration?.settings.roi_refinement || previewBusy || !evidenceRequestBody || !controlsValid || activeSettingsError || correctionError || sourceBindingRecoveryNeeded,
 	));
 
 	function plain<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
@@ -236,7 +244,7 @@
 			const state = stored.definition;
 			configurations = state.configurations; activeConfigurationId = state.active_configuration_id;
 			selectedAssetId = state.focused_input?.registered_asset_id ?? ''; frameIndex = state.focused_input?.frame_index ?? 0; focusedBinding = state.focused_input ?? null; frameJump = String(frameIndex + 1); legacySample = Array.isArray(state.sample) ? state.sample : []; legacyNotes = state.notes ?? null;
-			presentation = state.view_state?.presentation === 'compare' ? 'compare' : 'develop'; selectedStage = state.view_state?.selected_stage_id ?? 'source'; selectedProduct = state.view_state?.selected_product ?? 'source'; comparisonIds = state.view_state?.comparison_configuration_ids ?? [activeConfigurationId];
+			presentation = state.view_state?.presentation === 'compare' ? 'compare' : 'develop'; selectedStage = state.view_state?.selected_stage_id ?? 'source'; evidenceVisited = selectedStage === 'ml_evidence'; selectedProduct = state.view_state?.selected_product ?? 'source'; comparisonIds = state.view_state?.comparison_configuration_ids ?? [activeConfigurationId];
 			runtimeSessionId = stored.runtimeSessionId ?? '';
 		} catch { /* invalid browser state is safely ignored */ }
 		if (authorityIsCurrent(authority)) {
@@ -244,11 +252,11 @@
 			if (ram) { results = ram.results; evicted = new Set(ram.evicted); sourcePreview = ram.sourcePreview; sourceKey = ram.sourceKey; }
 		}
 	}
-	function setStage(stage: ExplorerStage): void { selectedStage = stage; selectedProduct = stages.find((item) => item.id === stage)?.products[0] ?? 'source'; persist(); }
-	function stageEnabledFor(configuration: ExplorerConfiguration, stage: ExplorerStage): boolean { return stage === 'source' || Boolean(configuration.settings[stage]); }
+	function setStage(stage: ExplorerStage): void { selectedStage = stage; if (stage === 'ml_evidence') evidenceVisited = true; selectedProduct = stages.find((item) => item.id === stage)?.products[0] ?? 'source'; persist(); }
+	function stageEnabledFor(configuration: ExplorerConfiguration, stage: ExplorerStage): boolean { return stage === 'source' || (stage === 'ml_evidence' ? Boolean(configuration.settings.roi_refinement) : Boolean(configuration.settings[stage])); }
 	function stageEnabled(stage: ExplorerStage): boolean { return Boolean(activeConfiguration && stageEnabledFor(activeConfiguration, stage)); }
-	function enableStage(stage: ExplorerStage): void { if (!activeConfiguration || stage === 'source') return; const defaults = plain(initialPresetSettings(capabilities)[stage] ?? {}); if (stage === 'preprocessing') delete defaults.correction_mode; updateConfig(activeConfiguration.id, { settings: { ...activeConfiguration.settings, [stage]: defaults } }); }
-	function disableStage(stage: ExplorerStage): void { if (!activeConfiguration || stage === 'source') return; if (!window.confirm(`Disable ${stage.replaceAll('_', ' ')}? Downstream settings are preserved, but they will remain unavailable until this stage is enabled again.`)) return; updateConfig(activeConfiguration.id, { settings: { ...activeConfiguration.settings, [stage]: undefined } }); }
+	function enableStage(stage: ExplorerStage): void { if (!activeConfiguration || stage === 'source' || stage === 'ml_evidence') return; const defaults = plain(initialPresetSettings(capabilities)[stage] ?? {}); if (stage === 'preprocessing') delete defaults.correction_mode; updateConfig(activeConfiguration.id, { settings: { ...activeConfiguration.settings, [stage]: defaults } }); }
+	function disableStage(stage: ExplorerStage): void { if (!activeConfiguration || stage === 'source' || stage === 'ml_evidence') return; if (!window.confirm(`Disable ${stage.replaceAll('_', ' ')}? Downstream settings are preserved, but they will remain unavailable until this stage is enabled again.`)) return; updateConfig(activeConfiguration.id, { settings: { ...activeConfiguration.settings, [stage]: undefined } }); }
 	function selectConfig(id: string): void { activeConfigurationId = id; controlsValid = true; if (!comparisonIds.includes(id)) comparisonIds = [...comparisonIds, id]; persist(); }
 	function updateConfig(id: string, update: Partial<ExplorerConfiguration>): void { configurations = configurations.map((item) => item.id === id ? { ...item, ...update } : item); persist(); }
 	function updateSettings(id: string, settings: PresetSettings): void {
@@ -262,6 +270,14 @@
 			? existing?.correction_input ?? null
 			: null;
 		updateConfig(id, { settings: plain(settings), correction_input });
+	}
+	function updateMlEvidence(id: string, value: MlEvidenceSettings): void {
+		const existing = configurations.find((item) => item.id === id);
+		if (!existing || existing.locked || savingNamedPreset) return;
+		const ml_evidence = value.enabled
+			? { enabled: true, model_ref: value.model_ref ?? '', model_fingerprint_sha256: value.model_fingerprint_sha256 ?? '' }
+			: { enabled: false };
+		updateConfig(id, { settings: { ...existing.settings, ml_evidence } });
 	}
 	function removeConfig(id: string): void { if (configurations.length < 2) return; configurations = configurations.filter((item) => item.id !== id); comparisonIds = comparisonIds.filter((item) => item !== id); if (activeConfigurationId === id) activeConfigurationId = configurations[0].id; if (!configurations.some((item) => item.is_baseline)) configurations = configurations.map((item, index) => index ? item : { ...item, is_baseline: true }); persist(); }
 	function chooseInput(assetId: string, nextFrame = 0, binding: ExplorerInput | null = null): void { selectedAssetId = assetId; frameIndex = Math.max(0, nextFrame); focusedBinding = binding; frameJump = String(frameIndex + 1); sourcePreview = null; sourceKey = ''; sourceBindingError = ''; bindingRefreshPending = false; void loadSource(); persist(); }
@@ -279,6 +295,7 @@
 		const result: Partial<Record<ExplorerStage, 'ready' | 'pending' | 'stale' | 'not_run' | 'unavailable'>> = { source: sourceCurrent ? 'ready' : sourceLoading ? 'pending' : 'not_run' };
 		const sameRecipe = Boolean(activeRecord && activeIdentity && sameIdentity({ ...activeRecord.identity, stage: activeIdentity.stage, product: activeIdentity.product }, activeIdentity));
 		for (const stage of stages.slice(1)) {
+			if (stage.id === 'ml_evidence') { result[stage.id] = stageEnabled('ml_evidence') ? evidenceStatus : 'unavailable'; continue; }
 			if (!stageEnabled(stage.id)) result[stage.id] = 'unavailable';
 			else if (pending[activeConfigurationId] && stage.id === selectedStage) result[stage.id] = 'pending';
 			else if (activeRecord && (activeRecord.preview.reuse?.operation_keys?.[stage.id] || stage.products.some((product) => availableProduct(activeRecord.preview, product)))) result[stage.id] = sameRecipe ? 'ready' : 'stale';
@@ -297,7 +314,7 @@
 			const query = new URLSearchParams({ limit: '50' }); if (afterId) query.set('after_id', afterId);
 			const response = await authority.client.request<AssetPage>(`/v2/assets?${query}`, { signal: AbortSignal.any([authority.signal, lifetime.signal, controller.signal]) });
 			if (!authorityIsCurrent(authority) || controller.signal.aborted || version !== assetVersion) return;
-			assets = reset ? response.assets : [...assets, ...response.assets.filter((asset) => !assets.some((old) => old.id === asset.id))]; nextAssetId = response.next_after_id;
+			assets = reset ? response.assets : [...assets, ...response.assets.filter((asset) => !assets.some((old) => old.id === asset.id))]; assetCount = response.matching_count; nextAssetId = response.next_after_id;
 		} catch (reason) { if (authorityIsCurrent(authority) && !controller.signal.aborted && version === assetVersion) { noticeError = true; notice = message(reason); } }
 		finally { if (assetController === controller && authorityIsCurrent(authority)) assetsLoading = false; }
 	}
@@ -396,7 +413,7 @@
 	function desiredPreviewQueue(): string[] {
 		// A source comparison uses the already-loaded source frame and must never
 		// enqueue a processing request merely to render identical pixels per preset.
-		if (selectedStage === 'source') return [];
+		if (selectedStage === 'source' || selectedStage === 'ml_evidence') return [];
 		const ids = desiredConfigurationIds();
 		const ordered = autoPreviewPriorityId && ids.includes(autoPreviewPriorityId)
 			? [autoPreviewPriorityId, ...ids.filter((id) => id !== autoPreviewPriorityId)]
@@ -439,6 +456,8 @@
 	}
 	type PreviewRunOutcome = 'completed' | 'failed' | 'retired' | 'unavailable';
 	async function executePreview(configId: string, batchVersion: number | null): Promise<PreviewRunOutcome> {
+		// ML evidence uses its explicit remote Run action, never classical auto-preview.
+		if (selectedStage === 'ml_evidence') return 'unavailable';
 		if (debounceTimer) clearTimeout(debounceTimer);
 		debounceTimer = null;
 		const authority = routeAuthority; const item = configurations.find((config) => config.id === configId); const input = selectedInput();
@@ -560,8 +579,53 @@
 			if (unchanged) updateConfig(item.id, { name: saved.name, locked: lock, base_preset_revision_id: savedRevision.id, settings: plain(savedRevision.settings), compatibility: savedRevision.compatibility ?? compatibility });
 			presetDialogConfigurationId = ''; noticeError = false;
 			notice = unchanged ? `Saved preset “${saved.name}”.${lock ? ' Configuration locked.' : ''}` : `Saved preset “${saved.name}”. The current draft changed during saving and remains unchanged.`;
+			try {
+				const target = await loadProductionTarget(authority.client, AbortSignal.any([authority.signal, lifetime.signal]));
+				if (!authorityIsCurrent(authority)) return;
+				pendingTargetUpdate = target.preset_id === saved.id && target.preset_revision_id !== savedRevision.id
+					? { target, presetName: saved.name, revisionId: savedRevision.id, revisionNumber: savedRevision.revision_number }
+					: null;
+				if (pendingTargetUpdate) { await tick(); if (targetPrompt && !targetPrompt.open) targetPrompt.showModal(); }
+			} catch (reason) {
+				if (authorityIsCurrent(authority)) notice += ` Production target status is unavailable: ${message(reason)}`;
+			}
 		} catch (reason) { if (authorityIsCurrent(authority)) presetDialogError = `Preset was not confirmed saved. Your configuration is unchanged. ${message(reason)}`; }
 		finally { savingNamedPreset = false; }
+	}
+	async function updateSavedProductionTarget(): Promise<void> {
+		const authority = routeAuthority, pendingTarget = pendingTargetUpdate;
+		if (!authorityIsCurrent(authority) || !pendingTarget || !canManageTarget || targetUpdateBusy) return;
+		targetUpdateBusy = true;
+		try {
+			const updated = await updateProductionTarget(
+				authority.client,
+				AbortSignal.any([authority.signal, lifetime.signal]),
+				pendingTarget.revisionId,
+				pendingTarget.target.revision,
+			);
+			if (!authorityIsCurrent(authority)) return;
+			targetPrompt?.close(); pendingTargetUpdate = null; noticeError = false;
+			notice = `Production target updated to “${updated.preset_name}” revision ${updated.preset_revision_number}. Existing outputs and queued work were not changed.`;
+		} catch (reason) {
+			if (!authorityIsCurrent(authority)) return;
+			noticeError = true;
+			notice = `Production target was not changed. ${message(reason)}`;
+			try {
+				const current = await loadProductionTarget(authority.client, AbortSignal.any([authority.signal, lifetime.signal]));
+				if (authorityIsCurrent(authority) && pendingTargetUpdate) {
+					if (current.preset_revision_id === pendingTargetUpdate.revisionId) {
+						targetPrompt?.close(); pendingTargetUpdate = null; noticeError = false;
+						notice = `Production target already uses the saved revision.`;
+					} else pendingTargetUpdate = { ...pendingTargetUpdate, target: current };
+				}
+			} catch { /* The actionable CAS error remains visible. */ }
+		} finally { targetUpdateBusy = false; }
+	}
+	function keepSavedProductionTarget(): void {
+		const pending = pendingTargetUpdate;
+		if (!pending || targetUpdateBusy) return;
+		targetPrompt?.close(); pendingTargetUpdate = null; noticeError = false;
+		notice = `Production remains pinned to “${pending.presetName}” revision ${pending.target.preset_revision_number}.`;
 	}
 	function saveConfigurationPreset(id: string): void {
 		const item = configurations.find((configuration) => configuration.id === id);
@@ -612,6 +676,7 @@
 <section class="explorer" aria-label="Explorer processing workspace">
 	<h1 class="visually-hidden">Explorer</h1>
 	{#if notice}<p class="notice" class:error={noticeError} role={noticeError ? 'alert' : 'status'}>{notice}</p>{/if}
+	{#if pendingTargetUpdate}<dialog class="target-update-prompt" role="alertdialog" aria-labelledby="target-update-heading" aria-describedby="target-update-description" bind:this={targetPrompt} oncancel={(event) => { event.preventDefault(); keepSavedProductionTarget(); }}><div><h2 id="target-update-heading">Update Production target?</h2><p id="target-update-description">“{pendingTargetUpdate.presetName}” is still pinned to revision {pendingTargetUpdate.target.preset_revision_number}. You saved revision {pendingTargetUpdate.revisionNumber}. Existing outputs and queued work will not change.</p></div><div class="prompt-actions">{#if canManageTarget}<button type="button" disabled={targetUpdateBusy} onclick={() => void updateSavedProductionTarget()}>{targetUpdateBusy ? 'Updating…' : 'Update Production target'}</button>{:else}<span title="Manager permission is required">A project manager can update the target.</span>{/if}<button type="button" disabled={targetUpdateBusy} onclick={keepSavedProductionTarget}>Keep revision {pendingTargetUpdate.target.preset_revision_number}</button></div></dialog>{/if}
 	{#if sourceBindingRecoveryNeeded}
 		<section class="source-binding-recovery" aria-label="Saved source binding requires attention" role="alert">
 			<p>{sourceBindingError ? `Pelagia could not verify this saved source binding: ${sourceBindingError}` : bindingRefreshPending ? 'Reading the current registered source before replacing this saved source binding.' : 'The current registered source differs from this saved source binding. Pelagia has not rebound the workbench automatically.'}</p>
@@ -620,7 +685,7 @@
 		</section>
 	{/if}
 	<WorkbenchPanes mode="explorer" bind:filtersOpen={filterOpen} {filters} {lower} initialLowerHeight={158} minimumLowerHeight={118}>
-		<div class="explorer-center"><div class="canvas-tools"><StageNavigator active={selectedStage} onselect={setStage} status={stageStatus} /><div class="toolbar"><div class="presentation" aria-label="Explorer view">{#each ['develop', 'compare'] as mode}<button type="button" aria-pressed={presentation === mode} onclick={() => { presentation = mode as ExplorerPresentation; persist(); }}>{mode}</button>{/each}</div><label>Preview product<select aria-label="Preview product" bind:value={selectedProduct}>{#each productsForStage as product}<option value={product}>{productLabels[product] ?? product.replaceAll('_', ' ')}</option>{/each}</select></label><span class="automatic-status" aria-live="polite">{previewBatchRunning ? 'Updating selected configurations…' : previewBusy ? 'Updating preview…' : selectedStage === 'source' ? 'Source frame' : presentation === 'compare' ? 'Compared configurations update automatically' : 'Updates automatically'}</span>{#if previewBusy}<button type="button" onclick={cancelPreview}>Cancel preview</button>{/if}<button type="button" onclick={() => filterOpen = !filterOpen}>{filterOpen ? 'Hide controls' : 'Controls'}</button></div></div><div class="explorer-view">{#if presentation === 'develop'}
+		<div class="explorer-center"><div class="canvas-tools"><StageNavigator active={selectedStage} onselect={setStage} status={stageStatus} /><div class="toolbar">{#if selectedStage !== 'ml_evidence'}<div class="presentation" aria-label="Explorer view">{#each ['develop', 'compare'] as mode}<button type="button" aria-pressed={presentation === mode} onclick={() => { presentation = mode as ExplorerPresentation; persist(); }}>{mode}</button>{/each}</div><label>Preview product<select aria-label="Preview product" bind:value={selectedProduct}>{#each productsForStage as product}<option value={product}>{productLabels[product] ?? product.replaceAll('_', ' ')}</option>{/each}</select></label><span class="automatic-status" aria-live="polite">{previewBatchRunning ? 'Updating selected configurations…' : previewBusy ? 'Updating preview…' : selectedStage === 'source' ? 'Source frame' : presentation === 'compare' ? 'Compared configurations update automatically' : 'Updates automatically'}</span>{:else}<strong class="evidence-title" title={activeConfiguration?.name}>ML evidence · {activeConfiguration?.name ?? 'Choose a preset'}</strong>{/if}{#if previewBusy}<button type="button" onclick={cancelPreview}>Cancel preview</button>{/if}<button type="button" onclick={() => filterOpen = !filterOpen}>{filterOpen ? 'Hide controls' : 'Controls'}</button></div></div><div class="explorer-view">{#if evidenceVisited && workspace.client && activeConfiguration}{#key workspace.client}<div class="evidence-step" hidden={selectedStage !== 'ml_evidence'}><OracleEvidencePanel client={workspace.client} signal={workspace.signal} requestBody={evidenceRequestBody} identityKey={evidenceIdentityKey} mlEvidence={activeConfiguration.settings.ml_evidence} selectionDisabled={activeConfiguration.locked || savingNamedPreset} disabled={evidenceDisabled} inverted={workspace.invertImages} onchange={(value) => updateMlEvidence(activeConfiguration!.id, value)} onstatuschange={(status) => evidenceStatus = status} /></div>{/key}{/if}{#if selectedStage !== 'ml_evidence'}{#if presentation === 'develop'}
 			<div class="develop">
 				{#if errors[activeConfigurationId]}<p class="error stale-banner" role="alert">{errors[activeConfigurationId].startsWith('Preview cancelled.') ? errors[activeConfigurationId] : `Preview failed: ${errors[activeConfigurationId]}`}</p><button class="retry-preview" type="button" disabled={previewBusy || Boolean(previewUnavailableReason(activeConfigurationId))} onclick={() => void runPreview()}>Retry preview</button>{/if}
 				{#if displayPreview?.warnings?.length}<aside class="preview-warnings image-warnings" aria-label="Preview warnings" role="status"><strong>Exploration warnings</strong>{#each displayPreview.warnings as warning}<span>{warning.message}</span>{/each}</aside>{/if}
@@ -628,9 +693,8 @@
 					{:else if selectedStage === 'segmentation' && isSegmentationFrame(selectedProduct) && displayPreview}{#if displayingStale}<p class="stale-banner" role="status">Stale segmentation snapshot. These pixels and overlays remain tied to the recorded input and settings.</p>{/if}<SegmentationFrame preview={displayPreview} product={selectedProduct} inverted={workspace.invertImages} token={displayArtifactToken} stale={displayingStale} />
 					{:else if displayPreview && displayProduct?.image_data_url && selectedProduct !== 'candidates' && selectedProduct !== 'refinements'}{#if displayingStale}<p class="stale-banner" role="status">Stale result from settings {displayPreview.provenance.settings_hash.slice(0, 12)}. A replacement is pending or failed; these pixels remain tied to the recorded snapshot.</p>{/if}<ScientificImageViewer embedded title={`${displayProduct.label}${displayingStale ? ' · stale snapshot' : ''}`} showInspector={false} observationId={displayObservationId} updateToken={displayArtifactToken} loadImage={viewerBlob} inverted={workspace.invertImages && !isBinaryProduct(selectedProduct)} {overlayRegions} {coordinateOrigin} />
 				{:else}<PreviewCanvas preview={displayPreview} product={selectedProduct} inverted={workspace.invertImages} title={activeRecord && !activeResultCurrent && !displayRecord ? 'Stale preview belongs to another input or product' : displayingStale ? 'Stale scientific snapshot' : 'Live scientific preview'} />{/if}
-				{#if selectedStage === 'roi_refinement' && workspace.client}<OracleEvidencePanel client={workspace.client} signal={workspace.signal} requestBody={evidenceRequestBody} identityKey={evidenceIdentityKey} disabled={evidenceDisabled} inverted={workspace.invertImages} />{/if}
 			</div>
-		{:else}<CompareWorkspace configurations={selectedConfigs} previews={comparablePreviews} staleConfigurationIds={staleConfigurationIds} product={selectedProduct} inverted={workspace.invertImages} {pending} {errors} queuedIds={queuedConfigurationIds} unavailableReasons={previewUnavailableReasons} busy={previewBusy} onretry={(id) => void runPreview(id)} oncancel={cancelPreview} />{/if}</div></div>
+		{:else}<CompareWorkspace configurations={selectedConfigs} previews={comparablePreviews} staleConfigurationIds={staleConfigurationIds} product={selectedProduct} inverted={workspace.invertImages} {pending} {errors} queuedIds={queuedConfigurationIds} unavailableReasons={previewUnavailableReasons} busy={previewBusy} onretry={(id) => void runPreview(id)} oncancel={cancelPreview} />{/if}{/if}</div></div>
 	</WorkbenchPanes>
 </section>
 
@@ -638,13 +702,22 @@
 
 {#snippet filters()}<WorkspaceRail title="Explorer controls" onclose={() => filterOpen = false}>
 		<a class="return-link" href={`/projects/${encodeURIComponent(page.params.project ?? '')}/process`}>← Back to Process</a>
-		<section class="rail-section source-controls"><h3>Source asset</h3><p>{assets.length.toLocaleString()} registered assets</p><label>Asset<select value={selectedAssetId} onchange={(event) => chooseInput((event.currentTarget as HTMLSelectElement).value)}><option value="">Choose a registered source</option>{#if selectedAssetOutsideResults}<option value={selectedAssetId}>{selectedAssetLabel} · selected outside current results</option>{/if}{#each assets as asset}<option value={asset.id}>{asset.filename}</option>{/each}</select></label>{#if nextAssetId}<button type="button" onclick={() => void loadAssets(false)} disabled={assetsLoading}>Load more assets</button>{/if}<form class="frame-picker" onsubmit={(event) => { event.preventDefault(); const value = Number(frameJump); if (Number.isInteger(value) && value > 0 && (sourcePreview?.source.frame_count == null || value <= sourcePreview.source.frame_count)) chooseInput(selectedAssetId, value - 1); }}><label>Source frame<input aria-label="Source frame" type="number" min="1" bind:value={frameJump} disabled={!selectedAssetId} /></label><button type="submit" disabled={!selectedAssetId}>Load source frame</button></form>{#if focusedBinding}<button class="quiet-action" type="button" onclick={refreshInputBinding}>Refresh input binding</button>{/if}{#if sourceLoading}<p>Loading exact source frame…</p>{/if}</section>
+		<section class="rail-section source-controls">
+			<div class="rail-heading"><h3>Source asset</h3><small>{assetCount.toLocaleString()}</small></div>
+			<label>Asset<select value={selectedAssetId} onchange={(event) => chooseInput((event.currentTarget as HTMLSelectElement).value)}><option value="">Choose a registered source</option>{#if selectedAssetOutsideResults}<option value={selectedAssetId}>{selectedAssetLabel} · selected outside current results</option>{/if}{#each assets as asset}<option value={asset.id}>{asset.filename}</option>{/each}</select></label>
+			{#if nextAssetId}<button type="button" onclick={() => void loadAssets(false)} disabled={assetsLoading}>{assetsLoading ? 'Loading…' : 'Load more assets'}</button>{/if}
+			<form class="frame-picker" onsubmit={(event) => { event.preventDefault(); const value = Number(frameJump); if (Number.isInteger(value) && value > 0 && (sourcePreview?.source.frame_count == null || value <= sourcePreview.source.frame_count)) chooseInput(selectedAssetId, value - 1); }}><label>Source frame<input aria-label="Source frame" type="number" min="1" bind:value={frameJump} disabled={!selectedAssetId} /></label><button type="submit" disabled={!selectedAssetId}>Load frame</button></form>
+			{#if focusedBinding}<button class="quiet-action" type="button" onclick={refreshInputBinding}>Refresh input binding</button>{/if}{#if sourceLoading}<p>Loading exact source frame…</p>{/if}
+		</section>
 		<section class="rail-section configuration-controls"><ConfigurationBar compact disabled={savingNamedPreset} {canSave} {configurations} activeId={activeConfigurationId} comparisonIds={comparisonIds} onchange={selectConfig} ontogglecompare={(id) => { comparisonIds = comparisonIds.includes(id) ? comparisonIds.filter((value) => value !== id) : [...comparisonIds, id]; persist(); }} oncreate={() => { const next = config(initialPresetSettings(capabilities), null, `Configuration ${String.fromCharCode(65 + configurations.length)}`); configurations = [...configurations, next]; selectConfig(next.id); }} onclone={(id) => { const source = configurations.find((item) => item.id === id); if (source) { const next = { ...plain(source), id: newId(), name: `${source.name} copy`, locked: false, is_baseline: false }; configurations = [...configurations, next]; selectConfig(next.id); } }} onremove={removeConfig} onrename={(id, name) => { if (name.trim()) updateConfig(id, { name: name.trim() }); }} onsave={saveConfigurationPreset} ontogglelock={(id) => { const item = configurations.find((entry) => entry.id === id); if (item) updateConfig(item.id, { locked: !item.locked }); }} onloadpreset={() => presetPickerOpen = true} />{#if presetPickerOpen}<PresetLibraryPicker {presets} onselect={addPresetToWorkbench} oncancel={() => presetPickerOpen = false} />{/if}{#if presetDialogError}<p class="error" role="alert">{presetDialogError}</p>{/if}</section>
-		<section class="rail-section">{#if activeConfiguration?.locked}<p class="notice">Locked reference. Clone to edit.</p>{/if}{#if activeConfiguration && selectedStage !== 'source'}{#if stageEnabled(selectedStage)}<PresetSettingsEditor {capabilities} sourceForegroundPolarity={sourceCurrent?.source.source_foreground_polarity} settings={activeConfiguration.settings} stages={[selectedStage]} disabled={activeConfiguration.locked || savingNamedPreset} onchange={(settings) => updateSettings(activeConfiguration!.id, settings)} onvaliditychange={(valid) => controlsValid = valid} {correctionTools} />{#if !activeConfiguration.locked}<button type="button" onclick={() => disableStage(selectedStage)}>Disable stage</button>{/if}{:else}<p class="notice">This stage is disabled for this configuration.</p>{#if !activeConfiguration.locked}<button type="button" onclick={() => enableStage(selectedStage)}>Enable stage</button>{/if}{/if}{:else}<p>Choose a processing stage to edit its parameters.</p>{/if}{#if !controlsValid}<p class="notice">Complete the current numeric field before previewing.</p>{/if}{#if activeSettingsError && selectedStage !== 'source'}<p class="error" role="alert">{activeSettingsError}</p>{/if}</section>
+		<section class="rail-section">{#if activeConfiguration?.locked}<p class="notice">Locked reference. Clone it to change settings.</p>{/if}{#if selectedStage === 'ml_evidence'}<h3>Evidence workflow</h3><p>Choose a sealed model in the results pane, then run it explicitly.</p>{#if !activeConfiguration?.settings.roi_refinement}<p class="notice">Configure ROI refinement before running ML evidence.</p>{/if}<button type="button" onclick={() => setStage('roi_refinement')}>View ROI refinement</button>{:else if activeConfiguration && selectedStage !== 'source'}{#if stageEnabled(selectedStage)}<PresetSettingsEditor {capabilities} sourceForegroundPolarity={sourceCurrent?.source.source_foreground_polarity} settings={activeConfiguration.settings} stages={[selectedStage]} disabled={activeConfiguration.locked || savingNamedPreset} onchange={(settings) => updateSettings(activeConfiguration!.id, settings)} onvaliditychange={(valid) => controlsValid = valid} {correctionTools} />{#if !activeConfiguration.locked}<button type="button" onclick={() => disableStage(selectedStage)}>Disable stage</button>{/if}{:else}<p class="notice">This stage is disabled for this configuration.</p>{#if !activeConfiguration.locked}<button type="button" onclick={() => enableStage(selectedStage)}>Enable stage</button>{/if}{/if}{:else}<p>Choose a processing stage to edit its parameters.</p>{/if}{#if !controlsValid}<p class="notice">Complete the current numeric field before previewing.</p>{/if}{#if activeSettingsError && selectedStage !== 'source'}<p class="error" role="alert">{activeSettingsError}</p>{/if}</section>
 </WorkspaceRail>{/snippet}
 {#snippet lower()}<SourceFilmstrip {assets} activeId={selectedAssetId} {frameIndex} frameCount={sourceCurrent?.source.frame_count ?? null} onselect={chooseInput} onprevious={() => { if (frameIndex > 0) chooseInput(selectedAssetId, frameIndex - 1); }} onnext={() => { if (sourceCurrent?.source.frame_count == null || frameIndex + 1 < (sourceCurrent?.source.frame_count ?? 0)) chooseInput(selectedAssetId, frameIndex + 1); }} />{/snippet}
 
 <style>
+	.evidence-title { min-width: 0; max-width: calc(100% - 8rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.evidence-step { min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
+	.evidence-step[hidden] { display: none; }
 	.retry-preview { align-self: flex-start; margin: .3rem .65rem; min-height: var(--wb-control-compact); font-size: var(--wb-font-caption); }
 	.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	.explorer > :global(.workbench-panes) { flex: 1 1 0; height: auto; }
@@ -653,11 +726,14 @@
 	.toolbar label { max-width: 100%; }
 	.toolbar select { min-width: 0; }
 	.toolbar, .explorer > .notice { flex-shrink: 0; }
+	.target-update-prompt { align-items: center; justify-content: space-between; gap: .75rem; width: min(42rem, calc(100vw - 2rem)); box-sizing: border-box; padding: .8rem; border: 1px solid var(--wb-accent-strong); background: var(--wb-surface-raised); color: var(--wb-text); }.target-update-prompt[open] { display: flex; }.target-update-prompt::backdrop { background: color-mix(in srgb, var(--wb-text) 35%, transparent); }.target-update-prompt h2, .target-update-prompt p { margin: 0; }.target-update-prompt h2 { font-size: var(--wb-font-body); }.target-update-prompt p, .target-update-prompt span { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.prompt-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 	.toolbar label { display: flex; align-items: center; gap: .35rem; }
 	.toolbar button { min-height: var(--wb-control-compact); padding: .25rem .5rem; }
 	.presentation button { background: var(--wb-surface); color: var(--wb-text-secondary); border-color: var(--wb-divider-strong); text-transform: capitalize; }
 	@media (max-width: 800px) {
 		.explorer .toolbar { gap: .3rem; padding: .3rem .45rem; }
+		.target-update-prompt { align-items: stretch; flex-direction: column; }
 	}
 	.explorer { height: 100%; min-height: 0; display: flex; flex-direction: column; }.explorer-center { height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }.canvas-tools { border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface); }.toolbar { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; padding: .3rem .65rem; }.toolbar .automatic-status { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.presentation { display: flex; gap: .2rem; }.presentation button[aria-pressed='true'] { color: var(--wb-accent-strong); background: var(--wb-accent-soft); border-color: var(--wb-accent-strong); }.explorer-view { min-height: 0; overflow: hidden; }.develop { height: 100%; min-height: 0; display: flex; flex-direction: column; }.develop :global(.scientific-viewer), .develop :global(.preview-canvas) { flex: 1 1 0; min-height: 0; }.stale-banner { flex: 0 0 auto; margin: 0; padding: .35rem .65rem; color: var(--wb-warn); background: var(--wb-surface); font-size: var(--wb-font-caption); }.notice { margin: .35rem .65rem; color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.source-binding-recovery { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .35rem .75rem; align-items: center; margin: .35rem .65rem; padding: .5rem .65rem; border-left: 3px solid var(--wb-warn); background: var(--wb-surface); color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.source-binding-recovery p { margin: 0; }.source-binding-recovery p:last-child { grid-column: 1 / -1; }.error { color: var(--wb-bad); }.rail-section { display: grid; gap: .45rem; padding-bottom: .75rem; margin-bottom: .75rem; border-bottom: 1px solid var(--wb-divider); }.configuration-controls { padding-bottom: .45rem; }.return-link { display: block; margin-bottom: .65rem; color: var(--wb-accent-strong); font-size: var(--wb-font-caption); }.rail-section h3, .rail-section p { margin: 0; font-size: var(--wb-font-small); }.rail-section label { display: grid; gap: .2rem; color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.rail-section select, .rail-section input { min-width: 0; width: 100%; box-sizing: border-box; }.rail-section form { display: grid; gap: .35rem; }.frame-picker { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }.quiet-action { justify-self: start; background: transparent; color: var(--wb-accent-strong); border-color: transparent; padding-inline: 0; }.preview-warnings { flex: 0 0 auto; display: grid; gap: .2rem; padding: .45rem .55rem; border-left: 3px solid var(--wb-warn); background: var(--wb-surface); color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.image-warnings { grid-template-columns: auto; }
+	.rail-heading { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }.rail-heading small { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); font-variant-numeric: tabular-nums; }
 </style>

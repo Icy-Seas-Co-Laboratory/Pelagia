@@ -49,8 +49,18 @@ def _preview() -> tuple[dict, dict]:
 
 
 class _FakeOracle:
-    def __init__(self, *, task: str = "classification") -> None:
+    def __init__(
+        self,
+        *,
+        task: str = "classification",
+        emit_label_names: bool = True,
+        emit_legacy_class_names: bool = False,
+        label_catalog: list[dict] | None = None,
+    ) -> None:
         self.task = task
+        self.emit_label_names = emit_label_names
+        self.emit_legacy_class_names = emit_legacy_class_names
+        self.label_catalog = label_catalog
         self.submitted: list = []
 
     def list_models(self):
@@ -67,7 +77,7 @@ class _FakeOracle:
             ["class_probabilities", "primary_decision"]
             if self.task == "classification" else ["embedding", "embedding_normalized"]
         )
-        return {
+        detail = {
             "artifact_id": model_ref, "fingerprint_sha256": FINGERPRINT,
             "name": "Selected model", "task": self.task,
             "capabilities": {
@@ -77,6 +87,9 @@ class _FakeOracle:
                 "output_schema_version": "1.0.0",
             },
         }
+        if self.label_catalog is not None:
+            detail["capabilities"]["labels"] = self.label_catalog
+        return detail
 
     def prepare_items(self, items, *, request_id):
         del request_id
@@ -98,11 +111,25 @@ class _FakeOracle:
                 "schema_version": "1.0.0", "type": "image_analysis",
                 "model_task": self.task,
                 "class_probabilities": {"classes": [
-                    {"class_index": 0, "class_name": "copepod", "probability": 0.9},
-                    {"class_index": 1, "class_name": "other", "probability": 0.1},
+                    {
+                        "class_index": 0, "label_id": "label-copepod",
+                        "label_name": "copepod" if self.emit_label_names else None,
+                        **({"class_name": "legacy copepod"} if self.emit_legacy_class_names else {}),
+                        "probability": 0.9,
+                    },
+                    {
+                        "class_index": 1, "label_id": "label-other",
+                        "label_name": "other" if self.emit_label_names else None,
+                        **({"class_name": "legacy other"} if self.emit_legacy_class_names else {}),
+                        "probability": 0.1,
+                    },
                 ]} if self.task == "classification" else None,
-                "primary_decision": {"class_index": 0, "class_name": "copepod",
-                                     "probability": 0.9} if self.task == "classification" else None,
+                "primary_decision": {
+                    "class_index": 0, "label_id": "label-copepod",
+                    "label_name": "copepod" if self.emit_label_names else None,
+                    **({"class_name": "legacy copepod"} if self.emit_legacy_class_names else {}),
+                    "abstained": False,
+                } if self.task == "classification" else None,
                 "embedding": {"values": np.asarray([0.6, 0.8], dtype=np.float32),
                               "dtype": "float32", "dimension": 2, "normalized": True}
                 if self.task != "classification" else None,
@@ -151,8 +178,13 @@ def test_evidence_uses_production_bbox_crop_and_returns_pinned_ram_only_provenan
     assert item["refinement_id"] == "refinement:candidate-1"
     assert item["crop"]["policy"] == "refined_detection_bbox_v1"
     if task == "classification":
-        assert item["decision"]["class_name"] == "copepod"
+        assert item["decision"]["label"] == "copepod"
+        assert item["decision"]["label_name"] == "copepod"
+        assert item["decision"]["label_id"] == "label-copepod"
+        assert item["decision"]["class_index"] == 0
+        assert item["decision"]["label_source"] == "oracle_output"
         assert item["probabilities"][0]["probability"] == 0.9
+        assert item["probabilities"][0]["label"] == "copepod"
         assert item["embedding"] is None
     else:
         assert item["probabilities"] == []
@@ -165,6 +197,64 @@ def test_evidence_uses_production_bbox_crop_and_returns_pinned_ram_only_provenan
     assert result["provenance"]["model_fingerprint_sha256"] == FINGERPRINT
     assert result["provenance"]["input_crop_policy"] == "refined_detection_bbox_v1"
     assert result["provenance"]["durable_writes"] is False
+
+
+def test_missing_oracle_label_name_uses_exact_sealed_model_label_mapping():
+    oracle = _FakeOracle(
+        emit_label_names=False,
+        label_catalog=[
+            {"class_index": 0, "label_id": "label-copepod", "name": "Calanoid copepod"},
+            {"class_index": 1, "label_id": "label-other", "name": "Other"},
+        ],
+    )
+    preview, provenance = _preview()
+
+    result = ExplorerOracleEvidenceService().run(
+        _context(oracle), model_ref="classifier", preview=preview,
+        preview_provenance=provenance,
+    )
+
+    decision = result["items"][0]["decision"]
+    assert decision["label"] == "Calanoid copepod"
+    assert decision["label_source"] == "sealed_model_metadata"
+    assert decision["label_name"] is None
+    assert decision["label_id"] == "label-copepod"
+    assert decision["class_index"] == 0
+
+
+def test_missing_oracle_label_name_remains_explicitly_unresolved_without_guessing_taxon():
+    oracle = _FakeOracle(emit_label_names=False)
+    preview, provenance = _preview()
+
+    result = ExplorerOracleEvidenceService().run(
+        _context(oracle), model_ref="classifier", preview=preview,
+        preview_provenance=provenance,
+    )
+
+    decision = result["items"][0]["decision"]
+    assert decision["label"] == "Unresolved class 0"
+    assert decision["label_source"] == "unresolved"
+    assert decision["label_name"] is None
+    assert decision["label_id"] == "label-copepod"
+    assert decision["class_index"] == 0
+
+
+def test_legacy_oracle_class_name_remains_readable_without_replacing_identifiers():
+    oracle = _FakeOracle(emit_label_names=False, emit_legacy_class_names=True)
+    preview, provenance = _preview()
+
+    result = ExplorerOracleEvidenceService().run(
+        _context(oracle), model_ref="classifier", preview=preview,
+        preview_provenance=provenance,
+    )
+
+    decision = result["items"][0]["decision"]
+    assert decision["label"] == "legacy copepod"
+    assert decision["label_source"] == "legacy_oracle_output"
+    assert decision["class_name"] == "legacy copepod"
+    assert decision["label_name"] is None
+    assert decision["label_id"] == "label-copepod"
+    assert decision["class_index"] == 0
 
 
 def test_missing_lossless_roi_is_rejected_instead_of_running_partial_evidence():

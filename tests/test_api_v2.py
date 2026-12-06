@@ -241,7 +241,10 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     production_page = production_query.json()
     assert production_page["next_cursor"] is None
     assert production_page["methods"] == [output["refinement_method"]]
-    assert production_page["observations"] == [{**output, "asset_id": str(asset), "asset_filename": "incremental.avi", "current_annotation": None}]
+    assert production_page["observations"] == [{
+        **output, "asset_id": str(asset), "asset_filename": "incremental.avi",
+        "current_annotation": None, "review_decision": None, "tags": [],
+    }]
     historical_query = client.post("/v2/query/observations", headers=viewer, json={
         "generation_id": completed["id"], "asset_id": str(asset), "sort": "area",
     })
@@ -325,6 +328,7 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     assert archived.json()["status"] == "archived"
     assert client.post("/v2/query/observations", headers=viewer, json={}).json() == {
         "observations": [], "next_cursor": None, "methods": [],
+        "matching_count": 0, "count_status": "exact",
     }
     assert client.post("/v2/query/observations", headers=viewer, json={
         "generation_id": completed["id"],
@@ -387,7 +391,10 @@ def test_frozen_observation_selection_preserves_membership_and_owner_scope(postg
     )
     snapshot = dict(item["annotation_snapshot"])
     snapshot_created_at = snapshot.pop("created_at")
+    label_snapshot = snapshot.pop("label_snapshot")
     assert datetime.fromisoformat(snapshot_created_at) == datetime.fromisoformat(annotation.json()["created_at"])
+    assert label_snapshot["name"] == "selection-label"
+    assert label_snapshot["label_id"] == label["id"]
     assert snapshot == {
         "id": annotation.json()["id"], "label_id": label["id"], "label_name": "selection-label",
         "status": "accepted", "actor_user_id": annotation.json()["actor_user_id"],

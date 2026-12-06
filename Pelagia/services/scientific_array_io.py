@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 from math import prod
+from collections.abc import Iterable
 from typing import Any, Callable, Literal, Mapping, Protocol
 
 import numpy as np
@@ -23,6 +24,11 @@ ArrayRole = Literal["frame", "roi", "mask", "background", "profile"]
 Checkpoint = Callable[[str], None]
 DEFAULT_MAX_DECODED_BYTES = 512 * 1024 * 1024
 DEFAULT_MAX_PAYLOAD_BYTES = 512 * 1024 * 1024
+# Keep recipe product requests within the same bounded envelope as the native
+# SkerryKV batch client.  A single larger scientific product remains valid and
+# is sent by itself; the limit bounds aggregation rather than product size.
+DEFAULT_WRITE_BATCH_MAX_ITEMS = 250
+DEFAULT_WRITE_BATCH_MAX_BYTES = 64 * 1024 * 1024
 _LOSSY_ENCODINGS = frozenset({"jpg", "jxl", "jxs"})
 _FORMATS_BY_ENCODING = {
     "png": "png",
@@ -260,11 +266,125 @@ def write_array(
     policy: ProjectArrayStoragePolicy,
     role: ArrayRole,
     checkpoint: Checkpoint | None = None,
-    verify_write: bool = True,
+    verify_write: bool = False,
     max_decoded_bytes: int = DEFAULT_MAX_DECODED_BYTES,
     max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
 ) -> StoredArray:
     """Encode and write an array, returning no descriptor if the write fails."""
+    return write_arrays(
+        store,
+        [(array, role)],
+        policy=policy,
+        checkpoint=checkpoint,
+        verify_write=verify_write,
+        max_decoded_bytes=max_decoded_bytes,
+        max_payload_bytes=max_payload_bytes,
+    )[0]
+
+
+def write_arrays(
+    store: BlobStore,
+    arrays: Iterable[tuple[np.ndarray, ArrayRole]],
+    *,
+    policy: ProjectArrayStoragePolicy,
+    checkpoint: Checkpoint | None = None,
+    verify_write: bool = False,
+    max_decoded_bytes: int = DEFAULT_MAX_DECODED_BYTES,
+    max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+    batch_max_items: int = DEFAULT_WRITE_BATCH_MAX_ITEMS,
+    batch_max_bytes: int = DEFAULT_WRITE_BATCH_MAX_BYTES,
+    on_encoded: Callable[[StoredArray, bytes], None] | None = None,
+) -> list[StoredArray]:
+    """Encode and durably write a bounded sequence of arrays.
+
+    Stores exposing ``put_many`` receive finite batches.  Stores which only
+    implement the long-standing ``put_store`` interface retain the exact
+    single-object behavior, which keeps lightweight test and deployment stores
+    compatible. Successful complete acknowledgements are required for every
+    item and each descriptor records the local SHA-256 and payload length.
+    ``verify_write=True`` is an explicit diagnostic mode which reads every
+    object back. Normal later reads always verify the descriptor checksum.
+
+    ``on_encoded`` runs only after acknowledgement (and optional diagnostic
+    readback) with the exact encoded bytes named by the descriptor. It is
+    synchronous and scoped to this flush; callers must keep any retention
+    bounded.
+    """
+    if batch_max_items < 1 or batch_max_bytes < 1:
+        raise ScientificArrayIOError("Scientific array write batch limits must be positive.")
+
+    results: list[StoredArray] = []
+    pending: list[tuple[np.ndarray, ArrayEncoding, bytes, str, str]] = []
+    pending_bytes = 0
+
+    def flush() -> None:
+        nonlocal pending, pending_bytes
+        if not pending:
+            return
+        if checkpoint is not None:
+            for _value, _selected, _payload, _encoding, _format_name in pending:
+                checkpoint("before_array_blob_write")
+        payloads = [entry[2] for entry in pending]
+        put_many = getattr(store, "put_many", None)
+        try:
+            refs = list(put_many(payloads)) if callable(put_many) else [store.put_store(payload) for payload in payloads]
+        except Exception as exc:
+            raise ScientificArrayIOError(f"Could not write scientific array payload: {exc}") from exc
+        if len(refs) != len(pending) or any(not isinstance(ref, str) or not ref for ref in refs):
+            raise ScientificArrayIOError("Scientific array store returned an incorrect payload reference batch.")
+        for (value, selected, payload, encoding, format_name), payload_ref in zip(pending, refs, strict=True):
+            if verify_write:
+                try:
+                    verified = bytes(store.get_store(payload_ref))
+                except Exception as exc:
+                    raise ScientificArrayIOError(f"Could not verify scientific array payload write: {exc}") from exc
+                if verified != payload:
+                    raise ScientificArrayIOError("Scientific array payload write could not be verified.")
+            descriptor = StoredArray(
+                payload_ref=payload_ref,
+                encoding=encoding,
+                format=format_name,
+                dtype=value.dtype.str,
+                shape=tuple(value.shape),
+                byte_count=value.nbytes,
+                sha256=sha256(payload).hexdigest(),
+                quality=selected.quality,
+                payload_byte_count=len(payload),
+            )
+            if on_encoded is not None:
+                on_encoded(descriptor, payload)
+            if checkpoint is not None:
+                checkpoint("after_array_blob_write")
+            results.append(descriptor)
+        pending = []
+        pending_bytes = 0
+
+    for array, role in arrays:
+        value, selected, payload, encoding, format_name = _encode_array(
+            array,
+            policy=policy,
+            role=role,
+            max_decoded_bytes=max_decoded_bytes,
+            max_payload_bytes=max_payload_bytes,
+        )
+        if pending and (len(pending) >= batch_max_items or pending_bytes + len(payload) > batch_max_bytes):
+            flush()
+        pending.append((value, selected, payload, encoding, format_name))
+        pending_bytes += len(payload)
+        if len(pending) >= batch_max_items or pending_bytes >= batch_max_bytes:
+            flush()
+    flush()
+    return results
+
+
+def _encode_array(
+    array: np.ndarray,
+    *,
+    policy: ProjectArrayStoragePolicy,
+    role: ArrayRole,
+    max_decoded_bytes: int,
+    max_payload_bytes: int,
+) -> tuple[np.ndarray, ArrayEncoding, bytes, str, str]:
     value = _prepare_array(array, max_decoded_bytes)
     selected = policy.for_role(role, shape=tuple(value.shape))
     if role == "mask" and selected.encoding in _LOSSY_ENCODINGS:
@@ -276,34 +396,7 @@ def write_array(
         raise ScientificArrayIOError(f"Could not encode scientific array as {selected.encoding}: {exc}") from exc
     if len(payload) > max_payload_bytes:
         raise ScientificArrayIOError("Encoded scientific array exceeds the payload admission limit.")
-    if checkpoint is not None:
-        checkpoint("before_array_blob_write")
-    try:
-        payload_ref = store.put_store(payload)
-    except Exception as exc:
-        raise ScientificArrayIOError(f"Could not write scientific array payload: {exc}") from exc
-    if not isinstance(payload_ref, str) or not payload_ref:
-        raise ScientificArrayIOError("Scientific array store returned no payload reference.")
-    if verify_write:
-        try:
-            verified = bytes(store.get_store(payload_ref))
-        except Exception as exc:
-            raise ScientificArrayIOError(f"Could not verify scientific array payload write: {exc}") from exc
-        if verified != payload:
-            raise ScientificArrayIOError("Scientific array payload write could not be verified.")
-    if checkpoint is not None:
-        checkpoint("after_array_blob_write")
-    return StoredArray(
-        payload_ref=payload_ref,
-        encoding=encoding,
-        format=format_name,
-        dtype=value.dtype.str,
-        shape=tuple(value.shape),
-        byte_count=value.nbytes,
-        sha256=sha256(payload).hexdigest(),
-        quality=selected.quality,
-        payload_byte_count=len(payload),
-    )
+    return value, selected, payload, encoding, format_name
 
 
 def read_array(

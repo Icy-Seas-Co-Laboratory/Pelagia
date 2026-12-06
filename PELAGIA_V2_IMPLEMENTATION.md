@@ -137,7 +137,7 @@ Names in this section are conceptual and may map to existing tables or additive 
 | Project | Authorization and operational isolation boundary. Contains source data, observations, processing profiles, datasets, vocabulary references and runs. |
 | Acquisition run | Instrument/deployment/source context; existing run identifier is retained. One run may contain many assets. |
 | Asset | Registered immutable source object (video, image sequence, interchange or other supported input). Stable UUID, checksum, source metadata, collection membership and acquisition reference. |
-| Collection | Organizational grouping of source assets within a project. Membership may be edited. |
+| Collection | Project-local organizational tag for source assets and/or an explicit ROI working set. ROI membership changes preserve scientific identity. |
 | Processing run | Immutable submitted execution intent and history; may target many assets from several acquisition runs in one project. |
 | Run target | Frozen asset membership and, where needed, upstream generation bindings and per-asset overrides for a run. |
 | Stage execution | Work for one target and stage, including resolved parameters, dependency bindings, state and attempts. |
@@ -147,7 +147,7 @@ Names in this section are conceptual and may map to existing tables or additive 
 | Frame | Immutable frame identity for a specific extraction generation; source index/time alone is not a global key. |
 | ROI / observation | Immutable scientific record with origin, generation, geometry, payload refs, capture context, and optional parent frame. |
 | Product relation | Explicit typed lineage/correspondence, including split, merge, derived-from, revision-of; no inferred successor without evidence. |
-| Model artifact / evidence | Immutable identity and fingerprint of a model and its generated prediction/embedding/other evidence, linked to exact observation revision. |
+| Model artifact / evidence | Immutable identity and fingerprint of a model and its generated prediction/embedding/other evidence, linked to exact observation revision. An immutable project-local model artifact is one ML source across inference executions; runs retain execution provenance. |
 | Annotation / review | Human-authored assertion and revision chain, reviewed observation ID, author, timestamps, vocabulary/concept, review status and rationale. |
 | Dataset / dataset revision | Saved dynamic query or frozen membership; frozen revision pins scientific inputs and selected assertion/evidence revisions. |
 | Processing preset / revision | Editable named preset with immutable versioned parameter snapshots. |
@@ -323,7 +323,39 @@ Review mode replaces the separate legacy Registry and curation interfaces. Postg
 
 ### 5.2 Collections, datasets and revisions
 
-Collections organize source assets within a project. Datasets organize selected scientific observations (or supported other entities) for review, training, publication, or export; they can span several source collections/acquisition runs within the project. Do not enable cross-project membership by default; it requires a deliberate authorization and lineage design.
+Review exposes each durable successful, attested ROI evidence packet even if
+the parent inference run remains incomplete. Retain the real parent status;
+never promote a generation or declare a run complete merely to expose evidence.
+Project finalization keeps its separate readiness and sealed-input rules.
+
+Project-specific descriptor terms coexist with published vocabulary concepts
+in an operational `local` term bank. Published revisions remain immutable.
+Typed names resolve uniquely within scope before creating a term; explicit
+suggestions retain their concept IDs. Add/create/assign is one project-scoped,
+compare-and-swap transaction, and conflicted writes create no stray terms.
+
+Register the full fingerprint-pinned class catalog of each model used by a
+project, including unpredicted classes, once at model/job preparation. Reuse
+exact-name project labels while retaining model class indices, IDs and concept
+identities. Do not turn synthetic cluster IDs into labels, overwrite human
+assertions or mutate published vocabularies. Missing catalogs remain absent;
+never infer the complete class catalog from observed predictions. Persist a
+canonical catalog digest and reject drift for an immutable model identity.
+
+Project Freeze materializes two analysis products per immutable model source:
+a 32-D PCA projection (bundled Oracle basis preferred, otherwise a configurable
+seeded sample fit) and an ID-only Euclidean neighbor graph over that projection.
+Pin latest completed evidence per ROI across runs in the sealed cohort, together
+with source contracts and effective configuration. Persist checksummed batches,
+not one SQL row per graph edge. Preserve historical products on thaw and reuse
+an already-published projection when retrying its graph. See
+[project postprocessing](docs/v2/project-postprocessing.md) for numerical,
+storage, sampling and approximation contracts. Selection snapshots remain
+internal inputs to bulk operations and exports; they have no manual UI lifecycle.
+
+Collections organize source assets and explicit ROI working sets within a project. Source-asset tags and ROI memberships are independent; copying or moving membership does not duplicate an observation. Support empty collections and create-on-assignment autocomplete/chips. Datasets organize selected scientific observations (or supported other entities) for review, training, publication, or export; they can span several source collections/acquisition runs within the project. Do not enable cross-project membership by default; it requires a deliberate authorization and lineage design.
+
+Direct Oracle Builder ROI imports enter Review as a collection without fabricated source frames or calibration. Preserve missing masks as unavailable by default; any threshold derivation is explicit, version-pinned and recorded as a new product. Training SQLite exports use frozen populations and a versioned preservation extension for metadata and payload roundtrips, with project-local identity remapping. See [ROI collections and exchange](docs/v2/roi-collections.md).
 
 Support dynamic datasets (saved typed query) and frozen dataset revisions (exact membership and relevant observation, annotation, evidence, taxonomy revisions). Freeze on training/publication/distribution. A frozen revision must remain reproducible when preferences, profile pointers, labels or live queries change. Membership operations are atomic or durable with a consistent boundary, provenance and conflict handling. Reuse shared selection services for preview/transfer. A historical dataset revision must remain accessible after a newer one is created. Record source-import mappings for legacy Registry workspaces and ensure one authoritative write path; legacy routes must adapt to the same service instead of editing parallel copies.
 
@@ -357,6 +389,10 @@ Use cursor/keyset pagination with deterministic tie-breaker IDs for large lists;
 
 ### 6.2 Focus, selection, basket and frozen membership
 
+In user-facing v2 controls, **Freeze/Thaw** denotes the project-wide scientific-data lifecycle only. A user freezes the project after initial imagery processing is complete. Review filters, selected ROIs and collection scope never restrict a project freeze. Durable ROI membership captures remain reproducible selection snapshots; call them **saved selections** or **selection snapshots**, without implying a project lock. Preserve existing API/type identities and exact membership/revision semantics.
+
+Project-freeze ML readiness requires no evidence in the frozen Production/imported ROI population, or completed evidence from one immutable model covering every ROI in that population. Runs of the same model contribute together; historical other-model evidence remains available. Partial or disjoint model coverage cannot qualify. Recheck under the lifecycle lock at submission and snapshot capture.
+
 - Focus = one primary entity shown in the inspector. Selection = explicit or query-based current working selection. Basket = persistent project-scoped set prepared for a later operation. These are distinct concepts, not three independent data sources.
 - Selection supports individual IDs, multi-select, ranges, all matching current filters, explicit exclusions, and clearing. Selection across pages must not be limited to loaded rows. Do not materialize millions of UUIDs in client memory.
 - For production operations, freeze exact asset membership and input bindings on submission. For bulk annotation, dataset revisions and exports, freeze observation membership plus appropriate scientific/annotation/evidence revisions. A high-water mark alone is insufficient if editable fields can change the meaning of a predicate; use materialized membership, consistent snapshot/version semantics or another demonstrated equivalent. Server-side frozen selection resources have owner/project scope, lifecycle, count, creation boundary and optional expiry only for temporary selections (not the durable references of submitted runs/products). Recheck current permissions and existence at execution time; never silently substitute newer records.
@@ -368,6 +404,36 @@ Use cursor/keyset pagination with deterministic tie-breaker IDs for large lists;
 Define backend-owned analytical services for histograms, profiles, time series, categorical/taxonomic summaries, coverage, scatter sampling/density aggregation, feature-space analysis and export transforms. Review plots, exports and future Inquiry adapters must share calculation semantics. Keep aggregations scientifically explicit: bin boundaries (including inclusive/exclusive conventions), units, missing values, time basis/time zone, calibration, normalization/denominator, sampling effort, source revisions and evidence/annotation selection. ROI count is not automatically organism abundance or concentration; require appropriate sampling volume and effort metadata before reporting calibrated abundance.
 
 Use bounded interactive queries for previews and large durable analysis jobs for expensive computation. For scatter/brush selection, distinguish displayed sample/density bins from underlying observations. A brush can translate into a server-side predicate or frozen membership; never imply a downsampled display contains every observation. Store seeds, algorithms, parameters and input membership for stochastic or derived analyses. Expose query/analysis provenance and allow export of plotted data where appropriate.
+
+### 6.4 Operational equivalence of similarity evidence
+
+Operationally indistinguishable similarity scores are ties. Numerical noise at
+the approximately 1e-6 scale observed in batched/scalar reference search must not
+become meaningful neighbor rank, class support, support margin or an annotation
+warning. Preserving an old floating-point ordering is not an acceptance goal.
+Retain raw scores for provenance, while versioning an explicit operational
+resolution and tie policy for evidence calculations and interpretation.
+
+Tie handling must include the top-k boundary: do not select an arbitrary subset
+of equally useful neighbors and give it full votes. Aggregate the complete
+boundary tie cohort with normalized/fractional contribution, or another explicit
+policy that treats all cohort members equally. Bounded deterministic UUID order
+may select display examples, but must not decide label support. Aggregate large
+tie cohorts in bounded reference blocks rather than retaining every ROI payload.
+
+Prototype comparisons must represent operationally tied classes as ambiguous;
+do not invent a confident winner or disagreement from insignificant score gaps.
+UI rounding alone is insufficient. Query filters, sorting, batch actions and
+exports must use the same versioned interpretation. Existing committed evidence
+remains inspectable under its original policy; changed semantics produce new
+versioned evidence, not silent historical rewrites. Preserve v1 behavior until
+its explicit retirement.
+
+Acceptance must cover mixed-label cutoff ties, large duplicate/tie cohorts,
+self-exclusion, reference-order and batch/block-size changes, numerical
+perturbations within the declared operational resolution, prototype ambiguity,
+and downstream display/filter behavior. The scalar compatibility fallback from
+the December 4 benchmark is transitional; it does not implement this policy.
 
 ---
 
@@ -393,9 +459,9 @@ The layout must be consistent across modes where practical:
 +----------------+-----------------------------------------+---------------+
 ```
 
-- Header: brand/home, four mode selectors, project dropdown, account/settings menu. Connection switching and administration accessible without creating another primary scientific mode.
-- Left sidebar: entity category, view-specific filters/facets, sort, grouping, saved views/options. Bottom: compact system status. Theme (light/dark/system), image inversion and Small/Medium/Large text size are available only in account Preferences. Status indicates disconnected/degraded/ready/busy/error with separate worker/queue details available; busy is not itself an error. Open a system status panel/workbench for jobs, workers, storage, logs and operations.
-- Center: primary renderer with reusable toolbar, count/estimate, sort, selection and renderer controls. Virtualize large results. Use stable IDs and consistent visual selection/focus states.
+- Header: brand/home, four mode selectors, project dropdown with a Project configuration icon, account/settings menu. Project configuration is a scoped modal for vocabulary revisions, the collection catalog and effective storage codec policy. Everyone with project read access can inspect these settings; vocabulary/codec changes require the server’s project-management permission and collection creation requires project write permission. Bulk collection assignment/copy/move remains contextual to Review selection tools. Connection switching and administration accessible without creating another primary scientific mode.
+- Left sidebar: flat Review task tabs, active filter chips and reset; do not nest the primary Review controls in accordions. Bottom: compact system status. Theme (light/dark/system), image inversion and Small/Medium/Large text size are available only in account Preferences. Status indicates disconnected/degraded/ready/busy/error with separate worker/queue details available; busy is not itself an error. Open a system status panel/workbench for jobs, workers, storage, logs and operations.
+- Center: primary renderer with reusable toolbar, count/estimate, selection and renderer controls. Tables use server-backed sortable headers and persistent column visibility/order settings; non-table renderers use a compact Order control and supported Random/Shuffle action. Virtualize large results. Use stable IDs and consistent visual selection/focus states.
 - Lower pane: mode-specific basket/filmstrip, options or preview; hide/collapse when not useful. In Process, the persistent basket lists selected targets and counts with Build Run action. Make clear when it is a proposed selection, not a running job queue.
 - Right inspector: collapsible, resizable, lazy detail loading for focused record, or summary for multiple selected records. Show source metadata, lineage, run/generation identifiers, availability, relevant metrics, evidence and annotations; provide copyable UUID and links to related records. Don't issue heavyweight inspector requests when closed.
 - Panels must be keyboard accessible, use visible focus, handle tablet/laptop/narrow layouts, allow resizing where valuable, and persist safe preferences. On small viewports, use drawers or full-screen tools rather than squeezing all panes into unusable widths.
@@ -786,3 +852,47 @@ At each checkpoint and final handoff report:
 - Local setup and verification commands and exact remaining next steps. Do not push, deploy, delete real records or retire the old UI without the owner's explicit authorization.
 
 **Architectural success criterion:** Pelagia should behave as one scientific workspace over a coherent domain model. Users should be able to register an asset once, run several independently reproducible processing experiments on it, select a preferred representation without destroying the alternatives, retrieve any historical scientific UUID, annotate and compare the resulting observations, create reproducible data products, and archive/restore a complete project without losing identity or provenance. The backend, not the browser, is authoritative for scientific state, lifecycle and interpretation semantics.
+
+### Oracle Builder dependency waits — accepted 2026-12-05
+
+Availability failures release a fenced worker claim into a durable dependency
+wait without consuming the ordinary retry budget. Preserve committed scientific
+checkpoints and keep inference runs resumable; terminal inference publication
+must use the owning job lease atomically. Exclude held jobs from ordinary claims
+and allow unrelated CPU work to continue. Readiness polling releases only current
+holds in open projects, while historical exhausted Oracle failures require an
+explicit project-wide recovery action. Semantic model/input/integrity failures
+retain normal error handling. Record original causes, operator identity and
+recovery events transactionally. See [operational policy](docs/v2/oracle-outage-recovery.md).
+
+### Independent optional ML dispatch — accepted 2026-12-05
+
+CPU recipe checkpoints must atomically publish projected ROIs and durable ML
+handoff intent. Optional model evidence runs in an independently leased `classify`
+job, with one dispatch worker per configured GPU resource pool (one on this
+instance). Batch across checkpoint units within model/protocol/byte caps.
+Deduplicate by immutable producer generation and scientific target, preserving
+request provenance separately. Fence unit claims, evidence publication, completion
+and cancellation. A completed ROI generation is available in Review before ML
+finishes; requested unfinished ML still blocks project finalization. Oracle
+availability and capacity holds must release worker claims without ordinary
+failure retries. Keep Oracle-based ROI refinement explicitly dependent on Oracle.
+See [dispatch policy and limits](docs/v2/oracle-outage-recovery.md#separate-cpu-and-ml-execution).
+
+### Exact import duplicates and organizational asset metadata — 2026-12-06
+
+V2 raw-source registration revalidates its versioned bounded source identity in
+its project transaction under a project/checksum advisory lock. The current
+`sha256-prefix16m-v1` identity combines source size/member metadata with a
+SHA-256 digest of at most 16 MiB total per source asset; it is not a full-content integrity checksum.
+Legacy full SHA-256 registrations retain their existing verification semantics.
+Skip duplicate registrations without deleting historical records or deduplicating
+across project boundaries. Use indexed identity lookup; no fuzzy image
+equivalence is implied. Organizational
+asset metadata edits operate atomically on at most 250 exact project-owned asset
+IDs, preserve unrelated metadata, mirror mutable collection projections and queue
+transaction-coupled actor/old-new audit events. Acquisition facts retain the
+existing pristine/audited-successor correction workflow; finalized raw asset
+guards remain enforced. Status source cardinality comes from recorded media
+facts instead of scanning frame rows while browsing. See
+[workflow and acceptance](docs/v2/import-status-metadata-2026-12-06.md).

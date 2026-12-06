@@ -1,5 +1,14 @@
 # Pelagia v2 implementation status
 
+## Review annotation and finalization checkpoint — 2026-12-04
+
+Review now includes global SQL order/fixed pages, controlled vocabularies and
+tags, asynchronous population/batch/export jobs, linked plot filters and
+finalize/thaw with manifested analysis. The [delivery record](review-delivery-2026-12-04.md)
+records validation and remaining scale/parity gates. The one-million-row query
+benchmark does not establish 100M readiness; exact embedding analysis remains
+bounded to 5,000 rows per cohort.
+
 ## Durable array I/O checkpoint — 2026-12-02
 
 Shared array operations now serve Explorer and legacy API/CLI/worker adapters.
@@ -683,6 +692,60 @@ Process now treats Assets and Presets as center-pane data populations with three
 view modes and first-frame/media inspection. Import has an inline folder tree,
 a compact selection summary, and center-pane verification with required bulk and
 per-source context. Explorer adds manual remote Oracle model evidence with exact
-ROI/model/input provenance. The configured live Oracle service is unavailable;
-backend/browser tests use a deterministic remote fake. Full scientific parity,
+ROI/model/input provenance. On December 3, 2026, the configured local Oracle
+service passed readiness and Explorer's catalog service returned 23 eligible
+models. Backend/browser inference tests use a deterministic remote fake; real
+model inference remains unverified. Full scientific parity,
 large movie throughput and large inference-gallery scale remain unverified.
+
+
+## Status landing and selection backgrounds — December 3, 2026
+
+The project landing is now a shared-layout Status workspace with job activity,
+queue, asset/collection stage matrices, end-user health and a job/event inspector.
+Controls reuse the durable queue system, while migrations 0052–0054 add reversible
+terminal-job archive visibility and history indexes. Retry requires restoration;
+archival never removes scientific products. Scientific progress derives from
+committed checkpoints or complete attributable batch cohorts, with uncertainty
+preserved for legacy/shared/mixed or unfinished-planning cases.
+
+Selection uses shared background tokens across scientific lists and galleries,
+without removing keyboard focus rings or changing image pixels. The new status
+read model has synthetic metadata-scale coverage at 5,000 assets / 25,000 jobs;
+real processing throughput, million-row history and active payload-store health
+probes remain outside this milestone's validated scope.
+
+The current dev schema has applied 0052–0054; its archived-active audit found zero
+invalid records and the terminal-status constraint was validated. The dev API
+was refreshed without resetting data or stopping processing workers.
+
+
+## Recipe-to-Review publication repair — 2026-12-03
+
+Registered preset output checkpoints now project into shared versioned observations
+without rewriting source or derived image bytes. Worker completion validates the
+whole decoded frame population and atomically completes the generation and first
+Production preference; replay preserves observation and annotation identity.
+Existing preferences remain unchanged. Review defaults to all completed retained
+results, with a separate Production scope and explicit incomplete history links.
+
+Shared image decoding supports retained JPG ROIs and zstd masks. An AVI header
+overcount is verified against packet metadata for supported codecs, rather than
+repeatedly failing the entire asset or silently skipping frames. Fixed-width
+correction windows use the actual decoded tail. Migrations 0055–0057 and an
+idempotent metadata-only backfill support existing installations.
+
+Focused worker/codec/API and GUI processing-to-Review acceptance passed. Live
+development results returned through both populations and their JPG/zstd payloads
+decoded successfully. Broader parity and production-load gates remain separate.
+
+## Heuristic v2b — December 4, 2026
+
+The separately selectable `heuristic_v2b` implements the first three CPU
+optimization priorities while preserving v2 defaults and existing presets.
+Kernel medians improve 1.61×; a fresh paired 145-frame trial improves refinement
+1.74× and E2E elapsed time 4.3%, with exact image/mask, measurement, audit and ML
+parity apart from the intentional method identity. ML/persistence and shared SQL
+latency limit further E2E gains; 10–30 fps is not reached. Full backend suite
+1,447 passed/5 skipped, followed by 80 final focused checks; web/contract/build
+checks pass. See the [implementation and benchmark record](benchmarks/heuristic-v2b-2026-12-04.md).

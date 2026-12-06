@@ -9,6 +9,12 @@ from ..processing.codec_registry import STORAGE_ENCODINGS, normalize_image_encod
 
 ROI_STORAGE_ENCODINGS = STORAGE_ENCODINGS
 PROJECT_SETTINGS_CACHE_SECONDS = 5.0
+POSTPROCESSING_DIMENSIONS = 32
+DEFAULT_PCA_SAMPLE_COUNT = 10_000
+MIN_PCA_SAMPLE_COUNT = POSTPROCESSING_DIMENSIONS + 1
+MAX_PCA_SAMPLE_COUNT = 1_000_000
+DEFAULT_NEIGHBORS = 15
+DEFAULT_POSTPROCESSING_SEED = 42
 
 
 def normalize_frame_encoding(value: object) -> str:
@@ -106,6 +112,78 @@ class ProjectStorageSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectPostprocessingSettings:
+    dimensions: int = POSTPROCESSING_DIMENSIONS
+    pca_sample_count: int = DEFAULT_PCA_SAMPLE_COUNT
+    neighbors: int = DEFAULT_NEIGHBORS
+    seed: int = DEFAULT_POSTPROCESSING_SEED
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "dimensions": self.dimensions,
+            "pca_sample_count": self.pca_sample_count,
+            "neighbors": self.neighbors,
+            "seed": self.seed,
+        }
+
+
+def _bounded_integer(value: object, *, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer between {minimum} and {maximum}.")
+    try:
+        normalized = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be an integer between {minimum} and {maximum}.") from exc
+    if normalized < minimum or normalized > maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}.")
+    return normalized
+
+
+def postprocessing_settings_payload(
+    *, pca_sample_count: object | None = None,
+    neighbors: object | None = None,
+    seed: object | None = None,
+) -> dict[str, Any]:
+    values: dict[str, int] = {}
+    if pca_sample_count is not None:
+        values["pca_sample_count"] = _bounded_integer(
+            pca_sample_count, name="PCA sample count",
+            minimum=MIN_PCA_SAMPLE_COUNT, maximum=MAX_PCA_SAMPLE_COUNT,
+        )
+    if neighbors is not None:
+        values["neighbors"] = _bounded_integer(
+            neighbors, name="Neighbor count", minimum=1, maximum=1_024,
+        )
+    if seed is not None:
+        values["seed"] = _bounded_integer(
+            seed, name="Postprocessing seed", minimum=0, maximum=2_147_483_647,
+        )
+    return {"postprocessing": values} if values else {}
+
+
+def resolve_project_postprocessing_settings(context, project_id: str | None) -> ProjectPostprocessingSettings:
+    project = project_settings_record(context, project_id)
+    settings = project.get("settings") if isinstance(project, dict) else None
+    configured = settings.get("postprocessing") if isinstance(settings, dict) else None
+    configured = configured if isinstance(configured, dict) else {}
+    return ProjectPostprocessingSettings(
+        pca_sample_count=_bounded_integer(
+            configured.get("pca_sample_count", DEFAULT_PCA_SAMPLE_COUNT),
+            name="PCA sample count",
+            minimum=MIN_PCA_SAMPLE_COUNT, maximum=MAX_PCA_SAMPLE_COUNT,
+        ),
+        neighbors=_bounded_integer(
+            configured.get("neighbors", DEFAULT_NEIGHBORS),
+            name="Neighbor count", minimum=1, maximum=1_024,
+        ),
+        seed=_bounded_integer(
+            configured.get("seed", DEFAULT_POSTPROCESSING_SEED),
+            name="Postprocessing seed", minimum=0, maximum=2_147_483_647,
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class EffectiveProjectSettings:
     """Resolved project settings plus the raw persisted setting document."""
 
@@ -172,6 +250,12 @@ def merge_project_settings(existing: object, patch: object) -> dict[str, Any]:
                 merged.update(values)
                 storage[section] = merged
         result["storage"] = storage
+    patch_postprocessing = patch_value.get("postprocessing")
+    if isinstance(patch_postprocessing, dict):
+        current = result.get("postprocessing")
+        merged = dict(current) if isinstance(current, dict) else {}
+        merged.update(patch_postprocessing)
+        result["postprocessing"] = merged
     return result
 
 

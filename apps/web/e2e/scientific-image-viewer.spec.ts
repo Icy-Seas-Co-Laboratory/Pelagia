@@ -49,6 +49,43 @@ test('accepted pixels keep matching coordinates and source overlays across refre
 	await expect(viewer.getByText('x 310, y 412')).toBeVisible();
 });
 
+test('observation changes accept one rendered pixel and coordinate snapshot', async ({ page }) => {
+	await page.goto('/');
+	await page.evaluate(async () => {
+		const loadHarness = new Function("return import('/src/lib/imaging/__tests__/viewer-harness-entry.ts')") as () => Promise<unknown>;
+		await loadHarness();
+	});
+
+	const viewer = page.locator('.scientific-viewer.embedded');
+	const original = viewer.getByRole('img', { name: 'Accepted A' });
+	await expect.poll(() => original.evaluate((node: HTMLImageElement) => ({
+		complete: node.complete,
+		width: node.naturalWidth,
+		height: node.naturalHeight,
+	}))).toEqual({ complete: true, width: 100, height: 80 });
+	const initialSource = await original.getAttribute('src');
+
+	await page.getByRole('button', { name: 'Change observation', exact: true }).click();
+	// Change identity while the first replacement request is still pending. Its
+	// pixels and coordinates must never be accepted into the newer observation.
+	await page.waitForTimeout(5);
+	await page.getByRole('button', { name: 'Change observation again' }).click();
+	await expect(viewer.getByRole('img', { name: 'Accepted A' })).toHaveCount(0);
+	await expect(viewer.getByRole('img', { name: 'Accepted D' })).toHaveCount(0);
+	const replacement = viewer.getByRole('img', { name: 'Accepted E' });
+	await expect.poll(() => replacement.evaluate((node: HTMLImageElement) => ({
+		complete: node.complete,
+		width: node.naturalWidth,
+		height: node.naturalHeight,
+	}))).toEqual({ complete: true, width: 100, height: 80 });
+	await expect(replacement).not.toHaveAttribute('src', initialSource ?? '');
+	await viewer.getByRole('button', { name: '1:1' }).click();
+	const bounds = await replacement.boundingBox();
+	if (!bounds) throw new Error('Replacement image did not have bounds.');
+	await page.mouse.move(bounds.x + 10.2, bounds.y + 12.2);
+	await expect(viewer.getByText('x 710, y 812')).toBeVisible();
+});
+
 test('linked viewers preserve one exact source extent across crop origins and panel sizes', async ({ page }) => {
 	expect(validScientificViewport({ contextKey: 'registered-asset:frame-7', mode: 'fit', bounds: null, revision: 0 } as unknown as ScientificImageViewport, 'registered-asset:frame-7')).toBe(false);
 	await page.goto('/');

@@ -7,6 +7,7 @@ from typing import Any, Sequence
 from uuid import UUID
 
 from ..domain import AssetKind, PipelineStage
+from ..processing.ingest_analysis import is_bounded_source_identity
 from ..processing.segmentation_options import flatten_segmentation_options, resolve_segmentation_options
 from .context import AppContext
 from .job_commands import ExtractFramesCommand
@@ -442,12 +443,11 @@ class AssetPreparationService:
         missing: list[str] = []
         checksum = str(asset.get("checksum") or "")
         digest = checksum.removeprefix("sha256:")
-        if (
-            not checksum.startswith("sha256:")
-            or len(digest) != 64
-            or any(character not in "0123456789abcdef" for character in digest)
-        ):
-            missing.append("a verified SHA-256 source checksum")
+        legacy_full_sha = checksum.startswith("sha256:") and len(digest) == 64 and all(
+            character in "0123456789abcdef" for character in digest
+        )
+        if not is_bounded_source_identity(checksum) and not legacy_full_sha:
+            missing.append("a verified source identity")
         if scan_mode not in {"area_scan", "line_scan"}:
             missing.append("source scan mode")
         if polarity not in {"dark", "bright"}:

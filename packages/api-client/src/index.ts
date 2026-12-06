@@ -52,6 +52,15 @@ export class PelagiaClient {
     return (await this.response(path, init)).json() as Promise<T>;
   }
 
+  /** Keep large artifact bodies as streams; callers choose a bounded destination. */
+  exportArtifactResponse(id: string, signal?: AbortSignal): Promise<Response> {
+    return this.response(`/exports/${encodeURIComponent(id)}/download`, { signal });
+  }
+
+  roiTrainingArchiveResponse(id: string, signal?: AbortSignal): Promise<Response> {
+    return this.response(`/v2/roi-interchange/exports/${encodeURIComponent(id)}/download`, { signal });
+  }
+
   capabilities(signal?: AbortSignal): Promise<Schema['Capabilities']> {
     return this.request('/v2/capabilities', { signal });
   }

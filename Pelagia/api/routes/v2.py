@@ -26,26 +26,39 @@ else:
     from ...storage.refinement_generations import RefinementGenerationRepository
     from ...storage.refinement_profile import RefinementProfileRepository
     from ..auth import require_project_manager, require_project_read, require_project_write
-    from . import v2_administration, v2_annotations, v2_asset_registrations, v2_explorer, v2_explorer_experiments, v2_imports, v2_observation_images, v2_payload_verification, v2_processing_preparations, v2_processing_presets, v2_processing_populations, v2_refinement_products, v2_recipe_products, v2_review_analysis, v2_selection_products, v2_selections
+    from . import v2_collections, v2_media_browser, v2_roi_interchange, v2_administration, v2_annotations, v2_asset_registrations, v2_dashboard, v2_explorer, v2_explorer_experiments, v2_imports, v2_observation_images, v2_oracle_job_recovery, v2_payload_verification, v2_processing_preparations, v2_processing_presets, v2_processing_populations, v2_project_finalization, v2_project_preset_targets, v2_project_settings, v2_refinement_products, v2_recipe_products, v2_review_analysis, v2_selection_operations, v2_selection_products, v2_selections, v2_vocabularies
     from ._common import get_repository
     from ._v2_observation_scope import ObservationScope, validate_observation_scope
 
     router = APIRouter(prefix="/v2", tags=["v2"])
+    router.include_router(v2_collections.router)
+    router.include_router(v2_media_browser.router)
+    router.include_router(v2_roi_interchange.router)
     router.include_router(v2_administration.router)
+    router.include_router(v2_dashboard.router)
     router.include_router(v2_asset_registrations.router)
     router.include_router(v2_explorer.router)
     router.include_router(v2_explorer_experiments.router)
     router.include_router(v2_observation_images.router)
+    from . import v2_oracle_settings, v2_worker_control
+    router.include_router(v2_oracle_job_recovery.router)
+    router.include_router(v2_oracle_settings.router)
+    router.include_router(v2_worker_control.router)
     router.include_router(v2_imports.router)
     router.include_router(v2_processing_preparations.router)
     router.include_router(v2_processing_presets.router)
     router.include_router(v2_processing_populations.router)
     router.include_router(v2_annotations.router)
+    router.include_router(v2_vocabularies.router)
+    router.include_router(v2_project_finalization.router)
+    router.include_router(v2_project_preset_targets.router)
+    router.include_router(v2_project_settings.router)
     router.include_router(v2_refinement_products.router)
     router.include_router(v2_recipe_products.router)
     router.include_router(v2_payload_verification.router)
     router.include_router(v2_review_analysis.router)
     router.include_router(v2_selections.router)
+    router.include_router(v2_selection_operations.router)
     router.include_router(v2_selection_products.router)
 
     class Capabilities(BaseModel):
@@ -125,8 +138,8 @@ else:
 
     class Generation(BaseModel):
         id: UUID
-        asset_id: UUID
-        processing_run_id: UUID
+        asset_id: UUID | None
+        processing_run_id: UUID | None
         fingerprint: str
         job_id: UUID | None = None
         job_status: str | None = None
@@ -158,28 +171,59 @@ else:
         width: int = Field(gt=0)
         height: int = Field(gt=0)
 
+    class ModelEvidenceEmbedding(BaseModel):
+        dimension: int = Field(ge=1)
+        dtype: str
+        normalized: bool | None
+        l2_norm: float
+
+    class ModelEvidence(BaseModel):
+        id: UUID
+        inference_run_id: UUID
+        model_source_id: UUID | None = None
+        status: Literal["complete"]
+        inference_run_status: Literal["running", "complete", "failed", "cancelled"]
+        model_ref: str
+        model_fingerprint_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+        model_task: Literal["classification", "embedding", "clustering"]
+        inference_parameters: dict[str, Any] = Field(default_factory=dict)
+        input_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+        recipe_product_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+        decision: dict[str, Any]
+        probabilities: list[dict[str, Any]]
+        evidence: dict[str, Any] | None = None
+        clustering_evidence: dict[str, Any] | None = None
+        embedding: ModelEvidenceEmbedding | None = None
+        created_at: datetime
+
     class Observation(BaseModel):
         id: UUID
         generation_id: UUID
-        candidate_detection_id: UUID
-        frame_id: UUID
-        bbox_x: int
-        bbox_y: int
-        bbox_w: int
-        bbox_h: int
+        candidate_detection_id: UUID | None
+        frame_id: UUID | None
+        bbox_x: int | None
+        bbox_y: int | None
+        bbox_w: int | None
+        bbox_h: int | None
         area: float | None
         refinement_method: str
         roi_index: int | None = None
         image_width: int | None = None
         image_height: int | None = None
         bbox_in_crop: CropRegion | None = None
+        model_evidence: ModelEvidence | None = None
+        origin_kind: Literal["processed_roi", "imported_roi"] = "processed_roi"
+        has_mask: bool = False
+        metadata: dict[str, Any] = Field(default_factory=dict)
 
     class ObservationPage(BaseModel):
         observations: list[Observation]
         next_after_id: UUID | None
 
     class ObservationQuery(ObservationScope):
-        sort: Literal["recorded", "area"] = "recorded"
+        sort: Literal["recorded", "area", "source", "method", "annotation", "ml_label", "ml_confidence", "prototype_similarity", "random"] = "recorded"
+        direction: Literal["asc", "desc"] | None = None
+        random_seed: int = Field(default=0, ge=0, le=2_147_483_647)
         cursor: str | None = Field(default=None, max_length=2048)
         limit: int = Field(default=50, ge=1, le=250)
 
@@ -191,15 +235,74 @@ else:
         actor_username: str
         created_at: datetime
 
+    class ReviewDecisionSummary(BaseModel):
+        id: UUID
+        status: Literal["verified", "rejected", "needs_review"]
+        actor_username: str
+        created_at: datetime
+
+    class ObservationTagSummary(BaseModel):
+        id: UUID
+        name: str
+        kind: Literal["taxonomy", "target_tag", "image_tag"]
+
     class ObservationQueryItem(Observation):
-        asset_id: UUID
+        asset_id: UUID | None
         asset_filename: str
         current_annotation: CurrentAnnotationSummary | None = None
+        review_decision: ReviewDecisionSummary | None = None
+        tags: list[ObservationTagSummary] = Field(default_factory=list)
 
     class ObservationQueryPage(BaseModel):
         observations: list[ObservationQueryItem]
         next_cursor: str | None
         methods: list[str]
+        matching_count: int = Field(ge=0)
+        count_status: Literal["exact", "at_least"]
+
+    class ReviewTaxonomyFacet(BaseModel):
+        label_id: UUID
+        label_name: str
+        verified_count: int = Field(ge=0)
+        unverified_count: int = Field(ge=0)
+        ml_count: int = Field(ge=0)
+
+    class ReviewTaxonomyFacets(BaseModel):
+        facets: list[ReviewTaxonomyFacet]
+        matching_count: int = Field(ge=0)
+        count_status: Literal["exact", "at_least"]
+
+    class ReviewInferenceRun(BaseModel):
+        """One sealed model-evidence run available to the current Review scope."""
+
+        id: UUID
+        model_ref: str
+        model_fingerprint_sha256: str | None = None
+        model_task: str
+        status: str
+        created_at: datetime
+        observation_count: int = Field(ge=0)
+
+    class ReviewInferenceRunList(BaseModel):
+        inference_runs: list[ReviewInferenceRun]
+
+    class ReviewModelSource(BaseModel):
+        """One immutable registered model represented in the Review scope."""
+
+        id: UUID
+        external_artifact_id: str
+        model_fingerprint_sha256: str | None = None
+        model_task: str
+        contract_version: str | None = None
+        model_ref: str
+        model_refs: list[str]
+        latest_evidence_at: datetime
+        observation_count: int | None = Field(default=None, ge=0)
+        run_count: int = Field(ge=1)
+        count_status: Literal["exact", "unknown"]
+
+    class ReviewModelSourceList(BaseModel):
+        model_sources: list[ReviewModelSource]
 
     class ProfilePreference(BaseModel):
         asset_id: UUID
@@ -224,51 +327,81 @@ else:
     def _missing() -> HTTPException:
         return HTTPException(status_code=404, detail="Resource unavailable in this project.")
 
-    def _observation_view(row: dict[str, Any]) -> dict[str, Any]:
+    def _observation_view(row: dict[str, Any], *, detail: bool = False) -> dict[str, Any]:
+        """Separate known raster extents from optional recorded object geometry."""
+        metadata = dict(row.get("metadata") or {})
+        if not detail or not row.get("import_generation_id"):
+            metadata = {key: metadata[key] for key in ("source_filename", "external_item_id", "source_import_id", "availability", "mask_derivation")
+                        if row.get("import_generation_id") and key in metadata and metadata[key] is not None}
+        enriched = {**row, "metadata": metadata,
+            "origin_kind": "imported_roi" if row.get("import_generation_id") else "processed_roi",
+            "has_mask": bool(row.get("mask_payload_ref"))}
         shape = row.get("roi_shape")
-        if not isinstance(shape, list) or len(shape) != 2 or any(type(side) is not int or side < 1 for side in shape):
-            return row
-        height, width = shape
+        if not isinstance(shape, list) or len(shape) not in {2, 3} or any(type(side) is not int or side < 1 for side in shape):
+            return enriched
+        height, width = shape[:2]
         bounds = None
         if row.get("crop_bbox_w") == width and row.get("crop_bbox_h") == height:
-            crop_x, crop_y = row.get("crop_bbox_x"), row.get("crop_bbox_y")
-            if isinstance(crop_x, int) and isinstance(crop_y, int):
-                x, y = row["bbox_x"] - crop_x, row["bbox_y"] - crop_y
-                w, h = row["bbox_w"], row["bbox_h"]
+            values = [row.get(key) for key in ("bbox_x", "bbox_y", "bbox_w", "bbox_h", "crop_bbox_x", "crop_bbox_y")]
+            if all(isinstance(value, int) for value in values):
+                bx, by, w, h, cx, cy = values
+                x, y = bx - cx, by - cy
                 if 0 <= x < x + w <= width and 0 <= y < y + h <= height:
                     bounds = {"x": x, "y": y, "width": w, "height": h}
-        return {**row, "image_width": width, "image_height": height, "bbox_in_crop": bounds}
+        return {**enriched, "image_width": width, "image_height": height, "bbox_in_crop": bounds}
 
     def _query_fingerprint(project: UUID, body: ObservationQuery) -> str:
         scope = body.model_dump(mode="json", exclude={"cursor", "limit"})
+        if scope.get("population") == "production":
+            scope.pop("population")  # Retain fingerprints for pre-population Production cursors.
         scope["project_id"] = str(project)
         return hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-    def _decode_query_cursor(cursor: str, *, fingerprint: str, sort: str) -> tuple[tuple[Any, UUID] | None, tuple[float | None, UUID] | None]:
+    def _decode_query_cursor(cursor: str, *, fingerprint: str, sort: str, direction: str | None, random_seed: int) -> tuple[Any, UUID] | None:
         try:
             decoded = base64.urlsafe_b64decode(cursor.encode() + b"=" * (-len(cursor) % 4))
             payload = json.loads(decoded)
-            if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint or payload.get("sort") != sort:
+            if (not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint
+                    or payload.get("sort") != sort or payload.get("direction") != direction
+                    or payload.get("random_seed") != random_seed):
                 raise ValueError
             output_id = UUID(payload["id"])
-            if sort == "recorded":
-                recorded = datetime.fromisoformat(payload["recorded"])
-                if recorded.utcoffset() is None:
+            key = payload.get("key")
+            if sort == "recorded" and key is not None:
+                key = datetime.fromisoformat(key)
+                if key.utcoffset() is None:
                     raise ValueError
-                return (recorded, output_id), None
-            area = payload.get("area")
-            if area is not None and (type(area) not in (int, float) or not math.isfinite(area)):
+            elif sort == "random":
+                if not (isinstance(key, list) and len(key) == 2 and key[0] in {0, 1} and type(key[1]) is int):
+                    raise ValueError
+                key = (key[0], key[1])
+            elif key is not None and (type(key) not in (int, float, str) or (isinstance(key, float) and not math.isfinite(key))):
                 raise ValueError
-            return None, (None if area is None else float(area), output_id)
+            return key, output_id
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise HTTPException(status_code=422, detail="Invalid observation query cursor.") from exc
 
-    def _encode_query_cursor(row: dict[str, Any], *, fingerprint: str, sort: str) -> str:
-        payload: dict[str, Any] = {"fingerprint": fingerprint, "sort": sort, "id": str(row["id"])}
-        if sort == "recorded":
-            payload["recorded"] = row["created_at"].isoformat()
+    def _encode_query_cursor(
+        row: dict[str, Any], *, fingerprint: str, sort: str, direction: str | None, random_seed: int,
+    ) -> str:
+        annotation = row.get("current_annotation") or {}
+        if sort == "recorded": key: Any = row["created_at"].isoformat()
+        elif sort == "area": key = row["area"]
+        elif sort == "source": key = row["asset_filename"]
+        elif sort == "method": key = row["refinement_method"]
+        elif sort == "annotation": key = annotation.get("label_name")
+        elif sort == "ml_label": key = row.get("model_sort_label")
+        elif sort == "ml_confidence": key = row.get("model_sort_confidence")
+        elif sort == "prototype_similarity": key = row.get("model_sort_prototype_similarity")
         else:
-            payload["area"] = row["area"]
+            pivot = (random_seed * 1_103_515_245 + 12_345) % 2_147_483_647
+            shuffle = row["review_shuffle_key"]
+            phase_zero = shuffle < pivot if direction == "desc" else shuffle >= pivot
+            key = [0 if phase_zero else 1, shuffle]
+        payload: dict[str, Any] = {
+            "fingerprint": fingerprint, "sort": sort, "direction": direction,
+            "random_seed": random_seed, "id": str(row["id"]), "key": key,
+        }
         return base64.urlsafe_b64encode(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).decode().rstrip("=")
 
     @router.get("/capabilities", response_model=Capabilities)
@@ -289,12 +422,17 @@ else:
         preferred_only: bool = False, search: str | None = Query(default=None, max_length=256),
         kind: Literal["video", "image", "image_sequence", "interchange", "telemetry"] | None = None,
         archived: bool = False,
+        sort: Literal["id", "filename", "kind", "size", "frames", "created_at"] = "id",
+        direction: Literal["asc", "desc"] = "asc",
     ) -> dict:
         project = _project_id(request)
-        rows, matching_count, kind_facets = RefinementProfileRepository(get_repository(request)).query_assets(
-            project_id=project, after_id=after_id, limit=limit + 1, preferred_only=preferred_only,
-            search=search, kind=kind, archived=archived,
-        )
+        try:
+            rows, matching_count, kind_facets = RefinementProfileRepository(get_repository(request)).query_assets(
+                project_id=project, after_id=after_id, limit=limit + 1, preferred_only=preferred_only,
+                search=search, kind=kind, archived=archived, sort=sort, direction=direction,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         from ...services.asset_media import asset_media_summary
         for row in rows:
             row["media"] = asset_media_summary(row.pop("media_metadata", {}) or {}, row.pop("checksum", ""), row["kind"])
@@ -403,29 +541,150 @@ else:
         project, repository = validate_observation_scope(request, body)
         generations = RefinementGenerationRepository(repository)
         fingerprint = _query_fingerprint(project, body)
-        after_recorded = after_area = None
+        after = None
         if body.cursor is not None:
-            after_recorded, after_area = _decode_query_cursor(
+            after = _decode_query_cursor(
                 body.cursor, fingerprint=fingerprint, sort=body.sort,
+                direction=body.direction, random_seed=body.random_seed,
             )
         rows = generations.query_outputs(
             project_id=project, generation_id=body.generation_id, asset_id=body.asset_id,
-            run_id=body.run_id,
-            search=body.search, method=body.method, sort=body.sort,
-            label_id=body.label_id, annotation_state=body.annotation_state,
-            after_recorded=after_recorded, after_area=after_area, limit=body.limit + 1,
+            run_id=body.run_id, inference_run_id=body.inference_run_id,
+            search=body.search, method=body.method, sort=body.sort, direction=body.direction,
+            label_id=body.label_id, annotation_state=body.annotation_state, population=body.population,
+            after=after, random_seed=body.random_seed,
+            evidence_source_run_id=body.evidence_source_run_id,
+            model_source_id=body.model_source_id,
+            plot_filters=[item.model_dump() for item in body.plot_filters], limit=body.limit + 1,
+            review_state=body.review_state, tag_ids_any=body.tag_ids_any, tag_ids_all=body.tag_ids_all,
+            tag_ids_none=body.tag_ids_none, evidence_state=body.evidence_state,
+            confidence_min=body.confidence_min, confidence_max=body.confidence_max,
+            prototype_similarity_min=body.prototype_similarity_min,
+            prototype_similarity_max=body.prototype_similarity_max,
+            evidence_disagreement=body.evidence_disagreement,
+            analysis_product_id=body.analysis_product_id, analysis_cluster_labels=body.analysis_cluster_labels, collection_id=body.collection_id,
         )
         page = rows[:body.limit]
+        count, count_status = generations.query_output_count_bounded(
+            project_id=project, generation_id=body.generation_id, asset_id=body.asset_id,
+            run_id=body.run_id, inference_run_id=body.inference_run_id, search=body.search,
+            method=body.method, label_id=body.label_id, annotation_state=body.annotation_state,
+            population=body.population, plot_filters=[item.model_dump() for item in body.plot_filters],
+            review_state=body.review_state, tag_ids_any=body.tag_ids_any, tag_ids_all=body.tag_ids_all,
+            tag_ids_none=body.tag_ids_none, evidence_state=body.evidence_state,
+            confidence_min=body.confidence_min, confidence_max=body.confidence_max,
+            prototype_similarity_min=body.prototype_similarity_min,
+            prototype_similarity_max=body.prototype_similarity_max,
+            evidence_disagreement=body.evidence_disagreement, evidence_source_run_id=body.evidence_source_run_id,
+            model_source_id=body.model_source_id,
+            analysis_product_id=body.analysis_product_id, analysis_cluster_labels=body.analysis_cluster_labels, collection_id=body.collection_id,
+        )
         return {
             "observations": [_observation_view(row) for row in page],
-            "next_cursor": _encode_query_cursor(page[-1], fingerprint=fingerprint, sort=body.sort)
+            "next_cursor": _encode_query_cursor(
+                page[-1], fingerprint=fingerprint, sort=body.sort, direction=body.direction,
+                random_seed=body.random_seed,
+            )
             if len(rows) > body.limit else None,
             "methods": generations.list_output_methods(
                 project_id=project, generation_id=body.generation_id, run_id=body.run_id,
-                asset_id=body.asset_id, search=body.search, label_id=body.label_id,
-                annotation_state=body.annotation_state,
+                inference_run_id=body.inference_run_id, asset_id=body.asset_id, search=body.search, label_id=body.label_id,
+                annotation_state=body.annotation_state, population=body.population,
+                plot_filters=[item.model_dump() for item in body.plot_filters],
+                review_state=body.review_state, tag_ids_any=body.tag_ids_any, tag_ids_all=body.tag_ids_all,
+                tag_ids_none=body.tag_ids_none, evidence_state=body.evidence_state,
+                confidence_min=body.confidence_min, confidence_max=body.confidence_max,
+                prototype_similarity_min=body.prototype_similarity_min,
+                prototype_similarity_max=body.prototype_similarity_max,
+                evidence_disagreement=body.evidence_disagreement,
+                evidence_source_run_id=body.evidence_source_run_id,
+                model_source_id=body.model_source_id,
+                analysis_product_id=body.analysis_product_id, analysis_cluster_labels=body.analysis_cluster_labels, collection_id=body.collection_id,
             ) if body.cursor is None else [],
+            "matching_count": count,
+            "count_status": count_status,
         }
+
+    @router.post("/review/taxonomy-facets", response_model=ReviewTaxonomyFacets)
+    def review_taxonomy_facets(request: Request, body: ObservationScope) -> dict[str, Any]:
+        """Bounded label facets for the complete Review cohort.
+
+        ``label_id`` is deliberately excluded while calculating facets so the
+        taxonomy remains useful for replacing an active label filter.
+        """
+        project, repository = validate_observation_scope(request, body)
+        facets, matching_count, count_status = RefinementGenerationRepository(repository).taxonomy_facets_bounded(
+            project_id=project, generation_id=body.generation_id, run_id=body.run_id,
+            inference_run_id=body.inference_run_id, asset_id=body.asset_id, search=body.search,
+            method=body.method, annotation_state=body.annotation_state, population=body.population,
+            plot_filters=[item.model_dump() for item in body.plot_filters], review_state=body.review_state,
+            tag_ids_any=body.tag_ids_any, tag_ids_all=body.tag_ids_all, tag_ids_none=body.tag_ids_none,
+            evidence_state=body.evidence_state, confidence_min=body.confidence_min,
+            confidence_max=body.confidence_max, prototype_similarity_min=body.prototype_similarity_min,
+            prototype_similarity_max=body.prototype_similarity_max,
+            evidence_disagreement=body.evidence_disagreement,
+            evidence_source_run_id=body.evidence_source_run_id,
+            model_source_id=body.model_source_id,
+            analysis_product_id=body.analysis_product_id, analysis_cluster_labels=body.analysis_cluster_labels, collection_id=body.collection_id,
+        )
+        return {"facets": facets, "matching_count": matching_count, "count_status": count_status}
+
+    @router.get("/review/inference-runs", response_model=ReviewInferenceRunList)
+    def review_inference_runs(
+        request: Request,
+        generation_id: UUID | None = None,
+        run_id: UUID | None = None,
+        asset_id: UUID | None = None,
+        search: str | None = Query(default=None, max_length=256),
+        method: str | None = Query(default=None, max_length=256),
+        label_id: UUID | None = None,
+        annotation_state: Literal["any", "annotated", "unannotated"] = "any",
+        population: Literal["production", "retained"] = "production",
+    ) -> dict[str, Any]:
+        """List model runs with evidence in a Review scope.
+
+        This intentionally does not select an evidence run: selection stays a
+        separate read context from human annotation state.
+        """
+        scope = ObservationScope(
+            generation_id=generation_id, run_id=run_id, asset_id=asset_id,
+            search=search, method=method, label_id=label_id,
+            annotation_state=annotation_state, population=population,
+        )
+        project, repository = validate_observation_scope(request, scope)
+        return {"inference_runs": RefinementGenerationRepository(repository).list_model_inference_runs(
+            project_id=project, generation_id=scope.generation_id, run_id=scope.run_id,
+            asset_id=scope.asset_id, search=scope.search, method=scope.method,
+            label_id=scope.label_id, annotation_state=scope.annotation_state,
+            population=scope.population,
+        )}
+
+    @router.get("/review/model-sources", response_model=ReviewModelSourceList)
+    def review_model_sources(
+        request: Request,
+        generation_id: UUID | None = None,
+        run_id: UUID | None = None,
+        asset_id: UUID | None = None,
+        search: str | None = Query(default=None, max_length=256),
+        method: str | None = Query(default=None, max_length=256),
+        label_id: UUID | None = None,
+        annotation_state: Literal["any", "annotated", "unannotated"] = "any",
+        population: Literal["production", "retained"] = "production",
+        include_coverage: bool = False,
+    ) -> dict[str, Any]:
+        """List project model identities; optionally audit exact scoped coverage."""
+        scope = ObservationScope(
+            generation_id=generation_id, run_id=run_id, asset_id=asset_id,
+            search=search, method=method, label_id=label_id,
+            annotation_state=annotation_state, population=population,
+        )
+        project, repository = validate_observation_scope(request, scope)
+        return {"model_sources": RefinementGenerationRepository(repository).list_model_sources(
+            project_id=project, generation_id=scope.generation_id, run_id=scope.run_id,
+            asset_id=scope.asset_id, search=scope.search, method=scope.method,
+            label_id=scope.label_id, annotation_state=scope.annotation_state,
+            population=scope.population, include_coverage=include_coverage,
+        )}
 
     @router.get("/observations/{observation_id}", response_model=Observation)
     def get_observation(request: Request, observation_id: UUID) -> dict:
@@ -437,13 +696,19 @@ else:
         return _observation_view(observation)
 
     @router.get("/observations/{observation_id}/context", response_model=ObservationQueryItem)
-    def get_observation_context(request: Request, observation_id: UUID) -> dict:
-        project = _project_id(request)
-        repository = get_repository(request)
-        observation = RefinementGenerationRepository(repository).get_output(observation_id, project_id=project, include_context=True)
+    def get_observation_context(
+        request: Request, observation_id: UUID, inference_run_id: UUID | None = None,
+        model_source_id: UUID | None = None,
+    ) -> dict:
+        scope = ObservationScope(inference_run_id=inference_run_id, model_source_id=model_source_id)
+        project, repository = validate_observation_scope(request, scope)
+        observation = RefinementGenerationRepository(repository).get_output(
+            observation_id, project_id=project, include_context=True,
+            inference_run_id=scope.inference_run_id, model_source_id=scope.model_source_id,
+        )
         if observation is None:
             raise _missing()
-        return _observation_view(observation)
+        return _observation_view(observation, detail=True)
 
     @router.get("/profiles/production/assets/{asset_id}", response_model=ProfilePreference)
     def get_preference(request: Request, asset_id: UUID) -> dict:

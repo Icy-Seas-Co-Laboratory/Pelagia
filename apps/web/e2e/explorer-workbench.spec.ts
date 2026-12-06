@@ -16,7 +16,8 @@ async function signIn(page: Page): Promise<void> {
 	await page.getByLabel('Password').fill('fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
-	await expect(page).toHaveURL(`/projects/${project}/process`);
+	await expect(page).toHaveURL(`/projects/${project}`);
+	await page.goto(`/projects/${project}/process`);
 }
 
 async function capture(page: Page, name: string): Promise<void> {
@@ -127,7 +128,8 @@ test('scientific Review workbench Explorer v2 saves exact source/configuration s
 	const preset = await createExplorerPreset(page, headers);
 
 	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
-	await expect(nav.getByRole('link')).toHaveCount(4);
+	await expect(nav.getByRole('link')).toHaveCount(5);
+	await expect(nav.getByRole('link', { name: 'Status', exact: true })).toBeVisible();
 	await expect(nav.getByRole('link', { name: /^Explorer$/i })).toHaveCount(0);
 	await nav.getByRole('link', { name: /^Process$/i }).click();
 	await expect(page.getByRole('navigation', { name: 'Processing tools' }).getByRole('link', { name: 'Explorer', exact: true })).toBeVisible();
@@ -687,8 +689,17 @@ test('Explorer ROI refinement overlays retain a single scientific image and reco
 	await page.getByRole('button', { name: /^Preprocessing/ }).click();
 	await page.getByLabel('Correction mode', { exact: true }).selectOption('none');
 	await page.getByRole('button', { name: /^ROI refinement/ }).click();
+	const refinementMethod = page.getByRole('combobox', { name: 'Refinement Method', exact: true });
+	await expect(refinementMethod).toHaveValue('heuristic_v2b');
+	await expect(refinementMethod.locator('option:checked')).toHaveText('Heuristic v2b (optimized)');
+	await page.getByRole('button', { name: 'ROI refinement help', exact: true }).click();
+	const help = page.getByRole('dialog', { name: 'Choose an ROI refinement method', exact: true });
+	await expect(help).toBeVisible();
+	await help.getByRole('button', { name: 'Close help', exact: true }).click();
+	await expect(page.getByText(/Parameters for other refinement methods/)).toHaveCount(0);
 	const realRefinement = page.waitForResponse((response) => response.url().endsWith('/api/v2/explorer/processing-preview') && response.request().postDataJSON()?.target_stage === 'roi_refinement' && response.request().postDataJSON()?.settings_draft?.roi_refinement?.method === 'heuristic_v2');
-	await page.getByRole('combobox', { name: 'Refinement Method', exact: true }).selectOption('heuristic_v2');
+	await refinementMethod.selectOption('heuristic_v2');
+	await expect(refinementMethod.locator('option:checked')).toHaveText('Heuristic v2 (historical)');
 	const realResponse = await realRefinement;
 	expect(realResponse.ok(), await realResponse.text()).toBeTruthy();
 	const real = await realResponse.json();
@@ -778,6 +789,11 @@ test('Explorer saves a named preset copy and locks only after the server accepts
 	test.setTimeout(60_000);
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
+	const login = await page.request.post('/api/auth/login', {
+		data: { username: 'review-visual-admin', password: 'fixture-password', project_key: project },
+	});
+	expect(login.ok(), await login.text()).toBeTruthy();
+	const headers = { Authorization: `Bearer ${(await login.json()).token}` };
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: /^Process$/i }).click();
 	await page.getByRole('navigation', { name: 'Processing tools' }).getByRole('link', { name: 'Explorer', exact: true }).click();
 	await page.getByRole('button', { name: /^Preprocessing/ }).click();
@@ -827,13 +843,51 @@ test('Explorer saves a named preset copy and locks only after the server accepts
 		return JSON.parse(sessionStorage.getItem(key)!).definition.configurations[0];
 	});
 	expect(sessionAfterSave).toMatchObject({ name, locked: true, base_preset_revision_id: saved.current_revision.id });
+	const targetBeforeSet = await page.request.get('/api/v2/project-preset-targets/production', { headers });
+	expect(targetBeforeSet.ok(), await targetBeforeSet.text()).toBeTruthy();
+	const targetSet = await page.request.patch('/api/v2/project-preset-targets/production', {
+		headers,
+		data: { preset_revision_id: saved.current_revision.id, expected_revision: (await targetBeforeSet.json()).revision },
+	});
+	expect(targetSet.ok(), await targetSet.text()).toBeTruthy();
+	const pinned = await targetSet.json();
 	// Saving the same bound name appends an immutable revision, rather than
 	// creating a duplicate preset container.
 	const appendedRevision = page.waitForResponse((response) => new RegExp(`/api/v2/presets/${saved.id}/revisions$`).test(new URL(response.url()).pathname) && response.request().method() === 'POST');
 	await page.getByRole('button', { name: 'Save preset', exact: true }).click();
 	const appended = await appendedRevision;
 	expect(appended.ok(), await appended.text()).toBeTruthy();
-	expect((await appended.json()).id).not.toBe(saved.current_revision.id);
+	const appendedBody = await appended.json();
+	expect(appendedBody.id).not.toBe(saved.current_revision.id);
+	const keepPrompt = page.getByRole('alertdialog', { name: 'Update Production target?', exact: true });
+	await expect(keepPrompt.getByRole('button', { name: 'Update Production target', exact: true })).toBeFocused();
+	await expect(keepPrompt).toContainText(`still pinned to revision ${saved.current_revision.revision_number}`);
+	await capture(page, 'production-target-save-prompt-1440');
+	await keepPrompt.getByRole('button', { name: `Keep revision ${saved.current_revision.revision_number}`, exact: true }).click();
+	await expect(keepPrompt).toHaveCount(0);
+	const afterKeep = await page.request.get('/api/v2/project-preset-targets/production', { headers });
+	expect(afterKeep.ok(), await afterKeep.text()).toBeTruthy();
+	expect((await afterKeep.json()).preset_revision_id).toBe(saved.current_revision.id);
+
+	const nextRevisionResponse = page.waitForResponse((response) => new RegExp(`/api/v2/presets/${saved.id}/revisions$`).test(new URL(response.url()).pathname) && response.request().method() === 'POST');
+	await page.getByRole('button', { name: 'Save preset', exact: true }).click();
+	const nextRevision = await nextRevisionResponse;
+	expect(nextRevision.ok(), await nextRevision.text()).toBeTruthy();
+	const nextRevisionBody = await nextRevision.json();
+	const updatePrompt = page.getByRole('alertdialog', { name: 'Update Production target?', exact: true });
+	await expect(updatePrompt.getByRole('button', { name: 'Update Production target', exact: true })).toBeFocused();
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'production-target-save-prompt-390');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const updateRequest = page.waitForRequest((request) => request.url().endsWith('/api/v2/project-preset-targets/production') && request.method() === 'PATCH');
+	const updateResponse = page.waitForResponse((response) => response.url().endsWith('/api/v2/project-preset-targets/production') && response.request().method() === 'PATCH');
+	await updatePrompt.getByRole('button', { name: 'Update Production target', exact: true }).click();
+	const targetRequest = await updateRequest;
+	expect(targetRequest.postDataJSON()).toEqual({ preset_revision_id: nextRevisionBody.id, expected_revision: pinned.revision });
+	const targetResponse = await updateResponse;
+	expect(targetResponse.ok(), await targetResponse.text()).toBeTruthy();
+	expect((await targetResponse.json()).preset_revision_id).toBe(nextRevisionBody.id);
 	await capture(page, 'explorer-preset-locked-light-1440');
 	await page.reload();
 	await expect(page.getByRole('textbox', { name: `Preset name for ${name}`, exact: true })).toHaveValue(name);
@@ -857,7 +911,55 @@ test('Explorer saves a named preset copy and locks only after the server accepts
 	const renamedResult = await savedRenamedCopy;
 	expect(renamedResult.ok(), await renamedResult.text()).toBeTruthy();
 	expect((await renamedResult.json()).name).toBe(renamedCopy);
-	await page.getByRole('link', { name: /Back to Process/ }).click();
+	const newestRevisionResponse = await page.request.post(`/api/v2/presets/${saved.id}/revisions`, {
+		headers,
+		data: {
+			pipeline_version: nextRevisionBody.pipeline_version,
+			settings: nextRevisionBody.settings,
+			compatibility: nextRevisionBody.compatibility,
+			expected_current_revision_id: nextRevisionBody.id,
+		},
+	});
+	expect(newestRevisionResponse.ok(), await newestRevisionResponse.text()).toBeTruthy();
+	const newestRevision = await newestRevisionResponse.json();
+	await page.goto(`/projects/${project}/process?browse=presets`);
+	await expect(page.getByRole('heading', { name: 'Presets', exact: true })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Production target', exact: true })).toContainText(`${name} · revision ${nextRevisionBody.revision_number}`);
+	await expect(page.getByText(`Production remains pinned to revision ${nextRevisionBody.revision_number}; revision ${newestRevision.revision_number} is now current.`, { exact: false })).toBeVisible();
+	await page.getByRole('button', { name: `Keep revision ${nextRevisionBody.revision_number}`, exact: true }).click();
+	const presetPageKeep = await page.request.get('/api/v2/project-preset-targets/production', { headers });
+	expect((await presetPageKeep.json()).preset_revision_id).toBe(nextRevisionBody.id);
+	const laterRevisionResponse = await page.request.post(`/api/v2/presets/${saved.id}/revisions`, {
+		headers,
+		data: {
+			pipeline_version: newestRevision.pipeline_version,
+			settings: newestRevision.settings,
+			compatibility: newestRevision.compatibility,
+			expected_current_revision_id: newestRevision.id,
+		},
+	});
+	expect(laterRevisionResponse.ok(), await laterRevisionResponse.text()).toBeTruthy();
+	const laterRevision = await laterRevisionResponse.json();
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await expect(page.getByText(`Production remains pinned to revision ${nextRevisionBody.revision_number}; revision ${laterRevision.revision_number} is now current.`, { exact: false })).toBeVisible();
+	await page.getByRole('button', { name: `Keep revision ${nextRevisionBody.revision_number}`, exact: true }).click();
+	await page.reload();
+	await setTheme(page, 'light');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'production-target-presets-light-1440');
+	await setTheme(page, 'dark');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'production-target-presets-dark-1280');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'production-target-presets-dark-390');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const presetPageUpdate = page.waitForResponse((response) => response.url().endsWith('/api/v2/project-preset-targets/production') && response.request().method() === 'PATCH');
+	await page.getByRole('button', { name: 'Update Production target', exact: true }).click();
+	expect((await (await presetPageUpdate).json()).preset_revision_id).toBe(laterRevision.id);
+	await page.goto(`/projects/${project}/process`);
 	await page.getByRole('navigation', { name: 'Process entities' }).getByRole('button', { name: 'Presets', exact: true }).click();
 	await page.getByRole('combobox', { name: 'Preset view', exact: true }).selectOption('list');
 	await expect(page.getByRole('table', { name: 'Processing presets' }).getByRole('button', { name: renamedCopy, exact: true })).toBeVisible();

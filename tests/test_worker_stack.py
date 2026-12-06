@@ -224,3 +224,57 @@ def test_v2_dev_stack_stop_does_not_request_shutdown_without_a_worker_pid(tmp_pa
         },
     )
     assert not list((run_dir / "logs").glob("*.shutdown.log"))
+
+
+def test_v2_dev_stack_stop_includes_workers_from_a_previous_count_override(tmp_path):
+    cpu_venv = tmp_path / "cpu"
+    python_path = cpu_venv / "bin" / "python"
+    python_path.parent.mkdir(parents=True)
+    python_path.write_text('#!/bin/sh\nexit 0\n')
+    python_path.chmod(0o755)
+    run_dir = tmp_path / "run"
+    pid_dir = run_dir / "pids"
+    pid_dir.mkdir(parents=True)
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        (pid_dir / "pelagia-v2-segment-3.pid").write_text(str(worker.pid))
+        result = subprocess.run(
+            [str(V2_DEV_STACK_SCRIPT), "stop"], cwd=tmp_path,
+            capture_output=True, text=True, timeout=10,
+            env={**os.environ, "PELAGIA_CPU_VENV": str(cpu_venv),
+                 "PELAGIA_RUN_DIR": str(run_dir), "PELAGIA_WORKER_STAGES": "segment",
+                 "PELAGIA_WORKER_COUNT": "1", "PELAGIA_WORKER_COUNTS": ""},
+        )
+        assert result.returncode == 0, result.stderr
+        assert worker.wait(timeout=2) is not None
+        assert not (pid_dir / "pelagia-v2-segment-3.pid").exists()
+        assert (run_dir / "logs" / "pelagia-v2-segment-3.shutdown.log").exists()
+    finally:
+        if worker.poll() is None:
+            worker.terminate()
+            worker.wait(timeout=2)
+
+
+def test_ml_dispatch_count_is_independent_of_cpu_pool_size():
+    source = (ROOT_DIR / "scripts" / "pelagia_dev_stack.sh").read_text()
+    functions = source[source.index("is_positive_integer() {"):source.index("worker_name_for_stage() {")]
+    result = subprocess.run(
+        ["bash", "-c", functions + "\nworker_count_for_stage segment\nworker_count_for_stage classify\n"],
+        capture_output=True, text=True, check=True,
+        env={**os.environ, "PELAGIA_WORKER_COUNT": "4", "PELAGIA_ML_WORKER_COUNT": "1", "PELAGIA_WORKER_COUNTS": ""},
+    )
+    assert result.stdout.splitlines() == ["4", "1"]
+    override = subprocess.run(
+        ["bash", "-c", functions + "\nworker_count_for_stage segment\nworker_count_for_stage classify\n"],
+        capture_output=True, text=True, check=True,
+        env={**os.environ, "PELAGIA_WORKER_COUNT": "4", "PELAGIA_ML_WORKER_COUNT": "1", "PELAGIA_WORKER_COUNTS": "segment=3,classify=2"},
+    )
+    assert override.stdout.splitlines() == ["3", "2"]
+
+
+def test_example_enables_one_dedicated_ml_dispatch_worker():
+    with (ROOT_DIR / "scripts" / "pelagia_workers.example.toml").open("rb") as source:
+        config = tomllib.load(source)
+    dispatch = [worker for worker in config["worker"] if worker.get("enabled", True) and "classify" in worker["capabilities"]]
+    assert len(dispatch) == 1
+    assert dispatch[0]["capabilities"] == ["classify"]

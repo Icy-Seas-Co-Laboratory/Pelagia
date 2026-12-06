@@ -13,7 +13,7 @@ from ..processing.detection_refinement import refinement_measurements
 from ..processing.codec_registry import normalize_image_encoding
 from ..processing.frame_codec import decode_array_payload
 from ..storage.processing_recipe_products import ProcessingRecipeProductRepository
-from .scientific_array_io import DEFAULT_MAX_PAYLOAD_BYTES, ProjectArrayStoragePolicy, ScientificArrayIOError, StoredArray, read_array, write_array
+from .scientific_array_io import DEFAULT_MAX_PAYLOAD_BYTES, ProjectArrayStoragePolicy, ScientificArrayIOError, StoredArray, read_array, write_arrays
 from .processing_presets import normalize_preset_settings
 
 
@@ -236,11 +236,32 @@ def migrate_frame_recipe_input(context: Any, project_id: str, frame_id: str) -> 
     return {"frame_id": str(frame_id), "migrated": True, "payload_sha256": digest, "frame": dict(updated)}
 
 
-def _stage_products(store: Any, result: Any, policy: ProjectArrayStoragePolicy, checkpoint: Callable[[str], None] | None) -> list[dict[str, Any]]:
-    output: list[dict[str, Any]] = []
-    def add(key: str, role: str, value: np.ndarray, array_role: str, metadata: Mapping[str, Any]) -> None:
-        descriptor = write_array(store, value, policy=policy, role=array_role, checkpoint=checkpoint)
-        output.append({"product_key": key, "role": role, "descriptor": descriptor.as_dict(), "metadata": _json_object(metadata, key)})
+def _stage_products(
+    store: Any, result: Any, policy: ProjectArrayStoragePolicy,
+    checkpoint: Callable[[str], None] | None,
+    *, reused_products: Mapping[str, Mapping[str, Any]] | None = None,
+    canonical_roi_payloads: dict[int, bytes] | None = None,
+    canonical_roi_payload_max_bytes: int = 32 * 1024 * 1024,
+) -> list[dict[str, Any]]:
+    output: list[dict[str, Any] | None] = []
+    pending: list[tuple[int, np.ndarray, str, int | None]] = []
+    if canonical_roi_payload_max_bytes < 0:
+        raise ProcessingRecipeIOError("Canonical ROI payload budget cannot be negative.")
+
+    def add(
+        key: str, role: str, value: np.ndarray, array_role: str,
+        metadata: Mapping[str, Any], *, canonical_roi_index: int | None = None,
+    ) -> None:
+        retained = (reused_products or {}).get(key)
+        if retained is not None:
+            if retained["role"] != role:
+                raise ProcessingRecipeIOError("Reused product has a different scientific role.")
+            output.append({"product_key": key, "role": role,
+                           "descriptor": dict(retained["descriptor"]),
+                           "metadata": dict(retained["metadata"])})
+            return
+        pending.append((len(output), value, array_role, canonical_roi_index))
+        output.append({"product_key": key, "role": role, "descriptor": None, "metadata": _json_object(metadata, key)})
     origin = result.effective_preprocessing.get("origin_in_source_pixels")
     stage_metadata = {"stage": "preprocessing", "origin_in_source_pixels": origin}
     add("preprocessed", "preprocessed_frame", result.preprocessed, "frame", stage_metadata)
@@ -257,9 +278,42 @@ def _stage_products(store: Any, result: Any, policy: ProjectArrayStoragePolicy, 
         seed = refinement.candidate_detection.id
         key = f"refined/{index}"
         metadata = {**refinement_measurements(refinement), "method": refinement.method, "seed_id": None if seed is None else str(seed), "seed_roi_index": int(refinement.candidate_detection.roi_index), "frame_id": str(refinement.candidate_detection.frame_id), "coordinate_origin": "frame", "refinement_metadata": dict(refinement.metadata or {})}
-        add(f"{key}/image", "refined_roi_image", refinement.roi, "roi", metadata)
+        add(
+            f"{key}/image", "refined_roi_image", refinement.roi, "roi", metadata,
+            canonical_roi_index=index,
+        )
         add(f"{key}/mask", "refined_roi_mask", refinement.refined_mask, "mask", metadata)
-    return output
+    pending_iterator = iter(pending)
+    retained_bytes = 0
+
+    def retain_encoded(descriptor: StoredArray, payload: bytes) -> None:
+        nonlocal retained_bytes
+        try:
+            _product_index, _value, _array_role, roi_index = next(pending_iterator)
+        except StopIteration as exc:  # Defensive against a nonconforming writer callback.
+            raise ProcessingRecipeIOError("Scientific product storage acknowledged too many payloads.") from exc
+        if (
+            canonical_roi_payloads is not None and roi_index is not None
+            and len(payload) <= canonical_roi_payload_max_bytes
+            and retained_bytes + len(payload) <= canonical_roi_payload_max_bytes
+        ):
+            canonical_roi_payloads[roi_index] = payload
+            retained_bytes += len(payload)
+
+    descriptors = write_arrays(
+        store,
+        ((value, array_role) for _index, value, array_role, _roi_index in pending),
+        policy=policy,
+        checkpoint=checkpoint,
+        on_encoded=retain_encoded,
+    )
+    if len(descriptors) != len(pending):  # Defensive: preserve positional product identity.
+        raise ProcessingRecipeIOError("Scientific product storage returned an incorrect descriptor batch.")
+    for (index, _value, _array_role, _roi_index), descriptor in zip(pending, descriptors, strict=True):
+        product = output[index]
+        assert product is not None
+        product["descriptor"] = descriptor.as_dict()
+    return [product for product in output if product is not None]
 
 
 def _geometry(record: Any) -> dict[str, Any]:

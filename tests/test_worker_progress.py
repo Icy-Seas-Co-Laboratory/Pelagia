@@ -109,3 +109,39 @@ def test_recovered_outputs_advance_progress_without_inflating_rate(reporting):
     clock.now = 11
     reporter.update(910, force=True)
     assert writes[-1]["rates"]["units_per_second"] == 1
+
+
+def test_control_poll_coalesces_inner_work_but_force_and_deadline_observe_cancel(reporting):
+    from Pelagia.workers.progress import JobCancellationRequested
+    clock, _, context = reporting
+    calls = []; cancelled = []
+    control = {"status": "leased", "control_reason": ""}
+    def read(job_id, **identity):
+        calls.append(identity); return dict(control)
+    context.repository.get_job_control = read
+    context.repository.finalize_cancelled_job = lambda *args, **kwargs: cancelled.append(True) or {"id":"job"}
+    reporter = JobProgressReporter({"id":"job","_worker_id":"worker","_lease_token":"lease"},context,stage="segment",unit="frames",total=100,control_poll_interval_s=.25)
+    for _ in range(1000): reporter.checkpoint()
+    assert len(calls)==1
+    control["control_reason"]="cancel_requested:user"
+    clock.now=.249; reporter.checkpoint()
+    assert len(calls)==1
+    clock.now=.25
+    with pytest.raises(JobCancellationRequested): reporter.checkpoint()
+    assert len(calls)==2 and cancelled==[True]
+    clock.now=.251
+    with pytest.raises(JobCancellationRequested): reporter.checkpoint(force=True)
+    assert len(calls)==3
+
+
+def test_default_control_poll_is_unthrottled_and_forced_update_fences_a_cached_lease(reporting):
+    from Pelagia.workers.progress import JobLeaseLost
+    _, _, context = reporting
+    controls=[{"status":"leased"}]*3+[None]
+    context.repository.get_job_control=lambda *args,**kwargs: controls.pop(0)
+    job={"id":"job","_worker_id":"worker","_lease_token":"lease"}
+    reporter=JobProgressReporter(job,context,stage="segment",unit="frames",total=100)
+    reporter.checkpoint();reporter.checkpoint()
+    reporter=JobProgressReporter(job,context,stage="segment",unit="frames",total=100,control_poll_interval_s=.25)
+    reporter.checkpoint()
+    with pytest.raises(JobLeaseLost): reporter.update(1,force=True)

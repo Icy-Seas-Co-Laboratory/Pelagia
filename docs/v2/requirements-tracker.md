@@ -19,16 +19,33 @@ Evidence reviewed: v2 baseline `2b19c56`, PelagiaView `14b350734d7444150709182f9
 |---|---|---|---|
 | 1. Shared scientific workspace: persistent shell, resizable/collapsible panes, contextual toolbar, shared inspector across four modes and contextual Explorer | incomplete | Import, Process, Explorer, Review, and Export share shell, appropriate query/experiment state, pane resize/collapse, keyboard operation, independent scroll ownership, and deep-link restoration at 1440×900 and 390×820 | All four modes and contextual Explorer use `WorkbenchPanes`; Explorer launches from Process/Presets with scoped experiment state. Common query state and inspectors with shared scientific tools remain open (`ui-audit.md`). |
 | 2. Project-wide exploration by default; generation/run/collection/profile are selectable scopes | incomplete | Opening Review returns all project observations in preferred Production scope; users can switch historical generation, run, asset, collection, and profile scopes without prerequisite selection; counts and scope are explicit | Production and asset browsing exercised in the browser. `tests/test_api_v2.py` covers exact generation and reused-run mappings. Collection and alternate-profile scopes and exact result counts remain open. |
-| 3. Server-side query, filtering, sorting, pagination, selection; no arbitrary loaded-record/export limits | incomplete | Typed filters execute server-side across the project; stable keyset pages and deterministic sort survive concurrent inserts; “all matching” freezes exact membership; export uses that frozen set with no 1,000-record prototype ceiling | Observation query, source/method filtering, and paging are implemented. Frozen selections, wider entity/field coverage, scale tests, and cap removal remain open. |
+| 3. Server-side query, filtering, sorting, pagination, selection; no arbitrary loaded-record/export limits | incomplete | Typed filters execute server-side across the project; stable keyset pages and deterministic sort survive concurrent inserts; all matching freezes exact membership; export uses the frozen set | Review SQL sort/random, fixed cursor pages, bounded counts, async freeze/export and 1M synthetic plans tested. Wider entity/field coverage and 100M capacity remain open; see delivery record. |
 | 4. Declarative pipeline from registered assets through extraction, preprocessing, segmentation, refinement, optional inference | incomplete | Registered assets expose per-stage state; configurable graph and named preset revisions produce preview, reusable/experimental generations, resumable jobs, and asset-level errors; no silent overwrite | Immutable project preset revisions now model preprocessing, segmentation and ROI refinement. The versioned executor, exact correction bindings, extraction/background/flat-field/classification schemas and scheduler integration remain. |
 | 5. PelagiaView visual parity and improved scientific tools | incomplete | Fit/original-pixel gallery, mixed-aspect packing, frame filmstrip, plots, coordinate-safe overlays, comparisons, measurements, downloads, and Explorer pass light/dark visual and interaction review using real imagery | Image Table and Normalize height complement Gallery and Plot. Calibrated physical scaling, embedding/PCA/UMAP tools, frame/telemetry plots, comparison and Explorer remain open. |
-| 6. Unified Review: taxonomy, model evidence, annotations/history, bulk actions, feature space, datasets | incomplete | One observation model links human/model evidence and immutable provenance; bulk label/review actions are revision-safe; feature-space and dataset membership share frozen query semantics; history is inspectable | Registry has an image-first view, project label hierarchy, searchable assignment, configurable 1–9 shortcuts, and auto-advance. Standard vocabulary management, verified/model counts, model evidence, descriptors, bulk review, datasets and SQLite migration remain open. |
+| 6. Unified Review: taxonomy, model evidence, annotations/history, bulk actions, feature space, datasets | incomplete | Human/model evidence, immutable provenance, conflict-aware batch actions and stored feature spaces share frozen query semantics | Vocabulary/tag lifecycle, taxonomy counts, compact evidence, batch actions and finalize/thaw have focused acceptance. General dataset assembly, advanced similarity and large embedding cohorts remain open. |
 | 7. General scientific Export | incomplete | Independent scope, field selection, transformation, aggregation, units, format and validation choices generate reproducible JSON/SQLite/XLSX/archives with manifest and durable status | Current geometry ZIP/preview only; shared analytical contract and formats remain |
 | 8. Immutable records, UUIDs, lineage, historical generations | incomplete | Source and derived products cannot be overwritten; every output resolves permanent UUID, inputs, parameters, code/preset revision, run and generation; promotion and archive preserve history | `tests/test_v2_refinement_products.py` and generation tests cover refinement; extraction/segmentation lineage and archive round-trip remain |
 | UI standard gates: tokens, dense anatomy, gallery, viewer, alternative views, accessibility | incomplete | Automated and browser checks cover both themes, representative imagery, keyboard/focus, pointer zoom/pan, overlays, pane resize, empty/error/loading states, and responsive viewports; captures are retained | Current Review acceptance and open gaps are recorded in `ui-audit.md` |
 | Server directory and project entry (§8.3) | incomplete | Login lists named servers with availability, users can add a personal endpoint, and an authenticated account can choose an authorized project or create one with administrator permission | Browser tests cover healthy and unreachable endpoints, personal entry persistence, refresh, and project permissions. A multi-host HTTPS/CORS deployment check and admin directory editing remain open. |
 | Scientific integrity / authorization | incomplete | Cross-project and role checks apply to query, frozen selections, payloads, jobs, exports, annotations, and archives; stale revision conflicts are explicit | Existing v2 route tests; expanded query/export/archive matrix required |
 | Archive, deployment, scale and cutover | incomplete | Verified project archive restore is non-destructive; combined stack smoke, rollback/migration drill, and production-like latency/10k+ catalog benchmark meet §10/§13 targets | Payload verification exists; archive lifecycle and operational benchmarks open |
+
+## Review annotation and scale implementation — 2026-12-04
+
+The [delivery record](review-delivery-2026-12-04.md) is the current acceptance
+checkpoint for the [Review plan](review-implementation-plan.md). It supersedes
+the planning-only notes and the Review-specific gaps in the older inventory
+below; unrelated entity/export/deployment objectives remain open.
+
+| Review requirement | Status | Acceptance / remaining gate |
+|---|---|---|
+| Global SQL sorting, seeded random and fixed 100/250 cursor pages | tested | Query regression tests, actual browser controls and 1M synthetic query plans; broader indexes and 100M remain open. |
+| Classifier/prototype evidence and source-aware facets | tested | Compact shared widget, production packet regression, full inspector context; provenance identities distinguish missing/abstained/disagreeing results. |
+| Versioned project vocabularies and controlled descriptor tags | tested | Create/import/fork/edit/publish, stable identities, exclusivity, CAS chips; immutable assertion label snapshots preserve history after rename. |
+| Select page/all matching, batch label/tag/review, undo and export | tested foundation | Durable asynchronous freeze, conflict-aware jobs, cancellation/revocation/retry tests and queued ZIP; 100M throughput not measured. Dataset assembly remains open. |
+| Finalize project assets / thaw | tested foundation | Async repeatable-read seal, scientific-write guards, revision-fenced products, exact backend cancellation and archival tests; full-population scan costs unmeasured. |
+| Linked plot filters and persisted analysis | tested foundation | Multiple plots, one rectangle each, transforms, AND/self-exclusion, shared gallery; manifested PCA plus bounded per-run UMAP/HDBSCAN. Exact embedding cohorts above 5,000 remain unavailable. |
+| Scale and visual acceptance | incomplete | Representative-image browser captures in both themes, desktop and narrow viewports; one-million-row synthetic benchmark recorded. 10M/100M, concurrent production and storage/network measurements remain open. |
 
 ## Granular implementation inventory
 
@@ -42,8 +59,8 @@ objectives above; it does not supersede the architecture specification.
 | 1. Collection and processing-profile scopes | outstanding | Required by implementation §6.1 | Query contract, UI scope picker, counts, project/role tests |
 | 1. Frozen explicit observation membership | tested | Migration `0046`, `ScientificSelectionRepository`; `tests/test_api_v2.py`, `tests/test_selection_products.py` | Exact project/owner membership, replay/conflict, missing IDs, annotation snapshots and multi-generation products covered; asset selections remain outstanding |
 | 1. Frozen “all matching” observations and exclusions | tested | Shared Review scope; API tests and `freezes complete populations` Playwright scenario | Single-statement membership capture; requested exclusions remain distinguishable from applied membership; query search and label drift covered |
-| 1. Shared selection consumption | incomplete | Review saves/reopens durable populations; geometry summary/ZIP uses selection UUID | Processing, bulk annotation and dataset revision consumers remain outstanding |
-| 1. Resource-aware selection scale | incomplete | 10,440-ROI loopback browser workflow; named server cursors, paged previews, spooled ZIP | Production-like storage/network, memory profiles, cancellation, quotas, cleanup and asynchronous freezing remain open |
+| 1. Shared selection consumption | incomplete | Review durable populations drive batch label/tag/review, undo and queued geometry export | Processing and dataset revision consumers remain outstanding. |
+| 1. Resource-aware selection scale | incomplete | Asynchronous cancellable freezing, revoked-user fences, spooled ZIP64 and bounded downloads tested | Production storage/network, quotas/cleanup, operation throughput and 100M measurements remain open. |
 | 2. Registered-asset stage state | incomplete | Existing refinement/run path | Authoritative state per extraction, preprocessing, segmentation, refinement and inference stage; retry/error tests |
 | 2. Configurable pipeline graph and parameter schema | incomplete | `/v2/preset-options` is the authoritative filtered schema for preprocessing, segmentation and ROI refinement | Extraction/background/flat-field/classification and exact artifact bindings; the same complete schema must drive Explorer preview and production execution |
 | 2. Preset revisions and promotion | tested foundation | Migration `0049`, immutable project revisions, stable hashes, CAS current pointer, project authorization and hard declared source-compatibility checks | Bind exact revision and resolved artifact identities to a versioned production run; promotion/audit and migration acceptance |
@@ -52,18 +69,18 @@ objectives above; it does not supersede the architecture specification.
 | 2. Realistic workload scheduling | outstanding | Current small-workload limits are known | Batched submission, priorities, resumability, cancellation and queue-pressure tests |
 | 3. Review entity types: assets, frames, ROIs | incomplete | ROI renderer is tested; asset/frame are scope metadata | Each entity opens in shared workspace with linked focus/selection |
 | 3. Review entity types: datasets and telemetry | outstanding | Legacy telemetry/frame browser reference | Project-scoped renderers and provenance-aware filters |
-| 3. Shared renderers: gallery, table, plot | tested | `tests/test_review_ui.py`; `ObservationGallery`, `ObservationTable`, `ReviewScatterPlot` | Retain linked scope/focus/selection through renderer changes |
+| 3. Shared renderers: gallery, table, plot | tested | `tests/test_review_ui.py`; shared gallery/table and linked `PlotFilters` | Scope/focus/selection retained; rectangle transforms, axis popovers and gallery interaction tested. |
 | 3. Configurable entity-table columns and sorting | tested | Shared `TableControls`/`tablePreferences`; Import, Process, Review, Registry list and export history | Persisted visibility/order, keyboard/popover/viewport bounds, sort direction/nulls, range selection and explicit sort scope verified in browser scenarios |
 | 3. Filmstrip and hierarchy renderers | outstanding | Legacy frame browser and Registry taxonomy reference | Frame context, time order, keyboard navigation and hierarchy selection tests |
 | 3. Contextual inspection, comparison and analysis | incomplete | Interactive ROI inspection is tested | Frame sources, generation comparison and analysis provenance remain |
-| 4. Registry uses common Review query, selection and tools | incomplete | `ReviewRegistry.svelte` uses loaded Review observations | Registry bulk/data workflows must consume durable rather than session selection |
-| 4. Registry application replacement | incomplete | Registry images use `ObservationGallery`; its list is a thin annotation adapter over `ObservationTable` | Remaining taxonomy/evidence/bulk workflows must continue to share Review data and scientific selection |
+| 4. Registry uses common Review query, selection and tools | tested foundation | `ReviewRegistry.svelte` shares server scope, gallery/table and durable batch populations | General datasets and broader entity parity remain open. |
+| 4. Registry application replacement | incomplete | Shared images/list, evidence, taxonomy counts, descriptors and durable batch tools implemented | Full PelagiaView parity and dataset workflows remain open. |
 | 4. Independent Registry list renderer | intentionally replaced | `ReviewRegistry.svelte` forwards annotation columns/actions to the shared Review table | Retain row anchors, assertions, inspection, range selection and action behavior |
-| 5. Standard vocabulary and taxonomy lifecycle | outstanding | PelagiaView `src/lib/registry/types.ts` and `RegistryPage.svelte` | Versioned vocabulary import, mappings, deprecation/reassignment, count facets |
-| 5. Verified/unverified/model counts and decisions | outstanding | Legacy Registry labels expose these counts | Provenance-scoped counts and revision-safe decision changes |
-| 5. Target/image descriptors and evidence-source selection | outstanding | Legacy Registry descriptor/evidence controls | Query facets, stored source identity and UI inspection tests |
-| 5. Confidence, similarity, recorded neighbors and embeddings | outstanding | Legacy `ClustersPage.svelte` | Full-source search or explicit indexed scope, recorded-neighbor provenance, threshold tests |
-| 5. Bulk annotation and dataset assembly | incomplete | Single annotation revision is tested | Frozen selection mutation, conflicts, review actions, dataset revision membership |
+| 5. Standard vocabulary and taxonomy lifecycle | tested foundation | Project import/create/fork/edit/publish, stable concepts, hierarchy/exclusivity/deprecation validation | `test_review_vocabularies.py`, `test_selection_snapshot_provenance.py`, live browser revision editing. |
+| 5. Verified/unverified/model counts and decisions | tested foundation | Scoped self-excluding taxonomy facets and revision-safe review decisions | Query/vocabulary/batch regression tests; exact large-scope facet costs unmeasured. |
+| 5. Target/image descriptors and evidence-source selection | tested | Controlled chips, any/all/none tag filters, explicit evidence display source/cohort semantics | Vocab/CAS/production-packet tests and browser chips. |
+| 5. Confidence, similarity, recorded neighbors and embeddings | incomplete | Source-aware confidence/prototype filters, full inspector provenance and per-run manifested products | Complete nearest-neighbor search and embedding cohorts above the current exact bound remain open. |
+| 5. Bulk annotation and dataset assembly | incomplete | Frozen selection labels/tags/review, conflict handling and compensating undo tested | Dataset revision assembly and 100M operation throughput remain open. |
 | 5. SQLite interoperability | outstanding | Legacy Registry dataset export/import | Portable schema, manifest, conflict policy and round-trip validation |
 | 5. SQLite as live editing authority | intentionally replaced | Versioned PostgreSQL observations and assertion history; `tests/test_versioned_observation_annotations.py` | SQLite remains a portable interchange product; no second mutable editing authority |
 | 6. Explorer manual memory preview and cancellation | tested foundation | Shared production array functions, isolated RAM worker, explicit Run/Cancel and stale-response rejection | External algorithm bindings and realistic workload acceptance remain open |
@@ -91,30 +108,17 @@ objectives above; it does not supersede the architecture specification.
 
 ## Current milestone
 
-Review opens at project-wide preferred Production observations. Gallery, Table,
-Plot and Registry share scope, focused ROI and UUID selection. The scatter
-renderer uses a bounded server sample and reports its matching count. The
-Registry uses the same versioned observation and revision-checked human
-annotation records as the inspector. It opens on images and exposes its
-classification tools in a resizable tray. See the browser fixture and captures in
-[the parity audit](ui-audit.md#running-app-acceptance).
+The current UI review aligns task language (**Annotate**, **Finalize project**,
+**Revert to Processing**) and adds bundled, contextual Markdown Help. Review
+remains the reference workspace; focus, selection, model evidence and scientific
+image identity stay independent. New v2 preset drafts default to Heuristic v2b;
+saved revisions, explicit methods and v1 defaults retain their recorded behavior.
 
-The observation-selection milestone now has durable owner/project-scoped
-membership, explicit sets, query-wide matching with requested exclusions,
-annotation snapshots, paged reads and mixed-generation geometry products.
-Review saves and reopens these populations across refresh. API tests cover
-isolation, replay/conflict, label-predicate drift, pagination and development
-authentication. The Chrome workflow passed at 240 and 10,440 ROIs while loading
-only 50 gallery results. See [acceptance evidence](ui-audit.md#frozen-observation-selection-milestone).
-
-Next: extend typed scopes to collections and processing profiles, add saved live
-queries and asset selections, then connect processing, bulk annotation and
-dataset revisions. These consumers must retain exact upstream identities and
-their own durable execution semantics. The 16-asset processing limit and legacy
-1,000-observation generation-product limit remain. The new frozen geometry path
-uses bounded server reads and spooled output, but preparation is synchronous;
-durable asynchronous exports, quotas, cleanup and failure/restart acceptance
-remain required.
+The earlier implementation and benchmark milestones below remain historical
+evidence. The maintained parity matrix and the latest
+[UX review](ux-review-2026-12-05.md) distinguish implemented changes, acceptance
+checks and remaining recommendations. Large-catalog performance and 100M-ROI
+readiness remain unverified; browser fixtures are functional/visual evidence.
 
 ## Definition-of-done evidence to attach
 
@@ -877,7 +881,7 @@ passed. These checks do not establish full scientific parity or workload scale.
 | Granular requirement | State | Acceptance / limit |
 |---|---|---|
 | Assets/Presets within one Process center pane | implemented | Presets is a data population; historical `/presets` redirects to Process |
-| Asset list/thumbnail/filmstrip | implemented | Lazy first-source-frame display, shared sticky selection, focus tint distinct from processing outline |
+| Asset list/thumbnail/filmstrip | implemented | Lazy first-source-frame display, shared sticky selection, light focus fill distinct from stronger processing-selection fill |
 | Preset list/thumbnail/filmstrip | implemented | Name-based thumbnails, major-setting schematics, sortable/configurable list columns |
 | First-frame inspector and media columns | implemented | Recorded dimensions/rates/color/duration/checksum/collections; unavailable values remain null, original display stays uninverted |
 | Thumbnail resource/lifecycle control | implemented, reviewed | Sandbox thumbnail rendering, bounded client/server caches, two client requests, cancellation and late-result guards |
@@ -885,8 +889,10 @@ passed. These checks do not establish full scientific parity or workload scale.
 | Folder children inline | implemented, browser tested | Disclosure expands/collapses nested children without replacing the context; Add/double-click/Shift selection |
 | Compact import summary and center preview | implemented, browser tested | Path/asset counts below, live verification/registration list in center |
 | Required bulk/per-source context | implemented, browser tested | Scan type, polarity, scan axis where needed, collections, invalidation and explicit re-verification |
-| Manual Explorer Oracle model Run | implemented, backend and browser tested with remote fake | No automatic ML invocation; real classical ROI path, per-ROI evidence and provenance, stale replies withheld |
-| Live Oracle Builder inference | outstanding external acceptance | Configured loopback service `127.0.0.1:8110` refused connection; no real model/GPU inference validated |
+| Distinct Explorer ML evidence step | implemented, browser tested with remote fake | Separate step after ROI refinement; full evidence pane, explicit model Run, independent pending/ready/stale status, retained session evidence and stale-reply withholding. Classical previews remain automatic; no production classification claim |
+| Oracle scientific label display | implemented, service/API tested | V2 label_name and exact optional sealed metadata; raw IDs retained, conflicting mappings rejected, unresolved classes explicit; real response field names represented in fixtures |
+| ML evidence renderers and sorting | implemented, browser tested with remote fake | Image-first thumbnails, configurable list, filmstrip; label/confidence/top-two-gap/area/source and cluster-similarity sorting; missing values last, stable identities, shared viewer and paged rendering; presentation does not run inference |
+| Live Oracle Builder inference | connectivity and catalog verified; inference acceptance outstanding | December 3, 2026: configured `127.0.0.1:8110` passes readiness; Explorer catalog service returns 23 eligible models. Real model/GPU inference remains unverified |
 | Registered-source preset execution | implemented, backend tested | Existing leased worker streams fixed correction windows and publishes immutable per-frame products |
 | Frozen population/revision/storage policy | implemented, backend tested | No small selection cap; source/fact changes become blockers; idempotent retries retain snapshots |
 | Source and history preservation | tested | Original source frame rows remain identical; new inserts never overwrite prior frames; cancellation fences publication |
@@ -932,3 +938,498 @@ acceptance work. Real Oracle inference still needs its configured service.
 Full historical visual-test migration (including the old single-source Import
 forms) and full-repository acceptance were not claimed; current replacement
 workflows have focused coverage above.
+
+Explorer ML results acceptance (December 3, 2026): 10 focused service/API tests
+passed against the actual V2 label field shapes. The browser flow covers three
+renderers, area/source ordering and reverse direction, configurable columns,
+shared ROI inspection, retained evidence, stale results, and service failure.
+Three display-contract tests cover decision-probability matching, missing-score
+ordering and clustering similarity semantics. Light/dark desktop and narrow
+filmstrip screenshots were inspected. Process browser regression, Svelte check
+and production build passed. Inference used the deterministic remote fixture;
+real model accuracy and large-population performance remain unverified.
+
+### Selection background milestone — December 3, 2026
+
+Shared focused/selected surface tokens replace selection outlines in Process,
+Import, Review galleries/tables, and Explorer preset/source lists. Selection
+changes surrounding surfaces and letterboxes, not source-image pixels. Keyboard
+focus-visible rings remain. A focused browser test checks distinct fills and
+keyboard focus in light/dark themes; screenshots were inspected.
+
+
+### Status workspace milestone — December 3, 2026
+
+| Feature | State | Acceptance evidence / limit |
+|---|---|---|
+| Project Status landing and navigation | implemented, browser tested | Project selection/brand/footer enter Status; scientific deep links preserved |
+| Process Job Queue entry | implemented, browser tested | Shared Process Browse rail, dedicated queue route, shared scoped history/inspector/controls; no duplicate queue implementation |
+| Operational multi-view populations | implemented, browser tested | Shared List/Thumbnails/Filmstrip controls for activity, queue, asset and collection progress; common sorting/focus/selection; lazy bounded original source previews |
+| Activity, queue and stage matrices | implemented, API/browser tested | Project-scoped keyset pages, explicit active-queue filters, asset/collection names and configurable stage columns |
+| Scientific progress attribution | implemented, PostgreSQL tested | Checkpoints and decoded totals; submission/step batch cohorts; planning, mixed/shared counters and legacy uncertainty; collection coverage |
+| Inspector and operational controls | implemented, browser tested | Working pause request, queued pause/resume, cancel, archive/restore, retry, durable record and event history |
+| Durable job archive and audit | implemented, PostgreSQL/API tested | Terminal-only transaction plus actor/reason event; database CHECK and atomic single/series retry prevent queued+archived work; viewer and cross-project denials |
+| Sticky job selection | implemented, browser tested | Shared Shift range, keyboard Space, hidden-selection count, retained pagination/filter selection; bounded archive request batches |
+| End-user health | implemented, browser tested | API/database/queue and server worker scope explicit; cold/hot availability intentionally unprobed |
+| Source/product history preservation | tested operationally | Archival changes visibility only; stage history remains attributable; no derived-product deletion path |
+| Metadata-scale pagination | tested, limited benchmark | 5,000 synthetic assets / 25,000 terminal job rows; 50-row nonoverlapping activity/asset pages and full collection coverage |
+| Million-row status history / real movie throughput | outstanding performance acceptance | Metadata benchmark is not image processing, concurrent-load or production-readiness evidence |
+
+Single local synthetic metadata run: activity page 1.9 ms, asset page 13.4 ms,
+collection aggregate 133.0 ms. Measurements cover service/database queries only,
+without image I/O or browser/network latency, and are not a performance guarantee.
+
+Final archive integrity checks include direct SQL transition fencing, concurrent
+archive/retry, atomic series rejection (HTTP 409), authenticated event actors,
+and exact preservation of recipe product/checkpoint records and GC references
+across archive/restore. Payload availability is retained independently of job
+visibility. Reported live frame totals remain distinct from decoder-confirmed
+counts. The dev constraint was audited and validated after the additive migrations.
+
+
+### Recipe results in Review — December 3, 2026
+
+| Feature | State | Acceptance evidence / boundary |
+|---|---|---|
+| Recipe checkpoint → Review projection | implemented, PostgreSQL/API tested | Deterministic observation IDs, exact payload refs/descriptors, lease fencing, full source/settings/count validation; no image rewrite |
+| Atomic completion and initial preference | implemented, worker tested | Job success, complete generation and first Production preference commit together; existing preference retained |
+| Replay and historical backfill | implemented, PostgreSQL tested | Durable markers include zero-ROI frames; annotation IDs/revisions survive replay; partial jobs stay incomplete |
+| Retained vs Production populations | implemented, API/browser tested | Retained web default; explicit Production; shared browse/facets/scatter/frozen scope; population-bound cursors and selection/export handoff |
+| Stored image codecs in Review | implemented, codec/API tested | Shared hash-verified decoder for JPG/PNG/zstd/raw, legacy raw compatibility, admitted payload sizes and cross-project denial |
+| AVI damaged/incomplete completion | implemented, execution tested | Decode once to first failure/error and retain the contiguous prefix; header/packet mismatch or unavailable verification becomes visible provenance warning. Exact windows are never shrunk; insufficient decoded population completes with zero valid outputs and no generation/preference. |
+| Import → preset → Review workflow | browser tested | Isolated project created in GUI/API; source registration, preset execution, ROI inspection and automatic preferred results visible in both scopes |
+| Real development imagery | operationally verified | Existing immutable products indexed; completed AVI generations returned by both live queries and JPG/zstd payloads decoded successfully |
+| Full dataset/export/ML parity and large concurrent throughput | outstanding acceptance | Visibility/projection does not establish these broader scientific workflows or production readiness |
+
+### Durable optional ML evidence and video-warning completion — December 3, 2026
+
+| Feature | State | Evidence / remaining boundary |
+|---|---|---|
+| Damaged/incomplete video completion | implemented, execution/browser tested | First decoder failure, including `cv2.error`, is terminal; retained contiguous outputs, reported/decoded counts, packet proof when available, and corruption/coverage warnings are explicit. No skipped later frame. Browser acceptance verifies warning status, notice, and reported/decoded counts in the job inspector. |
+| Insufficient fixed-width video window | implemented, storage/worker tested | No configured window is silently reduced. `completed_with_warning_no_valid_outputs` requires nonempty warnings and zero valid outputs/products; atomic completion creates no Review generation or Production preference. |
+| Optional preset ML evidence stage | implemented, backend/API/browser tested | Explicit stage pins sealed Oracle `model_ref` and SHA, uses bounded batches and durable per-observation retry records; model evidence remains separate from human annotations. Legacy presets remain unchanged. |
+| Four segment workers | configured locally | `PELAGIA_WORKER_COUNTS=segment=4` selects four workers; stop cleans PID files from prior count configurations. This is not a scale benchmark. |
+| Preset → production ML → Review | browser tested with fake Oracle; live transport verified | GUI selects and saves the exact pin, production worker persists evidence, and Review renders readable labels in light/dark themes. One real retained ROI also passed through the local sealed Oracle model; this is a transport check, not accuracy or throughput validation. |
+| Full ML workflow/PelagiaView parity and realistic inference throughput | outstanding | Million-ROI inference, model-quality acceptance, and complete scientific parity remain unverified. |
+
+### Cross-preset scientific stage reuse — December 4, 2026
+
+| Requirement | State | Evidence / remaining boundary |
+|---|---|---|
+| Canonical stage fingerprints | implemented, focused-tested | Source/acquisition/settings/upstream/pipeline/storage plus bounded code and OpenCV/NumPy provenance; equivalent JSON numbers share keys |
+| Producer index and frozen consumer links | implemented, PostgreSQL tested, applied locally | Completed eligible producers only; Migration 0059 is applied |
+| Exact refinement reuse | backend/API/browser tested | ML-only/no-op preserves generation, ROI IDs and annotations; exact evidence can be referenced |
+| Prefix reuse | PostgreSQL/worker tested | Refinement→segmentation and segmentation→preprocessing reuse; preprocessing change invalidates downstream; suffix-only persistence |
+| Source/warning integrity | focused-tested | No AVI decode on reuse, SHA reads source bytes; coverage and fixed-window warnings persist |
+| Legacy-result safety | implemented by policy | Old jobs remain visible but require one current fingerprinted run; no silent blessing |
+| Review inference-run context | implemented, API/browser tested | Explicit cohort context, complete-run default in focused scopes, friendly stage summaries, light/dark/narrow captures |
+| Scientific parity and scale | outstanding | No parity, million-row throughput or production-readiness claim |
+
+Acceptance: focused key/loader/prefix/ML suites, original executor regressions, and 44 population/product/dashboard/Review/API regressions passed (suites overlap). Managed GUI acceptance covers baseline processing → Explorer ML-only revision → same ROI IDs/generation → exact evidence replay. An isolated-schema run using a real retained 2048 × 2048 frame and the local Oracle service preserved 69 ROI IDs and a human annotation; only ML executed, and the repeat contacted no Oracle endpoint. Migration 0059 and four worker reloads are complete. This is bounded workflow evidence, not model-quality or large-scale throughput validation.
+
+### Source filmstrips, ROI working sets and training exchange — December 4, 2026
+
+| Requirement | State | Evidence / remaining boundary |
+|---|---|---|
+| Large asset/collection preview with exact frame scrubber | implemented, backend/browser tested | Shared source filmstrip, exact frame cache keys and bounded logical collection windows; deep-offset SQL regression uses a 100M-frame count without expanding preceding frames |
+| Collection working sets | implemented, PostgreSQL tested | Create empty/on assignment, focused CAS chips, frozen batch add/remove/copy/move, statement-level counters, no duplicated scientific ROI |
+| Direct Oracle ROI import | implemented, backend/browser tested | Existing-project Review entry, immutable input pin, missing-mask policy, separate imported lineage and atomic publication |
+| Training SQLite and preservation extension | implemented, semantic/backend/browser tested | Frozen accepted/verified cohorts, independent mask roles, exact histories/evidence, source identity remapping and partial-cohort isolation |
+| Assetless finalization | implemented, PostgreSQL tested | Imported-only/mixed population and thaw tests; unavailable geometry stays excluded rather than zero-imputed |
+| Realistic archive/100M ROI scale | outstanding | Requires production-shaped storage, PostgreSQL and workload measurements |
+
+Workflow and format boundaries: [ROI collections and Oracle exchange](roi-collections.md).
+
+Acceptance: broad backend suite **1,391 passed, 5 skipped**; **48 final targeted checks** and five live browser scenarios recorded in the [workflow acceptance](roi-collections.md#acceptance-recorded-december-4-2026). Contracts, client typing, Svelte diagnostics and production build pass. Existing installation was not migrated/restarted. Whole-project 100M ROI export remains an explicit scale boundary.
+
+
+### Preset processing performance — December 4, 2026
+
+| Requirement | State | Evidence / boundary |
+|---|---|---|
+| Bound and batch SQL publication | implemented, tested | Product/ROI inserts and exact conflict verification use bounded set-wise SQL; complete frame marker remains atomic |
+| Reduce ML and control SQL churn | implemented, tested | Checkpoint-wide resume lookup, batched outcomes/evidence, 250 ms recipe control polling with fresh frame/publication reads and lease fences |
+| Batch object writes / ML requests | implemented, tested | 250-object / 64 MiB PUT aggregation, per-object readback, configured Oracle cap up to 64 items / 32 MiB |
+| Retest same scientific workload | measured, informal | Same 145 analyzed frames, Preset1 revision6/hash/model; 595.4→338.7 s, 247,034→9,416 client SQL calls, exact product/measurement parity |
+| Lower physical write amplification | unresolved | Shared WAL rose 441.5→1,345.2 MiB with more full-page images; requires attributed WAL investigation |
+| 10–30 fps/worker | not reached | 0.428 fps E2E; ML evidence and unchanged refinement dominate |
+
+Validation: full backend suite **1,399 passed, 5 skipped**, with **106 final focused
+checks** after final publication batching. No UI changes or existing installation
+migration/restart. [Plan](benchmarks/preset1-performance-plan-2026-12-04.md) and
+[results/resources/parity](benchmarks/preset1-performance-2026-12-04.md).
+
+### Processing memory and evidence batching — December 4, 2026
+
+| Requirement | State | Evidence / boundary |
+|---|---|---|
+| Remove routine immediate readbacks | implemented, tested | Local encoded-byte hashes/lengths and complete acknowledgements; optional diagnostic readback and normal verified reads retained; zero GETs in the 145-frame retest |
+| Bound frame and ROI lifetimes | implemented, tested | Source result omitted in production; source snapshot released after independent preprocessing; one immutable processed frame shared by expanding ROIs; weak-reference tests prove completed arrays released before ML |
+| Encode once and overlap CPU/ML | implemented, tested | Exact stored ROI bytes, 32 MiB handoff cap per frame, one-frame lookahead, ordered resumable checkpoints and stop-before-join cleanup |
+| Batch reference-index evidence | implemented in Oracle Builder, tested | Existing exhaustive blocked `packet_batch` plus empirical near-tie scalar compatibility fallback (3.17% of measured queries); neural inference stays batched |
+| Same-workload retest | measured, informal | 145 frames / 11,702 ROIs: 338.7→164.2 s, 0.428→0.883 fps, worker peak 1,157.8→978.7 MiB |
+| Scientific parity | measured, qualified | All products, measurements, primary/prototype classes, probabilities, ordered KNN identities and label summaries match; similarity/support numeric drift <1e-6 |
+| 10–30 fps and attributed write amplification | outstanding | Refinement remains dominant CPU work; shared-server WAL/checkpoint observations do not establish attributed write reduction |
+
+Validation: **1,408 backend tests passed, 5 skipped**, **35 Oracle tests passed**
+after near-tie compatibility coverage, plus real 3-frame and two 145-frame trials. Backend-only changes;
+no existing installation migration/restart or new visual acceptance claim.
+[Results, resource samples and parity](benchmarks/preset1-memory-evidence-2026-12-04.md).
+
+### Operational similarity equivalence — December 4, 2026
+
+User requirement recorded in implementation specification §6.4: operationally
+indistinguishable scores must not change neighbor support, margins or warnings.
+**Implementation outstanding.** Current scalar fallback preserves historical
+ordering only. Replacement requires versioned tie-aware cutoff voting,
+prototype ambiguity, shared downstream interpretation and bounded aggregation;
+raw scores/history and v1 behavior remain preserved. The operational resolution
+must be explicit rather than inferred from floating-point execution order.
+
+### Heuristicv2 profiling — December 4, 2026
+
+Five-frame read-only profiling identifies boundary scoring (68.6% of heuristic
+time) ahead of seed-connectivity work (15.9%). Optimization implementation is
+outstanding. Priorities and parity boundaries are recorded in the
+[profile and plan](benchmarks/heuristic-v2-profile-2026-12-04.md); this adds no
+throughput or large-project acceptance claim.
+
+### Heuristic v2b — December 4, 2026
+
+| Requirement | State | Evidence / boundary |
+|---|---|---|
+| Separate optimized method | implemented, tested | `heuristic_v2b`, version 1; same v2 parameter fields, original v2/defaults preserved; explicit preset revision and source-code reuse fingerprint |
+| Profile priorities 1–3 | implemented, tested | uint8 histogram boundary metrics, deferred orientation, local permitted bounds/halo, label lookup, invariant reuse and invalid-boundary short-circuiting |
+| Refinement parity | measured, tested | 47,243 product descriptors; 11,702 measurement values, normalized audits and ML outputs exact; method provenance intentionally changes |
+| CPU refinement performance | measured | Ten-frame / three-repeat median 5.212→3.231 s (1.61×); full 145-frame refinement 95.067→54.594 s (1.74×) |
+| E2E and resource performance | measured, informal | Fresh paired 145-frame trials 165.938→158.767 s (4.3%); worker CPU-s 134.29→100.65; peak RSS 979.7→1,007.2 MiB |
+| Remaining performance / scale | outstanding | 0.913 fps remains below 10–30; ML/persistence dominate; SQL wall-time and shared checkpoint effects require investigation |
+
+Full backend suite **1,447 passed, 5 skipped**, then **80 focused checks** after
+final fingerprint/parity additions. Contracts, Svelte check and web build pass.
+No original preset promotion, existing-schema migration or existing-service
+restart; live browser selection not rechecked. [Implementation, benchmarks and
+parity](benchmarks/heuristic-v2b-2026-12-04.md).
+
+### Collections deployment recovery — December 5, 2026
+
+The local Collections failure combined stopped API/web services with an existing
+database still at migration 0059. Added an exact historical/current 0059 checksum
+compatibility pair after catalog verification; unknown/future mismatches remain
+errors and the old ledger checksum is retained. Backed up the source schema,
+applied 0060–0068 transactionally, and verified unchanged asset bindings,
+ROI/evidence counts, annotation counts and sampled raw evidence hashes.
+Normal configured authentication is retained. API/web are running; authenticated
+browser verification covers the collection list, real source preview/thumbnails
+and next-frame navigation. Migration/reuse and collection regressions pass;
+this is recovery acceptance, not a new layout or scale milestone.
+
+### Asset filmstrip and compact Process workspace — December 5, 2026
+
+| Requirement | State | Evidence / boundary |
+|---|---|---|
+| One filmstrip item per source asset | implemented, browser tested | Assets and collection member assets share first-frame thumbnails; changing focus resets the asset-local frame slider; collections use bounded member-asset pages rather than expanded frame windows |
+| Compact header and Run basket | implemented, browser tested | Gallery/List/Filmstrip selector in the central header; 100 px default tray, 76–140 px resize range; preset/revision/Apply controls precede optional membership details; no Presets/Explorer links in the tray |
+| Preview fitting and independent scrolling | implemented, browser tested | Full image/stage bounds, contained scaling and separate caption pass at short desktop/narrow sizes; central results and inspector scroll owners; light/dark captures inspected |
+| Recover transient preview capacity rejection | implemented, browser tested | Deterministic one-shot HTTP 429 followed by decoded success, bounded abortable backoff; inspector and focused first-frame preview share a request |
+| Project-scale browsing | bounded behavior only | Member assets page at 100; no 100M-ROI throughput or full PelagiaView parity claim |
+
+See [source filmstrip workflow](roi-collections.md#source-filmstrips) and the
+[UI acceptance record](ui-audit.md#asset-filmstrip-and-compact-process-workspace--december-5-2026).
+
+Acceptance: **2 browser scenarios passed**, **5 focused backend regressions passed**,
+Svelte diagnostics **0 errors / 0 warnings**; screenshot and viewport evidence
+is recorded in the UI audit. Existing native-tab refresh remains unverified.
+Production web build passed; scoped diff checks are clean.
+
+### Archived source collection visibility — December 5, 2026
+
+Fixed Collections including an archived, superseded AVI registration beside its
+active replacement. Catalog source counts, source availability, member assets and
+logical frame windows now use the active-asset archive predicate. Archived-only
+tags do not create new catalog entries; existing catalog and scientific records
+remain preserved. The local `test1` collection now resolves to **1 active source
+asset / 1,014 frames**, rather than counting both registrations as 2,028 frames.
+
+Validation: **6 focused PostgreSQL/media-browser tests passed**, including
+same-filename replacement, member/frame paging, all-archived zero counts and
+preservation of both raw records. Scoped diff checks pass. Reloaded the local
+API with configured authentication intact; proxy health is 200 and anonymous
+collection access remains 401. No UI layout or v1 API change.
+
+### Project configuration and project-only freezing — December 5, 2026
+
+| Requirement | State | Evidence / boundary |
+|---|---|---|
+| Freeze is project-wide only | implemented, browser/backend tested | Whole-project Freeze/Thaw controls; a zero-match Review filter still previews the project's 240 ROIs; selection captures use Saved selections terminology without changing durable API semantics |
+| Project configuration menu | implemented, browser tested | Header icon opens addressable Vocabulary/Collections/Storage codecs modal; native focus handling, project-switch reset, scoped cancellation and dirty-only refresh |
+| Permission-aware vocabulary, catalog and codec controls | implemented, API/browser tested | Managers edit vocabulary/codec policy; editors create empty collections; scoped v2 codec read accepts project readers; legacy management routes retain their permissions; unrelated stored metadata excluded |
+| Contextual collection operations | implemented, browser tested | Review Collection actions retains selected/query/snapshot assignment and copy/move independently of the global catalog |
+| Inspectable postprocessing policy | documented | Geometry PCA and optional embedding UMAP/HDBSCAN retain built-in numerical policy and manifested parameters; current exact embedding limit is 5,000 vectors per inference cohort |
+
+Acceptance: **22 focused backend tests** and **5 browser scenarios** passed.
+Light/dark desktop, narrow configuration, focus/selection persistence, vocabulary
+publication/chips, codec save/reopen, collection operations, Freeze/Thaw and
+filtered-readiness cases were exercised. Svelte diagnostics: **0 errors and
+0 warnings**; API client typing and contract checks pass. See
+[configuration and freeze policy](project-configuration.md) and the
+[UI acceptance](ui-audit.md#project-configuration-and-project-only-freezing--december-5-2026).
+
+Final production web build and scoped diff checks pass. The local API was reloaded
+with configured authentication intact; proxy health is 200 and anonymous codec
+configuration access is 401.
+
+### Registry parity milestone — December 5, 2026
+
+| Requirement | State | Evidence / remaining gate |
+|---|---|---|
+| Annotation-first Registry rail, taxonomy and saved selections | tested foundation | Compact Annotation/Review/Search/Collection rail, Taxonomy then Saved selections; isolated parity E2E and 23 focused backend checks |
+| Automatic model evidence by immutable artifact | tested foundation | Latest completed evidence per ROI across runs; one artifact source with run provenance; full Oracle label/vector replay remains open |
+| Review visual acceptance | tested foundation | Light/dark 1440×900 plus dark 1280×800 and 390×820 captures; Svelte, API-client, contract and production-build checks passed |
+| Scientific analysis and calibration parity | outstanding | Existing UMAP/HDBSCAN per-run fits, future artifact cohorts, and physical scale/calibration verification remain open |
+
+See [Registry parity milestone](registry-parity-2026-12-05.md). These checks do
+not establish full PelagiaView parity or 100M-ROI readiness.
+
+### Automatic model label catalogs — December 5, 2026
+
+Projects register every class in each used model's sealed catalog at job setup,
+including unpredicted classes. Exact-name project labels are reused, with model
+class/concept mappings retained separately from human annotations and vocabulary
+revisions. Existing-project repair uses pinned catalogs without scanning or
+rewriting ROI evidence. Review Refresh invalidates the label palette; the v2
+label list no longer computes unused population counts. Focused registration,
+repair, evidence and isolation checks: 25 passed; adjacent root API/client checks:
+17 passed; Oracle capability/gateway checks: 20 passed. No new visual layout.
+
+### Project postprocessing policy — December 5, 2026
+
+| Requirement | State | Evidence / remaining gate |
+|---|---|---|
+| Two analysis artifacts per model source and latest-per-ROI evidence | tested foundation | 99 focused backend tests; no new geometry/UMAP fits; legacy products remain readable and retry-compatible |
+| Oracle PCA and bounded fallback | tested foundation | 13 numerical/client and 8 Oracle tests; preferred 32D basis, seeded 10,000-row project fallback |
+| Neighbors and scale boundary | tested foundation | Exact Euclidean through 10,000; larger cohorts disk FAISS IVF approximation; seeded 12,000-ROI recall check; 100M untested |
+| Internal-only selection snapshots and project settings | tested foundation | Two browser flows, light/dark/narrow postprocessing form checks; no manual selection-freezing controls |
+
+### Review controls — December 5, 2026
+
+| Requirement | State | Evidence / remaining gate |
+|---|---|---|
+| Flat sidebar, chips, tabs, table sort/columns, Order/Shuffle | tested foundation | 237 backend checks and seven browser flows; Review light/dark/narrow inspection; 100M workload remains unmeasured |
+| Production preference CAS workflow | tested foundation | Manager confirmation and expected-revision check; mocked Source flow passed, real project promotion remains open |
+| Missing/stale processing assessment | partial | Later milestone adds bounded recipe-aware page assessment; global gap-filtered population planning remains future work |
+| Oracle serving batch disclosure | superseded | Later 1024 milestone exposes and consumes the effective warmup limit; byte caps remain |
+
+### Review evidence coverage — December 5, 2026
+
+Coverage audit recorded **611,250 retained observations**, **40 complete
+generations**, **359,951 evidence rows**, and **97 pending items without
+evidence**. Seven running ML runs contain successful packets and remain eligible
+per ROI while preserving run status. Descriptor/evidence checks: 24 passed; adjacent API/finalization/interchange: 20 passed; three browser flows and build/type/contract checks passed. Migration 0070 is applied locally. See
+[evidence coverage](review-evidence-coverage-2026-12-05.md).
+
+
+### Processing and Review refinement — December 5, 2026
+
+| Requirement | State | Evidence / remaining gate |
+|---|---|---|
+| Registry tiles-only, compact toolbar, top filter chips, persistent display footer | browser tested | Separate Table remains; removed Normalize height; old display preferences migrate |
+| ROI source-pixel scale bars | browser tested | Contained source geometry in tiles/inspector; physical calibration remains unavailable |
+| Collections ROI import | round-trip browser tested | Import workspace, existing lossless archive workflow; no implicit whole-project finalization |
+| Finalized processing overlay | browser tested | Canonical lifecycle/manager confirmation, inert blocked controls and fail-closed unknown/error states |
+| Processing assessment and Production selection | tested foundation | Bounded visible source assets, stage computation fingerprints, optional ML, explicit basket submission, preferred-generation status cohort |
+| Project-wide missing-only planner | partial | Page assessment/selection added; global gap-filtered population planning remains future work |
+| Oracle 1024 batching | paired benchmark completed | Same 145 frames: requests -48.4%, SQL calls -19.4%, ML span -6.8%, E2E -1.2%; effective limit 1024, observed max 111 |
+
+See [processing/Review refinement](processing-review-2026-12-05.md).
+
+### ML completion and project freeze readiness — December 5, 2026
+
+| Requirement | State | Evidence / scope |
+|---|---|---|
+| Process ML evidence completion | implemented, focused tests passing | Boolean Yes/No from exact ROI coverage by one immutable model across completed runs; separate from preset optionality; selected presets constrain model identity |
+| Whole-project ML freeze gate | implemented, focused/backend/browser tested | No ML evidence, or one completed immutable model covering all Production/imported ROIs; enforced at preview, submission and snapshot capture |
+| Process visual acceptance | browser tested | Representative microscopy, light 1440×900, dark 1280×800 and narrow 390×820; coverage SQL remains unbenchmarked at production scale |
+
+ML readiness validation: six Process assessment tests and thirteen freeze/model artifact tests passed. The Process browser workflow also verifies that partial ML evidence disables freezing and shows the coverage reason. API-client, generated-contract and production-build checks passed. Global Svelte checking now reports zero errors and one unrelated Help accessibility warning; changed Process/freeze components are clear.
+
+### Whole-row table focus — December 5, 2026
+
+Whole-row focus is the default for record tables. Processing steps, administration records, collection source assets and Explorer evidence lists now follow the existing Review, Import, Status and asset tables. Embedded controls keep their own actions, keyboard activation remains available, and focus does not change the run basket or submit edits. Static summaries and edit-only forms do not gain implicit actions. Four focused browser workflows (Processing steps, administration, collection source assets and Explorer evidence) passed, along with Svelte checks (zero diagnostics) and the production build. The broader filmstrip workflow still fails before its collection section at a separate preview-capacity retry assertion.
+
+### Cohesive usability and contextual Help — December 5, 2026
+
+| Requirement | State | Evidence / remaining gate |
+|---|---|---|
+| Task naming and safe defaults | implemented/tested | Annotate; Finalize/Revert to Processing; new v2 drafts use v2b while explicit/historical/v1 methods remain unchanged; 49 focused backend checks |
+| Contextual Markdown Help | implemented/tested | 14 bundled topics, focus-return dialog, public guides/raw source, safe renderer; five focused help/security checks |
+| Compact workflow layout | tested foundation | Import/Process/Status/Review/Export/settings/admin and Explorer checks with real imagery, light/dark/narrow captures |
+| Scientific image replacement | implemented/tested | DOM-load acceptance and identity-token guards, coherent metadata/masks, URL retirement; viewer and Review interaction regressions |
+| Novice and large-catalog usability | outstanding | Expert/browser audit completed; direct observation and 100M-ROI interaction measurements remain unverified |
+
+See [review findings, screenshots and recommendations](ux-review-2026-12-05.md).
+
+### Project Production preset target — December 5, 2026
+
+| Requirement | State | Evidence / remaining gate |
+|---|---|---|
+| Project-wide desired processing recipe | implemented, focused tests passing | Manager-authorized CAS pointer pins one immutable preset revision; project isolation and concurrent writers tested |
+| Exact bounded readiness comparison | implemented, focused tests passing | Explicit comparison revision wins; otherwise the project target drives fingerprint-based assessment of the requested/loaded asset page |
+| Scientific result independence | implemented | Changing or clearing the target neither promotes per-asset preferred generations nor queues processing |
+| New-revision decision | implemented | Presets reports when the same target preset has a newer current revision and offers explicit Update or Keep actions; no automatic pointer advance |
+| Large-population target planning | outstanding | Status asset pages are assessed in bounded batches; collection rows remain operational-history summaries and do not claim exact project-wide counts |
+
+Focused target/readiness/dashboard validation passes (24 checks in the final
+targeted bundle). Svelte diagnostics report zero errors and warnings. A live
+isolated Process Presets/Explorer workflow verifies pinned Keep and CAS Update.
+Dedicated dark/narrow visual inspection of the Process target panel remains to
+be completed.
+
+### Import and desired Production recipe — December 5, 2026
+
+| Requirement | State | Evidence / remaining gate |
+|---|---|---|
+| Project Production preset target | implemented/tested | Migration 0071, immutable revision pointer/history, manager CAS updates, explicit revision comparison override; does not mutate preferred outputs |
+| Offer newer saved revision | implemented/tested | Explorer Keep/Update prompt; actual Process Presets panel; refreshed later revisions reappear without silently moving the pin |
+| Target-based readiness and queue defaults | tested foundation | Exact fingerprint comparison on bounded loaded asset pages; pinned R1 remains default when R2 exists; explicit alternate runs remain available |
+| Compact basket and navigation | implemented/tested | 52px desktop line, hover/focus top-layer tooltip, bottom Tools, Queue document identity preserved |
+| Import browsers and inline naming | implemented/tested | Assets/Collections list/gallery/filmstrip, all decoded thumbnails, frame scrub, contextual inspector, keyboard rename and project-isolated atomic legacy tag update |
+| Raw-source registration | implemented/tested | Required scan/polarity, automatic verified preview, stale-preview fencing; 21 backend registration checks plus live Import→Process flow |
+| Named image archive ingestion | implemented/tested | Dedicated inline page, finalized guard, metadata-preserving training export/re-import roundtrip |
+| Scale and comparison studies | incomplete | Bounded catalog/member paging and immutable explicit recipes are foundations; global gap planner, complete comparison studies and 100M-ROI performance remain unmeasured |
+
+See [workflow and acceptance record](import-production-workflow-2026-12-05.md).
+
+### Virtual collection browser — December 5, 2026
+
+| Requirement | Status | Evidence / boundary |
+| --- | --- | --- |
+| One virtual asset per collection | implemented, browser tested | Shared Import/Process list, gallery and filmstrip; asset count and aggregate source-frame count |
+| Continuous collection scrubbing | backend tested | Bounded SQL frame lookup retains actual asset UUID and source-frame index, without enumerating preceding frames |
+| Missing/empty collection cardinality | PostgreSQL tested | Existing empty collections report zero; missing/foreign collections do not expose another project's metadata |
+
+This supersedes the earlier collection-member thumbnail strip. Standalone Assets
+retain their asset-local timeline. See [collection browser semantics](roi-collections.md#virtual-collection-browsing--december-5-2026).
+
+Virtual collection acceptance: **13 focused backend tests** passed, along with
+five isolated live-browser scenarios for collection list/gallery/filmstrip,
+cross-asset scrubbing, empty collections, inline renaming and standalone asset
+scrubbing/capacity retries. Source images decode successfully. Inspected captures
+cover light/dark desktop and 390px narrow layouts, without horizontal overflow;
+preview image bounds are checked against their container. Svelte diagnostics are
+zero errors/warnings; generated contract and API-client checks pass. Captures
+are in ignored `tmp/virtual-collections/`. This does not establish 100M-ROI
+browser performance. Existing project data and source bytes are unchanged.
+
+The isolated production web build also passed. The local API was refreshed and
+the running web server responds successfully. No processing jobs were queued.
+
+### Queue attention and Oracle recovery — December 5, 2026
+
+| Requirement | Status | Evidence / boundary |
+| --- | --- | --- |
+| Truthful queue feedback | implemented, browser/API tested | Leased jobs count as working; actual progress/message is shown; retry/backoff/Oracle waits and exhausted failures are distinct; archived failures do not inflate actionable attention |
+| Manual Oracle outage recovery | implemented, browser/PostgreSQL tested | Project-wide set-based recovery with eligible count, confirmation, operator events, permission/lifecycle fencing and idempotence |
+| Worker dependency waits | implemented, worker/PostgreSQL tested | Outages release leases and refund the claim, preserve checkpoints and inference-run resumability, and skip held work without ordinary failure retries |
+| Automatic recovery | implemented, client/watcher/PostgreSQL tested | API polls readiness every 30 seconds while open-project holds exist; short probe timeout, no inference, stale errors cleared with durable release events |
+| Scientific/runtime boundaries | implemented, regression tested | Atomic inference-run lease fencing; bounded streamed model assets; semantic model/PCA/4xx errors do not become outage waits |
+
+Acceptance: 167 backend tests and eleven isolated browser scenarios passed;
+light/dark/narrow captures were inspected. Types/contracts and production build
+pass. Live API/five-worker reload completed using the active worker's safe
+checkpoint. See [recovery workflow and limits](oracle-outage-recovery.md).
+
+### Independent preset ML dispatch — December 5, 2026
+
+| Requirement | Status | Evidence / boundary |
+| --- | --- | --- |
+| CPU work continues without optional ML | implemented, PostgreSQL/worker/browser tested | Atomic checkpoint/projection/handoff publication; CPU generation becomes Review-ready while the CLASSIFY child waits |
+| Separate ML resource pool | implemented, live verified | Five CPU-stage workers and exactly one CLASSIFY dispatcher on this instance; launcher ML count independent of CPU count |
+| Batched, resumable evidence | implemented, focused regression tested | Cross-checkpoint batches respect model/item/byte limits; exact target identity, lease fencing, partial evidence adoption and damaged-coverage repair |
+| Control and lifecycle integrity | implemented, PostgreSQL tested | Shared request-aware cancellation; submission cascade atomic; requested active ML blocks finalization, including total evidence-loss detection |
+| Queue clarity and capacity | implemented, browser/worker tested | ROIs complete vs separate ML state, parent→child inspection, offline readiness/manual recovery; opt-in per-project high/low watermarks |
+
+The isolated browser flow covers CPU-only completion, an unavailable Oracle,
+independent ML recovery, identical-request reuse, and automatic Review evidence.
+Light/dark captures at 1440×900, 1280×800 and 390×820 were inspected, plus Review
+with representative imagery. Contract/client/Svelte checks and the isolated web
+build pass. This is correctness acceptance, not a throughput or 100M-ROI benchmark.
+
+Migration 0072 was applied additively. The development executor source fingerprint
+changed: the 32 unfinished old-build operations were superseded by linked new
+operations with the same saved settings across 25 assets. Historical checkpoints,
+inference and job provenance remain retained; incomplete old generations are not
+mixed into a new execution identity. CPU and the single ML consumer were observed
+advancing live without errors. See [operational details](oracle-outage-recovery.md#separate-cpu-and-ml-execution).
+
+Final validation: 183 primary backend checks; 359 broader compatibility checks
+plus the corrected migration-inventory check; 55 additional focused boundary
+checks (no skips); saved-preset ML recovery and four existing queue browser
+scenarios. Empty early checkpoints become dormant until useful work/closure;
+explicit requests can recover a directly cancelled child; publication/pause races
+do not consume ordinary failure retries. Final reload resumes the new CPU/ML
+claims at checkpoints under unchanged fingerprints.
+
+### Import duplicates, job notices and asset metadata — December 6, 2026
+
+| Requirement | Status | Evidence / boundary |
+| --- | --- | --- |
+| Exact source duplicate detection | implemented, PostgreSQL/browser tested | Project-scoped versioned bounded source-identity preview and registration-time advisory lock; duplicate rows skipped with dismissible batch warning; concurrency and project isolation regression; nonunique lookup index 0073 preserves historical duplicates |
+| Job-specific dismissible notices | implemented, browser tested | Removed sticky latest-failure banner; row/inspector acknowledgement is user/project/browser scoped, survives reload, preserves history and attention counts, and resets for a later failure signature |
+| Truthful retries | implemented, PostgreSQL tested | A queued job must have actual failure information to count as retrying; normal ML deferral and maintenance yields are not manufactured failures |
+| Range selection | implemented, browser tested | Inclusive displayed-order Shift ranges, sticky outside selections, Space/double-click toggles across Status assets/jobs, collections, Import assets and processing steps; existing Review/Process adapters retained |
+| Asset metadata editing | implemented, API/browser tested | Focused/selected asset inspector uses comma/Enter/blur collection chips and descriptive metadata; atomic exact scopes up to 250; source identity/acquisition facts read-only; finalized asset guard preserved; transactional audit events and no-op handling |
+| Configurable columns | implemented, browser tested | Shared persistent gear for Status metadata, collection lists, Import media columns and processing steps; recorded source frame totals avoid per-row frame scans; unknown video totals remain unknown |
+
+Validation: 50 focused backend checks passed, including simultaneous duplicate
+registration, cross-project atomicity, viewer restrictions, finalized-state guards,
+audit/no-op behavior and cached source cardinality. Combined isolated browser
+scenarios passed for duplicate import/re-preview/dismissal, job notice reload/new
+failure, metadata changes/unselected assets, renderers/ranges, column persistence,
+queue controls and collection timelines. Inspected light/dark 1440×900/1280×800
+and 390px captures are in ignored `tmp/import-status-details/`. The index was
+applied and API refreshed without stopping CPU/ML workers. This does not establish
+large-catalog or 100M-ROI performance. See [workflow and limits](import-status-metadata-2026-12-06.md).
+
+### Live ML queue audit — December 6, 2026
+
+Migration 0074 indexes the project/checkpoint ROI lookup used by ML dispatch.
+The live index was built concurrently without restarting workers; the sampled
+47-ROI query changed from a 4,424 ms full scan to a 0.233 ms index scan.
+Seventeen focused tests passed. Six workers were online, CPU processing was
+complete and the single ML consumer continued committing evidence. Sixteen
+historical CPU failures had successful replacements and were preserved.
+New v2 raw-source registrations use the versioned bounded
+`sha256-prefix16m-v1` identity (a total 16 MiB content-read budget plus source
+size/member metadata);
+legacy full SHA-256 registrations remain verifiable without conversion. See
+[audit and measurement limits](queue-audit-2026-12-06.md).
+
+### Bounded identities and ML throughput — December 6, 2026
+
+New v2 imports and processing verification use a strict total 16 MiB content
+budget plus source size/member metadata. Legacy full checksums remain intact;
+readable same-size legacy candidates can be compared without a full-file read.
+The live API and idle CPU workers were refreshed after the CPU queue was empty.
+ML input admission now permits 1,024 small ROIs under the existing item/wire
+limits; checkpoint coverage checks use existing indexed item provenance while
+retaining legacy and zero-output semantics. Ninety-seven focused backend tests,
+generated contracts, Svelte validation and the production build passed. See
+[throughput measurements and limits](inference-throughput-2026-12-06.md).
+
+Oracle operational-tie v4 uses deterministic candidate rescoring, preserves raw
+similarities and persists its algorithm/tolerance provenance with new evidence.
+Twenty-seven Oracle checks and a live persisted-policy check passed. The same
+1,024-ROI benchmark remained about 123 ROIs/s; 1,000/s is unachieved. Block,
+thread and selection-cutoff sweeps did not yield a material improvement.
+
+### ML work-budget and job aggregation benchmark — December 6, 2026
+
+A read-only reproducible harness compares 64-checkpoint/32 MiB staging,
+256-checkpoint/256 MiB staging and compatible cross-job aggregation on the same
+2,048 ROIs. Wire calls dropped from five to three to two; measured rates were
+115.8, 116.9 and 118.6 ROIs/s. The entire cohort admitted only 19.27 MiB, so the
+larger memory budget did not bind. Output categories agreed; numeric differences
+were at most about `2e-6`. Eight regression checks passed and the single ML
+worker resumed. Production scheduling defaults remain unchanged. See
+[method, memory scope and scheduler implications](ml-batching-benchmark-2026-12-06.md).

@@ -67,6 +67,22 @@ def _job_counts(row: Mapping[str, Any]) -> dict[str, Any]:
     }
     for status in ("queued", "leased", "working", "paused", "succeeded", "failed", "cancelled", "dead_lettered"):
         result[status] = int(row.get(status) or 0)
+    # A retry is still represented as queued in the durable state machine.
+    # Expose it separately so queue consumers do not describe failed attempts
+    # as ordinary work waiting for its first claim.
+    result["retrying"] = int(row.get("retrying") or 0)
+    result["retry_backoff"] = int(row.get("retry_backoff") or 0)
+    result["oracle_dependency_waiting"] = int(row.get("oracle_dependency_waiting") or 0)
+    result["recorded_failures"] = int(
+        row.get("recorded_failures")
+        if row.get("recorded_failures") is not None
+        else result["failed"] + result["dead_lettered"]
+    )
+    result["unarchived_failures"] = int(
+        row.get("unarchived_failures")
+        if row.get("unarchived_failures") is not None
+        else result["recorded_failures"]
+    )
     result["progress"] = _progress_totals(row)
     return result
 
@@ -249,6 +265,14 @@ class QueueStatusService:
             normalize_job(job, as_of=as_of_datetime, stale_after_seconds=stale_after_seconds)
             for job in raw.get("recent_failures") or []
         ]
+        retrying_jobs = [
+            normalize_job(job, as_of=as_of_datetime, stale_after_seconds=stale_after_seconds)
+            for job in raw.get("retrying_jobs") or []
+        ]
+        dependency_waiting_jobs = [
+            normalize_job(job, as_of=as_of_datetime, stale_after_seconds=stale_after_seconds)
+            for job in raw.get("dependency_waiting_jobs") or []
+        ]
         return {
             "schema_version": 1,
             "snapshot_id": str(uuid4()),
@@ -271,6 +295,10 @@ class QueueStatusService:
                 "pending_controls": int((raw.get("total") or {}).get("pending_controls") or 0),
                 "progress_coverage_percent": (100.0 * active_known_count / active_count) if active_count else None,
                 "oldest_queued_age_seconds": _float((raw.get("total") or {}).get("oldest_queued_age_seconds")),
+                "retrying_jobs": total["retrying"],
+                "retry_backoff_jobs": total["retry_backoff"],
+                "oracle_dependency_waiting": total["oracle_dependency_waiting"],
+                "terminal_failures": total["unarchived_failures"],
             },
             "jobs": {
                 "items": jobs,
@@ -278,6 +306,8 @@ class QueueStatusService:
                 "matching_count": matching_count,
                 "truncated": matching_count > len(jobs),
             },
+            "retrying_jobs": retrying_jobs,
+            "dependency_waiting_jobs": dependency_waiting_jobs,
             "recent_failures": failures,
         }
 

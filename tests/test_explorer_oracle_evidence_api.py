@@ -68,10 +68,12 @@ class _EvidenceOracle:
                 "schema_version": "1.0.0", "type": "image_analysis",
                 "model_task": "classification",
                 "class_probabilities": {"classes": [{
-                    "class_index": 0, "class_name": "target", "probability": 0.95,
+                    "class_index": 0, "label_id": "target-label",
+                    "label_name": "target", "probability": 0.95,
                 }]},
                 "primary_decision": {
-                    "class_index": 0, "class_name": "target", "probability": 0.95,
+                    "class_index": 0, "label_id": "target-label",
+                    "label_name": "target", "abstained": False,
                 },
                 "embedding": None, "embedding_normalized": None, "knn": None,
                 "prototype_similarity": None, "secondary_heads": None,
@@ -114,7 +116,10 @@ def test_explorer_oracle_routes_are_manual_scoped_and_storage_free(postgres_repo
     assert payload["evidence_request_id"] == request_id
     assert payload["status"] == "complete"
     assert payload["counts"]["requested"] == len(payload["refinements"]) > 0
-    assert all(row["decision"]["class_name"] == "target" for row in payload["items"])
+    assert all(row["decision"]["label"] == "target" for row in payload["items"])
+    assert all(row["decision"]["label_name"] == "target" for row in payload["items"])
+    assert all(row["decision"]["label_id"] == "target-label" for row in payload["items"])
+    assert all(row["decision"]["label_source"] == "oracle_output" for row in payload["items"])
     assert all(row["refinement_id"] for row in payload["items"])
     assert payload["provenance"]["registered_asset_id"] == asset_id
     assert payload["provenance"]["settings_hash"]

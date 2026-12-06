@@ -102,10 +102,57 @@ the requested operation.
 The HTTP Explorer adapter runs one recipe in a disposable, resource-bounded
 child process and serializes display views directly from the arrays. It does
 not use the legacy `/live` frame-copy/storage path. Transient candidate IDs and
-array-backed records are not durable products. A future worker adapter must
-bind real run/frame identities and publish configured stage outputs through
-the existing lease/fencing and storage boundaries. See
-[ADR 0005](v2/decisions/0005-in-memory-scientific-execution.md).
+array-backed records are not durable products. The registered-preset worker
+binds real run/frame identities and publishes complete frame checkpoints through
+lease-fenced transactions. Product and projected-observation SQL is batched in
+bounded chunks while the complete frame remains atomic.
+
+`scientific_array_io.write_arrays` batches object PUTs when the store exposes
+`put_many`, with 250-object / 64 MiB aggregation defaults. Routine writes compute
+encoded-byte hashes and lengths locally and validate store acknowledgements;
+they do not immediately download the same objects. `verify_write=True` enables
+byte-for-byte readback for diagnostics. Normal reads still verify descriptors,
+checksums, dimensions and dtype. The
+registered-preset worker coalesces inner-loop control reads within 250 ms and
+forces fresh control reads at frame/publication boundaries; durable writes retain
+transaction lease checks. Other handlers retain unthrottled defaults. The ML
+stage uses bounded set-wise persistence and the configured Oracle request limit
+(up to 64 items and the existing byte budget).
+
+Fresh registered recipes run a single CPU producer with one-frame lookahead
+while the calling thread submits ordered ML batches. Completed frame arrays are
+released before ML; only exact encoded ROI bytes cross this boundary, capped at
+32 MiB per frame with at most two frames in flight. Overflow and resumed work
+use verified storage reads. Stop signals precede producer shutdown and lease
+fences remain on publication. Reused analysis keeps its serial ownership path.
+The worker closes its owned Oracle client on success, cancellation and failure.
+
+`heuristic_v2b` is a separately selectable refinement method using the same
+`v2_*` scientific parameters as `heuristic_v2`. It retains the threshold schedule,
+seed/competition rules, score selection and final hole filling. Its optimized
+core uses permitted-region bounds with a boundary halo, exact uint8 drop
+histograms (general floating-point fallback), deferred orientation, component
+label lookup and invariant-mask reuse. Backend provenance records
+`refinement_algorithm=heuristic_v2b`, version 1, and `heuristic_v2b_audit`.
+Selecting it creates a new preset revision; existing v2 presets and products are
+not rewritten. `scripts/benchmark_heuristic_v2b.py` compares warmed CPU refinement
+on identical original-source fixtures; the AVI harness's `--refinement-method`
+creates its method-only variant in an isolated schema.
+
+`execute_in_memory_recipe(return_source=False)` omits the source result copy and
+releases its internal source snapshot once independent preprocessing exists.
+Expanding ROIs share one immutable full processed frame; writable ROI crops stay
+independent. The default in-memory/Explorer result retains its source array.
+Decoder correction windows keep source frames only while neighboring outputs
+still require them. Reference-index evidence batching is implemented at the
+Oracle Builder boundary, keeping Pelagia free of TensorFlow/GPU dependencies.
+Oracle's blocked identity search falls back to the established scalar packet
+for empirically near-tied neighbors/boundaries to preserve legacy label-support
+semantics. Its `2e-6` trigger selects a numerical compatibility path, rather than
+defining a scientific tie; batch diagnostics report fallback item counts.
+See
+[ADR 0005](v2/decisions/0005-in-memory-scientific-execution.md) and the
+[145-frame performance retest](v2/benchmarks/preset1-performance-2026-12-04.md).
 
 ### Importing Pelagia interchange datasets
 
@@ -216,7 +263,13 @@ Override defaults with environment variables such as `PELAGIA_DATABASE_DSN`,
 `PELAGIA_DATABASE_SCHEMA`, `PELAGIA_COLD_STORAGE_ENDPOINT`, `PELAGIA_HOT_STORAGE_ENDPOINT`, `PELAGIA_API_PORT`, `PELAGIA_API_ROOT_PATH`,
 `PELAGIA_RUN_DIR`, and `PELAGIA_WORKER_STAGES`. Use `PELAGIA_WORKER_COUNT=3` to
 start three workers for every configured stage, or
-`PELAGIA_WORKER_COUNTS=extract_frames=2,segment=4` for per-stage counts.
+`PELAGIA_WORKER_COUNTS=extract_frames=2,segment=4` for per-stage counts. The default
+stage list includes `feature_space_analysis` (Review freezes, batch edits and
+finalization) and `export_bundle` (queued frozen geometry exports). Custom
+worker configurations must provide both. A single analysis worker serializes
+these jobs; configure additional CPU workers when long finalizations would
+otherwise delay annotation actions. Worker throughput and queue isolation at
+100M ROIs have not been validated.
 
 Useful endpoint groups:
 
@@ -450,3 +503,15 @@ The near-term goal is to keep Pelagia small at the interfaces and strong in the 
 - keep storage adapters replaceable;
 - keep job history explicit through `job_events`;
 - build curation, training, and export features on top of the same ROI-centered data model.
+
+### Repair model label catalogs after upgrading
+
+New processing jobs automatically register each used model's complete sealed
+catalog. To repair projects created before this behavior, run
+`pelagia sync-model-labels --project-id PROJECT_UUID` (omit the option for all
+used models). This administrative command prefers locally persisted catalogs,
+then fetches missing catalogs through Oracle Builder's fingerprint-pinned,
+runtime-free labels endpoint. Deploy/reload the updated Oracle orchestrator
+before remote repair. No ROI evidence or human annotations are rewritten;
+conflicting catalogs fail atomically per model and produce a nonzero exit code.
+Missing catalogs are reported rather than guessed from predictions.

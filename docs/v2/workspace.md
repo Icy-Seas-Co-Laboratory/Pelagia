@@ -161,7 +161,7 @@ Assets and **Presets** are data lists within this same Process center pane.
 Both offer Thumbnails, List and Filmstrip. Asset images show the original first
 frame; presets use name thumbnails and a schematic of their major settings.
 Focused items have a light tint; sticky processing selections have a distinct
-outline. The inspector shows first-frame geometry and available acquisition
+background fill. The inspector shows first-frame geometry and available acquisition
 metadata. Unknown scan rate, color mode or duration remains unavailable.
 
 **Apply preset to selected assets** previews and confirms a durable population
@@ -174,9 +174,11 @@ source facts, correction windows, actual decoded input hashes, preset settings
 and output codecs are retained. Existing source frames are never overwritten.
 
 Use **Open recorded products** in run status to inspect paged completed-frame
-products and ROI images. These immutable checkpoints are currently separate
-from Review's preferred ROI-generation projection. Completion does not imply
-Review/dataset/export parity for these products. Mask-artifact preprocessing and
+products and ROI images. **View in Review** opens the exact projected generation,
+including committed frame ROIs when a job is incomplete. Successful completion
+publishes the complete generation and initializes its Production preference only
+when that asset has no existing preference. Replays preserve observation IDs,
+payload references and annotation revisions. Mask-artifact preprocessing and
 unsupported Oracle refinement recipes remain blocked explicitly. Production ML
 evidence is not part of this preset schema; Explorer's manual evidence is RAM-only.
 Cancellation may retain already completed checkpoints and materialized source
@@ -206,7 +208,7 @@ mode and foreground-polarity constraints default to any source, but declared
 mismatches block production application. Explorer instead warns on declared
 compatibility mismatches without changing acquisition facts. The editor uses `/v2/preset-options`, the same
 server-owned parameter definitions used by interactive and production execution.
-The current modeled stages are preprocessing, segmentation and ROI refinement;
+The classical preset stages are preprocessing, segmentation and ROI refinement;
 production extraction/background recipe management and classification remain open.
 Explorer generates temporary mean backgrounds and flatfield profiles from
 the correction window around the selected registered source frame.
@@ -311,13 +313,36 @@ contract and the separate durable-worker integration gate.
 
 ### Review observations
 
-Review opens on the project's Production observations across all preferred
-sources. Narrow to one source in the filter rail, or follow a link from Process
+Review opens on **all completed retained results**. Select **Production-preferred
+results** to use one explicitly preferred generation per asset. The first completed
+preset generation initializes that preference automatically; later runs preserve
+it. Alternative generations may describe the same biological targets and are not
+a deduplicated population. Narrow to one source in the filter rail, or follow a link from Process
 to review a run's results or a specific retained generation. The toolbar names
 the scientific scope. Search by source name, exact observation or frame UUID,
 ROI index, or method. Filter by method and sort by record order or area. The
 server applies these controls across the chosen scope and returns more results
 by cursor. The toolbar count reports the records loaded so far.
+
+AVI frame counts are container hints. Sequential decoding stops at its first
+failed read or decoder error and never skips ahead. When the header overstates
+the population, packet proof is recorded for supported one-frame-per-packet
+codecs (`rawvideo`/MJPEG) when available. Missing, unsuccessful, or disagreeing
+verification completes with visible warnings while retaining the contiguous
+decoded prefix; intended capture completeness is never inferred from a header.
+Correction windows keep their full width at the actual decoded start/end. If no
+such window can be formed, completion records zero valid outputs and creates no
+Review generation or Production preference. A retry reuses matching checkpoints.
+
+For an existing installation, run database migrations followed by
+`pelagia migrate-recipe-observations --project-id PROJECT_UUID` to index retained
+products. This metadata-only operation is idempotent, preserves products and
+annotations, and reports failures. Completed generations remain separate from
+partial/failed history. `--batch-size` controls keyset page size rather than a
+total selection limit; failed pages are reported while later pages continue.
+The printed `next_cursor` can resume an interrupted command with `--cursor`.
+Dataset packaging and full export parity retain their
+separate acceptance gates.
 
 **Plot** offers scatter plots of any pair of supported numeric ROI measurements.
 Choose the axes, color by source or run exploratory k-means on the standardized
@@ -334,24 +359,20 @@ row height and preview size from 50% to 200%. The browser remembers the scale.
 Use Up and Down to move focus, Shift with an arrow to extend selection, and
 Enter to open the viewer.
 
-**Registry** opens with an image gallery and current human labels. **List**
-shows a small ROI image and the actor and date for each current label. The left rail shows the
-project label hierarchy and filters the full scope by annotation state or an
-exact label. **Use** stages a label in the classification tray. Choose a label
-by name or concept ID, assign it to the focused observation, or configure 1–9
-shortcuts. Auto-advance moves focus after a successful save. The tray can be
-resized or collapsed. **Annotate** in List and **Edit focused annotation** in
-Images open revision history and editing with notes. Project editors can also
-add a label from the inspector. Gallery, Table, Plot and Registry keep the
-same observation selection.
+**Registry** is the annotation image tile view. The left rail contains annotation,
+review, collection and taxonomy filters; applied filters appear as removable
+chips above the results. Stage a label from the taxonomy or search by name/concept
+ID, then assign it in the inspector. Configure 1–9 shortcuts and Auto-advance for
+repeated annotation. Gallery, Table, Plot and Registry retain the same selection.
+Use the separate Table renderer for rows; Registry has no List subview.
 
-Fit tiles show the full ROI within a uniform cell. Original pixels preserves each
-crop's source dimensions at the selected scale. Items without verified native
-images show a labelled proxy or fit fallback. Normalize height renders ROIs at
-the same displayed height, preserving each image's aspect ratio. Adjust the gallery scale from 50% to 300%
-or reset it to 100%. Drag either divider or use its arrow keys to resize it, with
-Home and End for the limits. Widths persist in the browser. On narrow screens
-the filter rail and inspector open as drawers.
+The bottom gallery footer contains Fit tiles, 1:1 pixels and scale. Fit tiles
+contain the whole image; pixel mode preserves relative native dimensions under
+one zoom factor, with explicit proxy/fallback indicators. Display preferences
+persist across pages and image views. Pixel scale bars use the contained ROI
+rectangle and remain accurate when the inspector is resized. Physical units
+require calibration and are not inferred. Resize panes with the dividers or
+arrow keys; Home/End select their limits. Narrow layouts use drawers.
 
 Click a tile, row, or plot point to focus it for inspection. Double-click or
 press Space to toggle selection. Use Shift with an arrow to extend selection
@@ -749,3 +770,143 @@ without stretching pixels or inventing crop coverage. ROI populations remain
 independent. Original source frames ignore the global display-inversion
 preference; processed intensity images retain it and scientific mask colors stay
 unchanged.
+
+### Explorer ML evidence step
+
+After ROI refinement, select **ML evidence** to choose an Oracle Builder model
+and **Run model** against the selected frame and preset’s refined ROI population.
+This step owns model controls, per-ROI evidence cards, and pending/ready/stale
+status; it does not edit ROI geometry. Classical previews stay automatic, while
+ML runs only on explicit request. Switching back to refinement and returning
+retains the current session’s evidence; changing source, settings or model
+withholds obsolete results. This UI step does not add production classification
+to the saved preset recipe.
+
+ML results support **Thumbnail**, **List**, and **Filmstrip** views. Thumbnail
+size, view, sort and list-column preferences persist locally; presentation
+changes reuse the same evidence without running a model again. Sort by predicted
+label, confidence, top-two probability gap, ROI area or source order, in either
+direction. Missing numeric evidence sorts last. The top-two gap is the largest
+minus second-largest class probability, not calibrated uncertainty. Confidence
+uses the probability associated with the primary decision’s class.
+
+Tiles show the image, resolved label and probabilities. **Evidence details**
+retains exact class/label identifiers, ROI/candidate IDs, source order, hashes,
+timing, embeddings and supplemental model outputs. Select an image to inspect
+it in the shared scientific viewer. The list reuses shared column controls.
+Rendering pages contain 48 results; all returned evidence remains available.
+Names come from Oracle `label_name` (legacy display fields remain supported),
+or an explicitly provided, fingerprint-pinned model label catalog. Unresolvable
+identifiers remain explicit; Pelagia does not infer taxonomy names.
+
+Clustering models display their recorded cluster/novelty decision and cluster
+similarity separately from class confidence. Similarity can be negative and is
+not a probability. Both list columns and sorting support cluster similarity.
+
+
+## Status start page
+
+After selecting a project, Pelagia opens **Status**. The brand and sidebar footer
+return here; explicit links to Import, Process, Review, Export and Explorer keep
+their destinations. Status shares the normal left rail and right inspector.
+
+- **Activity** lists recent project jobs, with archived history hidden by default.
+- **Assets** and **Collections** show aligned stage-progress columns. Defaults
+  follow recorded stages; Columns can expose other known stages. Missing work
+  stays unknown. Collections may overlap, so their counts are not additive.
+- **Queue** shows queued, leased, working and paused jobs.
+- **Health** shows API/database/queue availability, project queue conditions and
+  server-wide worker aggregates. Storage configuration is shown separately;
+  payload-store availability is not probed by this snapshot.
+
+Select a job to inspect its record and paged event history. Click again or press
+Space to toggle sticky selection; Shift adds the inclusive displayed range.
+Selections survive filtering and pagination, and clear when project/authority
+changes. Pause, resume, stop and archive can operate on the explicit selection.
+The inspector also provides individual controls and retry. Stop records
+cancellation; workers observe it at safe boundaries and prior committed products
+remain. Pause requests for working jobs remain visible until acknowledged.
+Only terminal jobs can be archived; restore before retrying. Archive history
+retains authenticated actors and reasons, and never deletes products or jobs.
+Historical failure totals remain recorded after archival.
+
+Tables have configurable columns and sorting scoped to loaded pages. Data pages
+are bounded server-side; Load next page appends records without losing selection.
+
+**Process → Job Queue** opens the same project queue and detailed job inspector
+inside the Process workspace. Assets, Presets and Job Queue share the Browse
+navigation. Include finished jobs to inspect completed/failed history, then Include
+archived jobs when needed. Permissions and job controls are identical to Status.
+
+Activity, queue, asset progress and collection progress offer **List**, **Thumbnails**
+and **Filmstrip**. Sorting, focus, sticky job selection and inspector state remain
+shared when changing views. Cards show original first source frames where available;
+unattributed jobs show stage/progress schematics, and collections show asset counts
+and recorded stage coverage. View changes do not queue processing or model inference.
+
+Automatic refresh holds while additional pages are open; Refresh returns to the
+first page. Late, cancelled and prior-project responses cannot replace the current
+view. Errors retain an explicitly stale prior snapshot rather than inventing a
+successful empty response.
+
+Stage progress describes attributable execution, not preferred scientific-result
+status. A registered recipe uses committed frame checkpoints and a recorded source
+frame total, distinguishing live reported totals from final decoder-confirmed
+counts. Submission stages aggregate their batch cohort; unfinished planning,
+mixed units and unpartitionable multi-asset counters remain unknown. A lone
+legacy job can report its own state without proving complete asset processing.
+Collection stage coverage distinguishes assets with recorded work from the full
+collection population. Different evidence sources are not combined into one
+misleading percentage.
+
+Whole-series retry also requires restoring archived retryable children; a conflict
+rejects the whole retry before sibling jobs are requeued. The database independently
+fences archived jobs from active states, including older/direct update paths.
+
+### Video completion, ML evidence, and segment workers — December 3, 2026
+
+For video, the first failed decoder read or OpenCV decoder error is terminal.
+Pelagia retains the exact contiguous prefix already decoded and never seeks past
+that failure. Header mismatch, damaged EOF, unavailable packet proof, or packet
+disagreement completes with visible reported/decoded-count and coverage warnings
+so an operator can judge the retained outputs. Packet proof is recorded when
+available, but does not gate completion. A configured correction window is never
+narrowed: when the decoded prefix cannot fill it, the job completes with zero
+valid outputs and an explicit warning, creating no Review generation or
+Production preference.
+
+An optional preset **ML evidence** stage stores machine results separately from
+human annotations; Explorer inference remains an explicit interactive action. It pins a sealed Oracle Builder `model_ref` and SHA with
+the preset revision, uses bounded production batches, and retains durable
+per-observation retry state. Legacy presets remain unchanged unless they opt in.
+
+The local stack currently runs four `segment` workers. Set
+`PELAGIA_WORKER_COUNTS=segment=4` to override the count; stop cleans PID files
+from earlier count configurations too. This is not a throughput benchmark. GUI preset-to-production-to-Review acceptance
+passed with a fake Oracle, with light/dark captures. The local Oracle service also
+returned a validated response for one retained ROI. Full-scale inference, model
+quality, and PelagiaView parity remain unverified.
+
+### Cross-preset stage reuse — December 4, 2026
+
+Applying a preset revision plans against reusable completed stage results rather
+than replaying every stage. A stage fingerprint binds the frozen registered
+source checksum and acquisition facts, effective settings and upstream keys,
+pipeline version, a bounded digest of relevant scientific code plus recorded
+OpenCV/NumPy versions, and applicable storage policy. Preset naming alone does
+not invalidate an identical scientific stage.
+
+Exact refinement matches can run ML evidence only, or become a no-op when exact
+sealed model/input evidence already exists. Existing generations, ROI IDs,
+candidate lineage and annotations are preserved. Changed refinement reuses
+segmentation; changed segmentation reuses preprocessing; changed preprocessing
+invalidates downstream reuse. Prefix runs retain upstream descriptors and write
+only the changed suffix. Reuse avoids AVI decoding but SHA verification still
+reads registered source bytes. Coverage, damaged-video warnings and fixed
+correction-window semantics remain attached. Legacy jobs without current
+implementation fingerprints stay visible but require a new run before reuse;
+there is no silent legacy blessing. Migration 0059 is applied; integrated ML,
+browser, and local-service acceptance passed. These checks do not establish
+scientific-model quality, realistic-scale throughput, or full feature parity.
+
+Validated acceptance: baseline processing → add ML in Explorer without changing upstream settings → apply with the same ROI IDs and generation → repeat without another inference run. Review can pin an inference run independently of human annotations; focused scopes prefer completed evidence. Source checksums and cached-product hashes are still verified, so reuse avoids analysis and AVI decoding rather than all storage reads. The local Oracle workflow was also checked with one real 2048 × 2048 retained frame and 69 ROIs in an isolated schema.

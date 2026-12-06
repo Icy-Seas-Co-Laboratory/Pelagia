@@ -44,9 +44,9 @@ def _claimed_frame_job(repository, *, worker_id="recipe-product-test"):
     return project_id, asset_id, claimed, binding
 
 
-def _product(*, payload_ref="staged/preview", sha256="a" * 64):
+def _product(*, product_key="preprocessed", payload_ref="staged/preview", sha256="a" * 64):
     return {
-        "product_key": "preprocessed",
+        "product_key": product_key,
         "role": "preprocessed_frame",
         "descriptor": {
             "payload_ref": payload_ref,
@@ -99,6 +99,72 @@ def test_publish_registers_complete_unit_and_exact_replay_is_idempotent(postgres
         claimed["id"], f"frame:{binding['frame_id']}", project_id=project_id,
     )
     assert stored["id"] == first["id"]
+
+
+def test_publish_batches_product_inserts_by_bounded_chunk(postgres_repo, monkeypatch):
+    project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
+    executed: list[str] = []
+    original_connect = postgres_repo.connect
+
+    class CountingCursor:
+        def __init__(self, cursor):
+            self.cursor = cursor
+
+        def __enter__(self):
+            self.cursor.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.cursor.__exit__(*args)
+
+        def execute(self, query, *args, **kwargs):
+            executed.append(str(query))
+            return self.cursor.execute(query, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self.cursor, name)
+
+    class CountingConnection:
+        def __init__(self, manager):
+            self.manager = manager
+            self.connection = None
+
+        def __enter__(self):
+            self.connection = self.manager.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.manager.__exit__(*args)
+
+        def cursor(self, *args, **kwargs):
+            return CountingCursor(self.connection.cursor(*args, **kwargs))
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+    monkeypatch.setattr(
+        postgres_repo, "connect", lambda: CountingConnection(original_connect())
+    )
+    products = [
+        _product(
+            product_key=f"product/{index:04d}",
+            payload_ref=f"staged/product/{index:04d}",
+            sha256=f"{index:064x}",
+        )
+        for index in range(513)
+    ]
+    saved = _publish(
+        postgres_repo, project_id, claimed, binding, products=products,
+    )
+
+    product_inserts = [
+        query for query in executed
+        if f"INSERT INTO {postgres_repo.schema}.processing_recipe_products" in query
+    ]
+    assert len(product_inserts) == 3
+    assert saved["product_count"] == len(saved["products"]) == 513
+    assert saved["products"][0]["product_key"] == "product/0000"
+    assert saved["products"][-1]["product_key"] == "product/0512"
 
 
 def test_zero_product_unit_is_a_durable_completed_checkpoint(postgres_repo):
@@ -296,3 +362,28 @@ def test_recipe_history_protects_its_job_from_bulk_deletion(postgres_repo):
         postgres_repo.delete_jobs(project_id=project_id, job_ids=[str(claimed["id"])])
     assert postgres_repo.get_job(str(claimed["id"]), project_id=project_id) is not None
     assert ProcessingRecipeProductRepository(postgres_repo).get(saved["id"], project_id=project_id) is not None
+
+
+def test_job_archive_retains_exact_recipe_products_inputs_and_gc_references(postgres_repo):
+    from Pelagia.storage.dashboard import DashboardRepository
+
+    project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
+    saved = _publish(postgres_repo, project_id, claimed, binding)
+    products = ProcessingRecipeProductRepository(postgres_repo)
+    before = products.get(saved["id"], project_id=project_id)
+    postgres_repo.complete_job(
+        str(claimed["id"]), result={"frame_count": 1},
+        worker_id=claimed["worker_id"], lease_token=claimed["lease_token"],
+    )
+    dashboard = DashboardRepository(postgres_repo)
+    for archived in (True, False):
+        dashboard.set_job_archived(
+            str(claimed["id"]), project_id=project_id, archived=archived,
+            actor_user_id="archive-fixture", actor_username="archive-fixture",
+            reason="Operational visibility only",
+        )
+        assert products.get(saved["id"], project_id=project_id) == before
+        assert postgres_repo.count_frame_payload_references(
+            binding["payload_ref"], exclude_frame_id=binding["frame_id"],
+        ) == 1
+        assert postgres_repo.count_frame_payload_references("staged/preview") == 1

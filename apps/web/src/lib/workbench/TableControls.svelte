@@ -7,6 +7,7 @@
 		type TableSettings,
 		type TableSortOption,
 	} from './tablePreferences';
+	import OrderControl from './OrderControl.svelte';
 
 	let {
 		columns,
@@ -14,12 +15,20 @@
 		settings = $bindable<TableSettings>(),
 		sortOptions = [],
 		scopeLabel,
+		showColumns = true,
+		showSort = true,
+		persistSort = true,
+		onsort,
 	}: {
 		columns: TableColumn[];
 		preferenceKey: string;
 		settings: TableSettings;
 		sortOptions?: TableSortOption[];
 		scopeLabel?: string;
+		showColumns?: boolean;
+		showSort?: boolean;
+		persistSort?: boolean;
+		onsort?: (sort: string, direction: 'asc' | 'desc') => void;
 	} = $props();
 
 	const defaults: TableSettings = untrack(() => ({
@@ -40,7 +49,9 @@
 	}
 
 	function update(next: Partial<TableSettings>): void {
+		const before = { sort: settings.sort, direction: settings.direction };
 		settings = normalizeTableSettings({ ...settings, ...next }, defaults, columns, sortOptions);
+		if (before.sort !== settings.sort || before.direction !== settings.direction) onsort?.(settings.sort, settings.direction);
 	}
 
 	function toggleColumn(column: TableColumn): void {
@@ -60,13 +71,13 @@
 	}
 
 	function reset(): void {
-		settings = { columns: [...defaults.columns], sort: defaults.sort, direction: defaults.direction };
+		update({ columns: [...defaults.columns], sort: persistSort ? defaults.sort : settings.sort, direction: persistSort ? defaults.direction : settings.direction });
 	}
 
 	onMount(() => {
 		try {
 			const saved = JSON.parse(localStorage.getItem(tablePreferenceStorageKey(preferenceKey)) ?? 'null') as Partial<TableSettings> | null;
-			settings = normalizeTableSettings(saved, defaults, columns, sortOptions);
+			settings = normalizeTableSettings(persistSort ? saved : { ...saved, sort: settings.sort, direction: settings.direction }, defaults, columns, sortOptions);
 		} catch { /* The initial table layout remains available if preferences are malformed. */ }
 		ready = true;
 	});
@@ -80,17 +91,11 @@
 
 <div class="table-controls" aria-label="Table controls">
 	{#if scopeLabel}<span class="scope">{scopeLabel}</span>{/if}
-	{#if sortOptions.length}
-		<label>Sort
-			<select aria-label="Table sort" value={settings.sort} onchange={(event) => update({ sort: event.currentTarget.value })}>
-				{#each sortOptions as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
-			</select>
-		</label>
-		<button type="button" class="direction" aria-label={`Sort ${settings.direction === 'asc' ? 'descending' : 'ascending'}`} onclick={() => update({ direction: settings.direction === 'asc' ? 'desc' : 'asc' })}>
-			{settings.direction === 'asc' ? '↑' : '↓'}
-		</button>
+	{#if showSort && sortOptions.length}
+		<OrderControl options={sortOptions} sort={settings.sort} direction={settings.direction} onchange={(sort, direction) => update({ sort, direction })} />
 	{/if}
-		<button bind:this={menuButton} type="button" class="columns-button" popovertarget={menuId}>Columns</button>
+	{#if showColumns}
+		<button bind:this={menuButton} type="button" class="columns-button" popovertarget={menuId} aria-label="Configure table columns" title="Configure table columns">⚙</button>
 		<div class="column-menu" id={menuId} popover="auto" onbeforetoggle={positionMenu}
 			style:left={`${menuPosition.left}px`} style:top={`${menuPosition.top}px`} style:width={`${menuPosition.width}px`} style:max-height={`${menuPosition.height}px`}>
 			{#each columns as column (column.id)}
@@ -103,16 +108,15 @@
 			{/each}
 			<button type="button" class="reset" onclick={reset}>Reset table</button>
 		</div>
+	{/if}
 </div>
 
 <style>
 	.table-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .55rem; font-size: var(--wb-font-caption); }
 	.scope { color: var(--wb-text-secondary); font-size: .92em; }
 	label { display: flex; align-items: center; gap: .25rem; font-weight: 700; }
-	select, button { min-height: var(--wb-control-compact); }
-	select { max-width: 13rem; padding: .12rem .3rem; font: inherit; }
-	.direction { min-width: var(--wb-control-compact); padding: .1rem .35rem; font-weight: 800; }
-	.columns-button { font: inherit; font-weight: 700; padding: .1rem .35rem; color: var(--wb-accent-strong); background: transparent; border-color: var(--wb-divider-strong); }
+	button { min-height: var(--wb-control-compact); }
+	.columns-button { width: var(--wb-control-compact); min-width: var(--wb-control-compact); font: inherit; font-weight: 700; padding: .1rem; color: var(--wb-accent-strong); background: transparent; border-color: var(--wb-divider-strong); }
 	.column-menu { position: fixed; inset: auto; margin: 0; overflow: auto; padding: .4rem; border: 1px solid var(--wb-divider); background: var(--wb-surface-raised); color: var(--wb-text); box-shadow: 0 .3rem .9rem rgb(16 35 40 / .18); }
 	.column-option { display: flex; align-items: center; justify-content: space-between; gap: .4rem; padding: .12rem 0; }
 	.column-option label { min-width: 0; font-weight: 500; }

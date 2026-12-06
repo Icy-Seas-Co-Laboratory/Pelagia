@@ -55,6 +55,59 @@ def _assets(repository, project: dict, *, count: int, id_offset: int = 0) -> tup
     return run_id, asset_ids
 
 
+def test_asset_header_order_is_global_and_keyset_pages_preserve_ties(postgres_repo):
+    project = postgres_repo.create_project(f"asset-sort-{uuid4().hex}")
+    other = postgres_repo.create_project(f"asset-sort-other-{uuid4().hex}")
+    _, identifiers = _assets(postgres_repo, project, count=60)
+    _, foreign = _assets(postgres_repo, other, count=1, id_offset=10_000)
+    client, headers = _client(postgres_repo), _authorization(postgres_repo, project['id'], 'viewer')
+    for sort, direction, expected in [('size', 'desc', list(reversed(identifiers))), ('size', 'asc', identifiers)]:
+        received = []
+        params = {'sort': sort, 'direction': direction, 'limit': 7}
+        while True:
+            response = client.get('/v2/assets', headers=headers, params=params)
+            assert response.status_code == 200, response.text
+            page = response.json()
+            received.extend(asset['id'] for asset in page['assets'])
+            assert page['matching_count'] == 60
+            if not page['next_after_id']:
+                break
+            params['after_id'] = page['next_after_id']
+        assert received == expected
+    name_order = client.get('/v2/assets', headers=headers, params={'sort': 'filename', 'direction': 'desc', 'limit': 7}).json()
+    assert name_order['assets'][0]['id'] == identifiers[-1]
+    with postgres_repo.connect() as connection:
+        connection.execute(f"UPDATE {postgres_repo.schema}.raw_assets SET size_bytes=42 WHERE project_id=%s", (project['id'],))
+        connection.commit()
+    first = client.get('/v2/assets', headers=headers, params={'sort': 'size', 'direction': 'desc', 'limit': 7}).json()
+    second = client.get('/v2/assets', headers=headers, params={'sort': 'size', 'direction': 'desc', 'limit': 7, 'after_id': first['next_after_id']}).json()
+    assert [asset['id'] for asset in first['assets'] + second['assets']] == list(reversed(identifiers))[:14]
+    assert client.get('/v2/assets', headers=headers, params={'sort': 'size', 'after_id': foreign[0]}).status_code == 422
+    assert client.get('/v2/assets', headers=headers, params={'sort': 'drop table'}).status_code == 422
+
+
+def test_asset_frame_order_uses_recorded_media_and_keeps_unknowns_last(postgres_repo):
+    import json
+    project = postgres_repo.create_project(f"asset-frame-sort-{uuid4().hex}")
+    _, identifiers = _assets(postgres_repo, project, count=16)
+    with postgres_repo.connect() as connection:
+        for index, metadata in [(0, {'source_frame_count': 9}), (3, {'source_frame_count': 9}),
+                                (6, {'source_frame_count': 'invalid', 'opencv_source_frame_count': 3}),
+                                (9, {'source_frame_count': 0, 'opencv_source_frame_count': 2}),
+                                (15, {'source_frame_count': 200.0})]:
+            connection.execute(f"UPDATE {postgres_repo.schema}.raw_assets SET metadata=%s::jsonb WHERE id=%s AND project_id=%s",
+                               (json.dumps(metadata), identifiers[index], project['id']))
+        connection.commit()
+    client, headers = _client(postgres_repo), _authorization(postgres_repo, project['id'], 'viewer')
+    for direction in ['asc', 'desc']:
+        response = client.get('/v2/assets', headers=headers, params={'sort': 'frames', 'direction': direction, 'limit': 250})
+        assert response.status_code == 200, response.text
+        assets = response.json()['assets']
+        assert assets[-1]['id'] == identifiers[12] and assets[-1]['media']['frame_count'] is None
+        if direction == 'desc':
+            assert [row['id'] for row in assets[:4]] == [identifiers[15], identifiers[3], identifiers[0], identifiers[6]]
+
+
 def test_asset_query_searches_off_page_with_exact_count_facets_and_project_scope(postgres_repo):
     project = postgres_repo.create_project(f"asset-query-{uuid4().hex}")
     other = postgres_repo.create_project(f"asset-query-other-{uuid4().hex}")

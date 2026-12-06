@@ -1,0 +1,47 @@
+{
+  "frames": 145,
+  "same_preset_hash": true,
+  "same_preset_revision": true,
+  "baseline_counts": {
+    "products": 47243,
+    "measurements": 11702,
+    "evidence": 11702
+  },
+  "candidate_counts": {
+    "products": 47243,
+    "measurements": 11702,
+    "evidence": 11702
+  },
+  "candidate_batches": {
+    "requests": 281,
+    "items": "11702"
+  },
+  "products": {
+    "missing": 0,
+    "extra": 0,
+    "different": 0,
+    "compared": 47243
+  },
+  "measurements": {
+    "missing": 0,
+    "extra": 0,
+    "different": 0,
+    "compared": 11702
+  },
+  "evidence": {
+    "compared": 11702,
+    "baseline_missing": 0,
+    "candidate_missing": 0,
+    "input_sha256_different": 0,
+    "predicted_class_index_different": 0,
+    "prototype_class_index_different": 0,
+    "class_probability_sets_different": 0,
+    "knn_ordered_neighbors_different": 21,
+    "knn_label_summary_different": 4,
+    "max_knn_similarity_absolute_difference": 9.5367431640625e-07,
+    "max_knn_weighted_support_absolute_difference": 0.19995158260708476,
+    "max_knn_label_support_margin_absolute_difference": 0.19995158737742474,
+    "max_probability_absolute_difference": 0.0,
+    "max_prototype_similarity_absolute_difference": 7.748603820800781e-07
+  }
+}

@@ -582,6 +582,52 @@ if typer is not None:
             }
         )
 
+    @app.command("sync-model-labels")
+    def sync_model_labels(
+        project_id: Optional[str] = typer.Option(None, help="Repair one project UUID; otherwise examine all used models."),
+    ) -> None:
+        """Import complete sealed model labels for projects created before automatic registration."""
+        from ..services.model_labels import sync_used_model_labels
+
+        context = AppContext.from_config(CoreConfig.load())
+        result = sync_used_model_labels(context, project_id=project_id)
+        _echo_json(result)
+        if result["errors"]:
+            raise typer.Exit(code=1)
+
+    @app.command("migrate-recipe-observations")
+    def migrate_recipe_observations(
+        project_id: Optional[str] = typer.Option(None, help="Limit indexing to one project UUID."),
+        batch_size: int = typer.Option(100, "--batch-size", "--limit", min=1, max=10000, help="Jobs per bounded keyset page; all pages are examined."),
+        cursor: Optional[str] = typer.Option(None, help="Resume from a previous batch's next_cursor."),
+    ) -> None:
+        """Index saved recipe products for Review without decoding or rewriting images."""
+        from ..services.recipe_observation_projection import RecipeObservationProjectionService
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            if context.repository is None:
+                raise RuntimeError("A PostgresRepository is required for recipe indexing.")
+            service = RecipeObservationProjectionService(context.repository)
+            totals = {"examined_jobs": 0, "projected_jobs": 0, "completed_jobs": 0, "failed_jobs": 0}
+            while True:
+                report = service.backfill(project_id=project_id, limit=batch_size, cursor=cursor)
+                _echo_json(report)
+                for field in ("examined_jobs", "projected_jobs", "completed_jobs"):
+                    totals[field] += report[field]
+                totals["failed_jobs"] += len(report["failures"])
+                following = report["next_cursor"]
+                if following is None:
+                    break
+                if following == cursor:
+                    raise RuntimeError("Recipe indexing cursor did not advance.")
+                cursor = following
+            _echo_json({"summary": totals})
+            if totals["failed_jobs"]:
+                raise typer.Exit(code=1)
+        finally:
+            context.close()
+
     @app.command("migrate-roi-storage")
     def migrate_roi_storage(
         project_id: Optional[str] = typer.Option(None, help="Limit migration to one project UUID."),

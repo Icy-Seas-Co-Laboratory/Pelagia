@@ -2,6 +2,9 @@ import type { PelagiaClient, Schema } from '@pelagia/api-client';
 
 export type ImportPath = { path: string; name: string; is_directory: boolean };
 export type SourceContext = { collections: string[] | null; scan_mode: 'area_scan' | 'line_scan' | null; line_scan_axis: 'x' | 'y' | null; source_foreground_polarity: 'dark' | 'bright' | null };
+export type SourceDuplicate = { asset_id: string; run_id: string; filename: string; path: string };
+export type ImportPreview = Schema['SourcePreview'] & { duplicate_of?: SourceDuplicate | null };
+export type ImportResult = Schema['SourceRegistration'] & { status?: 'registered' | 'skipped_duplicate'; duplicate_of?: SourceDuplicate | null };
 export const emptySourceContext = (): SourceContext => ({ collections: null, scan_mode: null, line_scan_axis: null, source_foreground_polarity: null });
 export function sourceContextSignature(context: SourceContext): string {
 	const collections = [...new Set((context.collections ?? []).map((value) => value.trim()).filter(Boolean))];
@@ -12,10 +15,10 @@ export type ImportItem = {
 	source_path: string;
 	filename: string;
 	kind: NonNullable<Schema['SourcePreviewRequest']['kind']>;
-	preview: (Schema['SourcePreview'] & Partial<SourceContext>) | null;
+	preview: (ImportPreview & Partial<SourceContext>) | null;
 	request_id: string;
 	context: SourceContext;
-	result: Schema['SourceRegistration'] | null;
+	result: ImportResult | null;
 	error: string;
 };
 

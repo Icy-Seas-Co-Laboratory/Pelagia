@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
-from .postgres import PostgresRepository
+from .postgres import PostgresRepository, ProjectAssetsFinalized
 
 
 class ProcessingRunConflict(ValueError):
@@ -89,6 +89,12 @@ class ProcessingRunRepository:
 
         with self.repository._operation_connection(_connection) as connection:
             with connection.cursor() as cursor:
+                try:
+                    self.repository._assert_project_assets_open_in_cursor(
+                        cursor, str(project), operation="submit a processing run",
+                    )
+                except ProjectAssetsFinalized as exc:
+                    raise ProcessingRunConflict(str(exc)) from exc
                 cursor.execute(
                     f"""INSERT INTO {self.repository.schema}.processing_runs
                     (project_id, request_id, pipeline_version, resolved_config, config_hash)

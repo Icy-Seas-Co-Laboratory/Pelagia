@@ -20,10 +20,11 @@ SKERRY_COLD_ROOT="${SKERRY_COLD_ROOT:-$ROOT_DIR/data/skerry-cold}"
 SKERRY_HOT_ROOT="${SKERRY_HOT_ROOT:-$ROOT_DIR/data/skerry-hot}"
 PELAGIA_API_HOST="${PELAGIA_API_HOST:-127.0.0.1}"
 PELAGIA_API_PORT="${PELAGIA_API_PORT:-8000}"
-PELAGIA_WORKER_STAGES="${PELAGIA_WORKER_STAGES:-extract_frames,interchange_create,telemetry_import,background_frames,preprocess_frames,segment}"
+PELAGIA_WORKER_STAGES="${PELAGIA_WORKER_STAGES:-extract_frames,interchange_create,telemetry_import,background_frames,preprocess_frames,segment,classify,feature_space_analysis,export_bundle,registry_load,registry_export}"
 PELAGIA_WORKER_ID_PREFIX="${PELAGIA_WORKER_ID_PREFIX:-pelagia}"
 PELAGIA_WORKER_COUNT="${PELAGIA_WORKER_COUNT:-1}"
 PELAGIA_WORKER_COUNTS="${PELAGIA_WORKER_COUNTS:-}"
+PELAGIA_ML_WORKER_COUNT="${PELAGIA_ML_WORKER_COUNT:-1}"
 PELAGIA_IDLE_SLEEP_SECONDS="${PELAGIA_IDLE_SLEEP_SECONDS:-2.0}"
 PELAGIA_REQUEUE_INTERVAL_SECONDS="${PELAGIA_REQUEUE_INTERVAL_SECONDS:-30.0}"
 PELAGIA_INIT_ON_START="${PELAGIA_INIT_ON_START:-auto}"
@@ -132,6 +133,8 @@ is_positive_integer() {
 worker_count_for_stage() {
     local stage="$1"
     local count="$PELAGIA_WORKER_COUNT"
+    # Oracle/GPU admission has its own pool, independent of CPU concurrency.
+    if [[ "$stage" == "classify" ]]; then count="$PELAGIA_ML_WORKER_COUNT"; fi
     if [[ -n "$PELAGIA_WORKER_COUNTS" ]]; then
         local entries raw_entry entry entry_stage entry_count
         IFS=',' read -r -a entries <<<"$PELAGIA_WORKER_COUNTS"
@@ -393,6 +396,18 @@ stop_stack() {
                 --reason "dev stack stop" >"$LOG_DIR/$worker_id.shutdown.log" 2>&1 || true
             stop_pid_file "$worker_id"
         done
+    done
+    # Workers added with a previous count override still belong to this stack.
+    # Use the recorded inventory so a later stop cannot leave them processing.
+    for pid_file in "$PID_DIR/$PELAGIA_WORKER_ID_PREFIX"-*.pid; do
+        [[ -f "$pid_file" ]] || continue
+        is_running "$pid_file" || continue
+        worker_id="$(basename "$pid_file" .pid)"
+        "$CPU_PYTHON" -m Pelagia.cli.app worker_shutdown "$worker_id" \
+            --database-dsn "$PELAGIA_DATABASE_DSN" \
+            --schema "$PELAGIA_DATABASE_SCHEMA" \
+            --reason "dev stack stop" >"$LOG_DIR/$worker_id.shutdown.log" 2>&1 || true
+        stop_pid_file "$worker_id"
     done
     stop_pid_file api
     stop_pid_file skerry-hot

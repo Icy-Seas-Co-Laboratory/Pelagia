@@ -41,10 +41,20 @@ from ..processing.heuristic_refinement import (
 from ..processing.heuristic_refinement_v2 import (
     HEURISTIC_V2_METHOD_NAME, HeuristicV2RefinementBackend, HeuristicV2RefinementParameters,
 )
+from ..processing.heuristic_refinement_v2b import (
+    HEURISTIC_V2B_METHOD_NAME, HeuristicV2bRefinementBackend,
+)
 from ..processing.heuristic_refinement_v3 import (
     HEURISTIC_V3_METHOD_NAME, HeuristicV3RefinementBackend, HeuristicV3RefinementParameters,
 )
-from ..processing.oracle_client import OracleInferenceClient, OracleInferenceItem, OracleRoiRefinementBackend
+from ..processing.oracle_client import (
+    ORACLE_PROTOCOL_MAX_ITEMS,
+    OracleInferenceClient,
+    OracleInferenceItem,
+    OracleRoiRefinementBackend,
+    OracleUnavailableError,
+    resolved_oracle_max_items,
+)
 from ..processing.oracle_evidence import json_image_output, normalize_image_output, IMAGE_OUTPUT_VERSION
 from ..processing.roi_continuity import (
     LineScanGeometry, RoiContinuityOptions,
@@ -1321,7 +1331,7 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
 
     defaults = context.config.processing.roi_refinement
     requested_method = str(payload.get("method") or defaults.default_method).strip().lower()
-    if requested_method not in {"oracle", "identity", HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}:
+    if requested_method not in {"oracle", "identity", HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}:
         raise ValueError(f"Unsupported ROI refinement method: {requested_method!r}.")
     backend = None
     method = "identity"
@@ -1360,14 +1370,19 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
             )
         )
         method = backend.method_name
-    elif requested_method == HEURISTIC_V2_METHOD_NAME:
-        backend = HeuristicV2RefinementBackend(HeuristicV2RefinementParameters(
+    elif requested_method in {HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME}:
+        parameters = HeuristicV2RefinementParameters(
             max_growth_pixels=int(payload.get("v2_max_growth_pixels", defaults.v2_max_growth_pixels)),
             threshold_step=float(payload.get("v2_threshold_step", defaults.v2_threshold_step)),
             minimum_foreground_intensity=payload.get("v2_minimum_foreground_intensity", defaults.v2_minimum_foreground_intensity),
             minimum_boundary_coverage=float(payload.get("v2_minimum_boundary_coverage", defaults.v2_minimum_boundary_coverage)),
             stable_area_growth_ratio=float(payload.get("v2_stable_area_growth_ratio", defaults.v2_stable_area_growth_ratio)),
-        ))
+        )
+        backend = (
+            HeuristicV2RefinementBackend(parameters)
+            if requested_method == HEURISTIC_V2_METHOD_NAME
+            else HeuristicV2bRefinementBackend(parameters)
+        )
         method = backend.method_name
     elif requested_method == HEURISTIC_V3_METHOD_NAME:
         backend = HeuristicV3RefinementBackend(HeuristicV3RefinementParameters(
@@ -1387,7 +1402,7 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
             validate_allowed_storage_encodings(context, options.encoding)
     allow_frame_expansion = bool(payload.get("allow_frame_expansion", True))
     expansion_payload_kind = str(payload.get("expansion_frame_payload_kind", "preprocessed"))
-    if requested_method in {HEURISTIC_V2_METHOD_NAME, HEURISTIC_V3_METHOD_NAME} and expansion_payload_kind != "preprocessed":
+    if requested_method in {HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME, HEURISTIC_V3_METHOD_NAME} and expansion_payload_kind != "preprocessed":
         raise ValueError(f"{requested_method} requires preprocessed frame intensities for crop expansion.")
     frame_loader = None
     if allow_frame_expansion:
@@ -1404,6 +1419,7 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
         if requested_method in {
             HEURISTIC_EDGE_METHOD_NAME,
             HEURISTIC_V2_METHOD_NAME,
+            HEURISTIC_V2B_METHOD_NAME,
             HEURISTIC_V3_METHOD_NAME,
         }:
             all_candidate_seeds = [
@@ -1521,11 +1537,11 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
         "frame_ids": frame_ids,
         "inference_backend": (
             "none" if requested_method == "identity"
-            else "pelagia_builtin" if requested_method in {HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}
+            else "pelagia_builtin" if requested_method in {HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}
             else "oracle_builder"
         ),
         "model_ref": (
-            None if requested_method in {"identity", HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}
+            None if requested_method in {"identity", HEURISTIC_EDGE_METHOD_NAME, HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME, HEURISTIC_V3_METHOD_NAME}
             else payload.get("model_ref") or context.config.oracle.default_mask_model
         ),
         "method": requested_method,
@@ -1650,6 +1666,10 @@ def _classification_target_inputs(repository, *, project_id: str, command: Class
 @collect_result_timings(unit_count_key="detection_count")
 def classification_handler(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
     """Persist correlated V2 image evidence without creating human annotations."""
+    if _job_payload(job).get("kind") == "preset_ml_evidence":
+        from .stages.preset_ml_evidence import handle
+
+        return handle(job, context)
     if context.repository is None:
         raise RuntimeError("Classification handler requires a PostgresRepository.")
     command = ClassificationCommand.from_payload(_job_payload(job))
@@ -1677,10 +1697,22 @@ def classification_handler(job: dict[str, Any], context: AppContext) -> dict[str
             raise RuntimeError("Selected Oracle artifact is incompatible with this evidence job")
         if capabilities.get("output_schema_name") != "oracle_builder.inference.v2.image_output" or capabilities.get("output_schema_version") != IMAGE_OUTPUT_VERSION:
             raise RuntimeError("Selected Oracle artifact has an unsupported image output schema")
-        client.warm_model(command.model_ref, fingerprint)
+        warm = client.warm_model(command.model_ref, fingerprint)
         with measure_phase("classification.target_database_read"):
             selected_ids = _classification_target_snapshot(context.repository, project_id=project_id, command=command)
-        requested_batch_size = min(context.config.oracle.max_items_per_request, 64)
+        effective_max_items = (
+            client.effective_max_items(command.model_ref, fingerprint)
+            if callable(getattr(client, "effective_max_items", None))
+            else resolved_oracle_max_items(
+                warm,
+                configured_limit=int(context.config.oracle.max_items_per_request),
+            )
+        )
+        requested_batch_size = min(
+            context.config.oracle.max_items_per_request,
+            ORACLE_PROTOCOL_MAX_ITEMS,
+            effective_max_items,
+        )
         inference_run = context.repository.create_classification_inference_run(
             project_id=project_id, job_id=None if job.get("id") is None else str(job["id"]),
             model_selector=command.model_ref, evidence_kind=command.evidence_kind,
@@ -1698,7 +1730,7 @@ def classification_handler(job: dict[str, Any], context: AppContext) -> dict[str
         target_ids = list(parameters.get("selected_roi_ids") or selected_ids)
         target_count = len(target_ids)
         batch_size = int(parameters.get("batch_size") or requested_batch_size)
-        if batch_size < 1 or batch_size > 64:
+        if batch_size < 1 or batch_size > ORACLE_PROTOCOL_MAX_ITEMS:
             raise RuntimeError("Stored Oracle batch size is invalid")
         progress = JobProgressReporter(job, context, stage=PipelineStage.CLASSIFY.value,
                                        unit="rois", total=target_count)
@@ -1960,12 +1992,15 @@ def classification_handler(job: dict[str, Any], context: AppContext) -> dict[str
                             message=f"Saved evidence for {completed} of {target_count} refined ROIs")
             batch_index += 1
         progress.checkpoint()
-        context.repository.complete_classification_inference_run(
+        completed_run = context.repository.complete_classification_inference_run(
             str(inference_run["id"]), status="complete",
             metadata={"completed_count": completed, "input_crop_policy": CLASSIFICATION_CROP_POLICY,
                       "oracle_execution_ms": round(oracle_execution_ms, 3),
                       "oracle_execution_count": oracle_execution_count},
+            worker_id=job.get("_worker_id"), lease_token=job.get("_lease_token"),
         )
+        if completed_run is None and job.get("_lease_token"):
+            raise JobLeaseLost("The classification run lease was lost before terminal publication.")
         progress.finish(completed=completed, secondary={"phase": "complete", "batch_count": batch_count},
                         message=f"Oracle {command.evidence_kind} complete: {completed} refined ROIs")
         return {"stage": PipelineStage.CLASSIFY.value, "project_id": project_id,
@@ -1978,16 +2013,26 @@ def classification_handler(job: dict[str, Any], context: AppContext) -> dict[str
                                                 if oracle_execution_count else None)}
     except JobControlInterrupt:
         raise
+    except OracleUnavailableError:
+        # Dependency outages are nonterminal. The worker releases its fenced
+        # claim into a durable dependency hold without marking this scientific
+        # inference run failed.
+        raise
     except Exception as exc:
         if progress is not None:
             progress.update(completed, current={"phase": "failed", "batch": batch_number,
                                                 "batch_count": batch_count},
                             message=f"Oracle evidence failed after {completed} ROIs: {exc}", force=True)
         if inference_run is not None:
-            context.repository.complete_classification_inference_run(
+            failed_run = context.repository.complete_classification_inference_run(
                 str(inference_run["id"]), status="failed",
                 metadata={"completed_count": completed, "error": str(exc)},
+                worker_id=job.get("_worker_id"), lease_token=job.get("_lease_token"),
             )
+            if failed_run is None and job.get("_lease_token"):
+                raise JobLeaseLost(
+                    "The classification run lease was lost before failure publication."
+                ) from exc
         raise
     finally:
         if owns_client:
