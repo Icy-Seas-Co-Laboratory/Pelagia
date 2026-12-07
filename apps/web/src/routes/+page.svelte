@@ -165,14 +165,15 @@
 						{/each}
 					</select>
 				</div>
-				<button type="button" class="quiet add-server" aria-label="Add server" title="Add server" aria-expanded={showServerForm} disabled={busy || addingServer} onclick={() => { showServerForm = !showServerForm; serverError = ''; }}>+</button>
+				{#if !page.data.desktop}<button type="button" class="quiet add-server" aria-label="Add server" title="Add server" aria-expanded={showServerForm} disabled={busy || addingServer} onclick={() => { showServerForm = !showServerForm; serverError = ''; }}>+</button>{/if}
 			</div>
 			<p class="server-status" aria-live="polite">
 				<span class="connection-status" class:available={workspace.connection === 'available'} class:unavailable={workspace.connection === 'unavailable'} class:incompatible={workspace.connection === 'incompatible'}>
 					{connectionLabel[workspace.connection]}
 				</span>
-				<span class="server-address">{workspace.server}</span>
+				<span class="server-address">{page.data.desktopApi ?? workspace.server}</span>
 			</p>
+			{#if page.data.desktop}<p class="muted">Use the application's Connection menu to choose another server.</p>{/if}
 			{#if showServerForm}
 				<form class="server-form" aria-label="Add a server" onsubmit={(event) => { event.preventDefault(); void addServer(); }}>
 					<label>Server name <input bind:value={serverName} maxlength="64" required /></label>

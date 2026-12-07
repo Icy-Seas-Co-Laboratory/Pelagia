@@ -33,6 +33,11 @@ if APIRouter is not None:
     from ...services.pipeline import PipelineService
     from ...processing.codec_registry import normalize_image_encoding
     from ._common import as_response, get_context, get_repository
+    from ._import_paths import (
+        configured_import_roots as _configured_import_roots,
+        is_relative_to as _is_relative_to,
+        resolve_allowed_import_path as _resolve_allowed_import_path,
+    )
 
     def _canonical_ingestion_metadata(value: dict[str, Any] | None) -> dict[str, Any]:
         metadata = dict(value or {})
@@ -202,41 +207,6 @@ if APIRouter is not None:
         roi_encoding: str | None = None
 
     router = APIRouter(prefix="/ingestion", tags=["ingestion"])
-
-    def _is_relative_to(path: Path, root: Path) -> bool:
-        try:
-            path.relative_to(root)
-            return True
-        except ValueError:
-            return False
-
-    def _configured_import_roots(request: Request) -> list[Path]:
-        config = request.app.state.context.config
-        browser = config.file_browser
-        roots = [browser.root_path_import_dir, *browser.allowed_root_paths]
-        resolved: list[Path] = []
-        seen: set[str] = set()
-        for root in roots:
-            path = Path(root).expanduser().resolve()
-            key = str(path)
-            if key in seen:
-                continue
-            seen.add(key)
-            resolved.append(path)
-        return resolved
-
-    def _resolve_allowed_import_path(request: Request, source_path: str) -> Path:
-        resolved = Path(source_path).expanduser().resolve()
-        roots = _configured_import_roots(request)
-        if not roots:
-            return resolved
-        for root in roots:
-            if resolved == root or _is_relative_to(resolved, root):
-                return resolved
-        raise HTTPException(
-            status_code=403,
-            detail="Source path is outside the configured import roots.",
-        )
 
     def _checksum_for_asset(path: Path, *, compute_checksum: bool, provided_checksum: str | None = None) -> tuple[str, str]:
         if provided_checksum:

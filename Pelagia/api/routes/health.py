@@ -20,6 +20,11 @@ if APIRouter is not None:
             "kvstore_configured": bool(context._project_kvstores),
         }
 
+    @router.get("/ready")
+    def get_ready(request: Request) -> dict:
+        """Loopback-ready response used by the owned desktop supervisor."""
+        return get_health(request)
+
     @router.get("/postgres")
     def get_postgres_health(request: Request) -> dict:
         try:

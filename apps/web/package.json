@@ -10,10 +10,13 @@
     "dev": "vite dev",
     "build": "vite build",
     "test:beta": "playwright test --config playwright.config.ts",
+    "test:api-client": "playwright test --config playwright-unit.config.ts",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
-    "@pelagia/api-client": "0.1.0"
+    "@pelagia/api-client": "0.1.0",
+    "@tauri-apps/api": "2.13.0",
+    "@pelagia/desktop-ui": "0.1.0"
   },
   "devDependencies": {
     "@opentelemetry/api": "1.10.0",

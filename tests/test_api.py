@@ -1473,7 +1473,7 @@ def test_registry_transfer_routes_require_project_access(tmp_path):
     assert not (tmp_path / "registry-uploads").exists()
 
 
-def test_registry_upload_paths_are_user_and_project_scoped(tmp_path):
+def test_registry_upload_paths_are_user_and_project_scoped(tmp_path, monkeypatch):
     client, _, _ = make_client(auth_enabled=True)
     client.app.state.config.file_browser.root_path_import_dir = tmp_path
     owner = auth_headers(client, username="admin")
@@ -1486,6 +1486,46 @@ def test_registry_upload_paths_are_user_and_project_scoped(tmp_path):
     shared.write_bytes(b"shared")
     alias = tmp_path / "alias.sqlite"
     alias.symlink_to(path)
+    escaped = path.parent / "escaped.sqlite"
+    escaped.symlink_to(shared)
+    preview_route = "/v2/roi-interchange/imports/preview"
+    submit_route = "/v2/roi-interchange/imports"
+    preview_body = {"source_path": str(path)}
+    submit_body = {
+        **preview_body,
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "source_sha256": "0" * 64,
+        "collection_name": "Uploaded collection",
+    }
+    # The owner's upload passes admission and reaches scientific validation;
+    # this tiny header-only fixture is intentionally not a complete archive.
+    assert client.post(preview_route, headers=owner, json=preview_body).status_code == 422
+    submitted = []
+
+    def submit_import(_self, **options):
+        submitted.append(options)
+        return {"id": "import-1"}, {"id": "job-1"}, "created"
+
+    monkeypatch.setattr(
+        "Pelagia.api.routes.v2_roi_interchange.RoiInterchangeRepository.submit_import",
+        submit_import,
+    )
+    assert client.post(submit_route, headers=owner, json=submit_body).status_code == 202
+    assert submitted[0]["source_path"] == str(path.resolve())
+    assert submitted[0]["project_id"] == "project-1"
+    assert client.post(
+        preview_route, headers=owner, json={"source_path": str(shared)}
+    ).status_code == 422
+    assert client.post(
+        preview_route, headers=owner, json={"source_path": str(escaped)}
+    ).status_code == 403
+    assert client.post(
+        preview_route, headers=owner, json={"source_path": str(alias)}
+    ).status_code == 403
+    dotted = path.parent / ".." / path.parent.name / path.name
+    assert client.post(
+        preview_route, headers=owner, json={"source_path": str(dotted)}
+    ).status_code == 403
     for headers in (other_user, other_project):
         for stage in (PipelineStage.REGISTRY_LOAD, PipelineStage.REGISTRY_EXPORT, PipelineStage.REGISTRY_GENERATE):
             assert client.post("/jobs", headers=headers, json={"stage": stage.value,
@@ -1500,6 +1540,16 @@ def test_registry_upload_paths_are_user_and_project_scoped(tmp_path):
         assert "shared.sqlite" in [entry["name"] for entry in listing["entries"]]
         assert "alias.sqlite" not in [entry["name"] for entry in listing["entries"]]
         assert client.post("/registry/dataset/open", headers=headers, json={"path": str(alias)}).status_code == 403
+        assert client.post(preview_route, headers=headers, json=preview_body).status_code == 403
+        assert client.post(submit_route, headers=headers, json=submit_body).status_code == 403
+        assert client.post(
+            preview_route, headers=headers, json={"source_path": str(alias)}
+        ).status_code == 403
+        # Ordinary configured-root sources remain explicitly shared.
+        assert client.post(
+            preview_route, headers=headers, json={"source_path": str(shared)}
+        ).status_code == 422
+    assert len(submitted) == 1
     assert client.get("/registry/files", headers=owner, params={"path": str(path.parent)}).json()["entries"][0]["name"] == path.name
 
 

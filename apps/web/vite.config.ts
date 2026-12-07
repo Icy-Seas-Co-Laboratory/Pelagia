@@ -8,8 +8,19 @@ const stateDir = process.env.PELAGIA_WEB_STATE_DIR;
 
 export default defineConfig({
   cacheDir: stateDir ? join(stateDir, 'vite') : undefined,
+  ssr: { noExternal: ['@tauri-apps/api', '@pelagia/desktop-ui'] },
   plugins: [sveltekit({
     adapter: adapter(), preprocess: vitePreprocess(),
+    csp: process.env.PELAGIA_DESKTOP_BUILD ? {
+      mode: 'auto',
+      directives: {
+        'default-src': ['self'], 'script-src': ['self'], 'style-src': ['self', 'unsafe-inline'],
+        'img-src': ['self', 'data:', 'blob:'], 'font-src': ['self', 'data:'],
+        'connect-src': ['self', 'ipc:', 'http://ipc.localhost'], 'media-src': ['self', 'blob:'],
+        'object-src': ['none'], 'frame-src': ['none'], 'frame-ancestors': ['none'],
+        'base-uri': ['self'], 'form-action': ['self']
+      }
+    } : undefined,
     outDir: stateDir ? join(stateDir, 'svelte-kit') : undefined,
   })],
   server: {

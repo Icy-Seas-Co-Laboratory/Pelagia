@@ -12,6 +12,7 @@
 	import TableSortButton from '../../../../lib/workbench/TableSortButton.svelte';
 	import WorkspaceRail from '../../../../lib/workbench/WorkspaceRail.svelte';
 	import type { TableColumn, TableSettings } from '../../../../lib/workbench/tablePreferences';
+	import { saveDownload } from '../../../../lib/downloads';
 
 	type Export = { id: string; status: string; created_at: string; artifact_size_bytes?: number | null };
 	type Scope = 'generation' | 'selected';
@@ -111,18 +112,15 @@
 		downloading = target;
 		failure = null;
 		try {
-			const archive = target.selection
-				? await client.selectedGeometryExport(target.generation, target.selection, signal)
-				: await client.geometryExport(target.generation, signal);
-			if (signal.aborted || target !== intent) return;
-			const url = URL.createObjectURL(archive);
-			const link = document.createElement('a');
-			link.href = url;
-			link.download = `refinement-${target.generation}${target.selection ? '-selected' : ''}.zip`;
-			link.click();
-			setTimeout(() => URL.revokeObjectURL(url), 1_000);
+			await saveDownload(`refinement-${target.generation}${target.selection ? '-selected' : ''}.zip`, signal, async (active) => {
+				const archive = target.selection
+					? await client.selectedGeometryExportResponse(target.generation, target.selection, active)
+					: await client.geometryExportResponse(target.generation, active);
+				if (active.aborted || target !== intent) throw new DOMException('Selection changed.', 'AbortError');
+				return archive;
+			});
 		} catch (reason) {
-			if (!signal.aborted) failure = { intent: target, message: reason instanceof Error ? reason.message : 'Download failed.' };
+			if (!signal.aborted && (!(reason instanceof DOMException) || reason.name !== 'AbortError')) failure = { intent: target, message: reason instanceof Error ? reason.message : 'Download failed.' };
 		} finally { if (!signal.aborted && downloading === target) downloading = null; }
 	}
 

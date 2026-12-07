@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pelagia Client",
+  "version": "0.1.0",
+  "identifier": "org.pelagia.client",
+  "build": {
+    "frontendDist": "../frontend",
+    "beforeDevCommand": "node ../../scripts/prepare_desktop_client.mjs --development",
+    "beforeBuildCommand": "node ../../scripts/prepare_desktop_client.mjs"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{"label":"settings","title":"Pelagia Client · Connection","width":660,"height":650,"minWidth":400,"minHeight":500}],
+    "security": {"csp":"default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:"}
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": {"resources/":"resources/"},
+    "category": "Education",
+    "shortDescription": "Connect to local and remote Pelagia scientific workspaces",
+    "macOS": {"minimumSystemVersion":"13.5", "infoPlist":"Info.plist"},
+    "windows": {"nsis":{"displayLanguageSelector":true}},
+    "linux": {"deb":{},"appimage":{}}
+  }
+}

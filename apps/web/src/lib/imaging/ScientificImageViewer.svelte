@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { validScientificViewport, type ScientificImageViewport, type SourceBounds } from './viewport';
+	import { saveBlob } from '../downloads';
 
 	type ImageKind = 'roi' | 'mask';
 	type Point = { x: number; y: number };
@@ -88,6 +89,7 @@
 	let maskImage = $state<Blob | null>(null);
 	let maskStatus = $state<string | null>(null);
 	let downloadError = $state<string | null>(null);
+	let downloadOperation: AbortController | undefined;
 	let loading = $state(true);
 	let failure = $state<string | null>(null);
 	let sourceWidth = $state(0);
@@ -160,6 +162,7 @@
 	});
 
 	onDestroy(() => {
+		downloadOperation?.abort();
 		for (const url of displayedObjectUrls) URL.revokeObjectURL(url);
 		displayedObjectUrls.clear();
 	});
@@ -213,6 +216,7 @@
 				retireDisplayedUrl(retired);
 			}
 			if (changedInput) {
+				downloadOperation?.abort();
 				const retiredImage = imageUrl;
 				const retiredMask = maskUrl;
 				imageUrl = null; maskUrl = null;
@@ -545,24 +549,24 @@
 	}
 
 	function closeFinished() {
+		downloadOperation?.abort();
 		onclose?.();
 		queueMicrotask(() => sourceAction?.focus());
 	}
 
 	async function download(kind: ImageKind | 'annotated' | 'masked') {
 		const id = observationId;
+		downloadOperation?.abort();
+		const operation = new AbortController();
+		downloadOperation = operation;
 		downloadError = null;
 		try {
 			const blob = kind === 'roi' ? original : kind === 'mask' ? maskImage : await composeImage(kind);
 			if (id !== observationId) return;
 			if (!blob) throw new Error('Image unavailable');
-			const anchor = document.createElement('a');
-			anchor.href = URL.createObjectURL(blob);
-			anchor.download = `pelagia-${safeName(id)}-${kind}.png`;
-			anchor.click();
-			setTimeout(() => URL.revokeObjectURL(anchor.href), 1_000);
-		} catch {
-			if (id === observationId) downloadError = 'Unable to prepare this image download.';
+			await saveBlob(`pelagia-${safeName(id)}-${kind}.png`, blob, operation.signal);
+		} catch (reason) {
+			if (id === observationId && !operation.signal.aborted && (!(reason instanceof DOMException) || reason.name !== 'AbortError')) downloadError = 'Unable to save this image download.';
 		}
 	}
 

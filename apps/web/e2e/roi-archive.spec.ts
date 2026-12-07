@@ -34,6 +34,23 @@ async function importRois(page: Page, projectKey: string, sourcePath: string, co
 	await expect(page.getByText(/3 matching ROIs/)).toBeVisible();
 }
 
+test('ROI archive picker stages a server-owned SQLite path without queueing an import', async ({ page }) => {
+	test.setTimeout(60_000);
+	await page.goto('/');
+	await page.getByLabel('Username').fill('review-visual-admin');
+	await page.getByLabel('Password').fill('fixture-password');
+	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
+	await page.goto(`/projects/${project}/import/archive`);
+	const dialog = page.getByRole('region', { name: 'Image archive import', exact: true });
+	await dialog.getByLabel('SQLite archive from this computer').setInputFiles(source!);
+	await expect(dialog.getByText(/From this computer/i)).toBeVisible();
+	await dialog.getByRole('button', { name: 'Upload to this project', exact: true }).click();
+	const serverPath = dialog.getByLabel('ROI dataset server path');
+	await expect(serverPath).toHaveValue(/registry-uploads/, { timeout: 45_000 });
+	await expect(dialog.getByRole('button', { name: 'Queue ROI import', exact: true })).toHaveCount(0);
+});
+
 test('ROI archive imports through Collections and exports a trainable roundtrip', async ({ page }) => {
 	test.setTimeout(120_000);
 	await page.setViewportSize({ width: 1440, height: 900 });

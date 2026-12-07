@@ -1,0 +1,7 @@
+.pelagia-confirmation { width: min(32rem, calc(100% - 2rem)); box-sizing: border-box; padding: 1.25rem; border: 1px solid var(--wb-divider, #cad9d5); border-radius: var(--wb-radius-overlay, 8px); color: var(--wb-text, #17332f); background: var(--wb-surface, #fff); font: inherit; box-shadow: 0 1rem 4rem #071c2440; }
+.pelagia-confirmation::backdrop { background: #071c2470; }
+.pelagia-confirmation h2 { margin: 0 0 .75rem; font-size: var(--wb-font-heading, 1rem); }
+.pelagia-confirmation p { white-space: pre-wrap; line-height: 1.5; }
+.pelagia-confirmation > div { display: flex; justify-content: flex-end; gap: .75rem; margin-top: 1.25rem; }
+.pelagia-confirmation button { min-height: var(--wb-control-standard, 2.5rem); padding: .5rem 1rem; font: inherit; cursor: pointer; }
+.pelagia-confirmation button:focus-visible { outline: 2px solid var(--wb-accent, #276cba); outline-offset: 3px; }

@@ -233,7 +233,9 @@ function createWorkspace(directory: ServerEntry[]) {
 			connections[url] = 'unknown';
 			const options: RequestInit = {
 				signal: AbortSignal.any([scope, AbortSignal.timeout(3_000)]),
-				redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer'
+				// The same-origin gateway requires its private session even before
+				// API login. Cookies are still omitted for external server probes.
+				redirect: 'error', credentials: url === '/api' ? 'same-origin' : 'omit', cache: 'no-store', referrerPolicy: 'no-referrer'
 			};
 			try {
 				const [health, capabilities] = await Promise.all([

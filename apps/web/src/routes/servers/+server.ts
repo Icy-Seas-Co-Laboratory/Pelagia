@@ -4,6 +4,9 @@ import { readServerEntries, serverDirectory, SERVER_DIRECTORY_COOKIE } from '#li
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ cookies, request, url }) => {
+  if (process.env.PELAGIA_DESKTOP_SECRET) {
+    return json({ message: 'Use the desktop Connection menu to choose another API.' }, { status: 409 });
+  }
   if (request.headers.get('origin') !== url.origin) {
     return json({ message: 'Add servers from the Pelagia sign-in page.' }, { status: 403 });
   }

@@ -1868,6 +1868,36 @@ if typer is not None:
         row = context.repository.request_worker_shutdown(worker_id, reason=reason)
         typer.echo(json.dumps(json_ready(row or {"worker_id": worker_id, "found": False}), indent=2, sort_keys=True))
 
+    @app.command("worker_resume")
+    def worker_resume(
+        worker_id: str,
+        stages: Optional[str] = None,
+        database_dsn: Optional[str] = None,
+        schema: Optional[str] = None,
+    ) -> None:
+        """Clear a prior durable stop before a fixed supervisor starts a worker."""
+
+        config = CoreConfig.load()
+        if database_dsn is not None:
+            config.database.dsn = database_dsn
+        if schema is not None:
+            config.database.schema_name = schema
+        configure_core_logging(config)
+        context = AppContext.from_config(config)
+        try:
+            if context.repository is None:
+                raise RuntimeError("A PostgresRepository is required to resume a worker.")
+            capabilities = [stage.strip() for stage in (stages or "").split(",") if stage.strip()]
+            row = context.repository.touch_worker(
+                worker_id,
+                status="starting",
+                capabilities=capabilities,
+                shutdown_requested=False,
+            )
+        finally:
+            context.close()
+        typer.echo(json.dumps(json_ready(row), indent=2, sort_keys=True))
+
     def main() -> None:
         app()
 else:

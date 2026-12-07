@@ -65,7 +65,7 @@
 		const client = workspace.client, current = artifact;
 		if (!client || !current) return;
 		busy = true; error = '';
-		try { await downloadResponse(`${current.name}.sqlite`, workspace.signal, () => client.roiTrainingArchiveResponse(current.id, workspace.signal)); }
+		try { await downloadResponse(`${current.name}.sqlite`, workspace.signal, (active) => client.roiTrainingArchiveResponse(current.id, active)); }
 		catch (reason) { if (!workspace.signal.aborted && (!(reason instanceof DOMException) || reason.name !== 'AbortError')) error = reason instanceof Error ? reason.message : 'Training download failed.'; }
 		finally { if (!workspace.signal.aborted) busy = false; }
 	}
