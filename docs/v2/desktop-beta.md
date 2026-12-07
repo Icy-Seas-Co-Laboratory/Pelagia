@@ -6,9 +6,10 @@ and private ML environment. These sibling-checkout links are local development
 links; each repository builds independently.
 
 The desktop implementation is under active validation. Native macOS app bundles
-have been built and exercised; Windows/Linux build jobs are defined but have
-not been executed from this working tree. Do not describe those targets, GPU
-support, or the complete acceptance matrix as tested until their evidence exists.
+have been exercised, and all three applications pass their Windows, macOS and
+Linux build matrices. Windows jobs also pass fresh installed-app launch and
+data-retaining uninstall checks. Broader scientific workflows, GPU execution
+and the complete acceptance matrix remain unqualified.
 Final local artifact paths, hashes, and validation results are recorded in
 [the development handoff](desktop-validation-2026-12-06.md).
 
@@ -168,8 +169,9 @@ build environment. The workflow pins a contracts source commit and allows an
 explicit replacement commit at dispatch time.
 
 Artifacts are development/beta builds unless release signing is configured.
-Distribution signing/notarization and clean-host installer checks are separate
-acceptance gates; no signing credentials are stored in the repositories.
+Use the [macOS distribution signing guide](desktop-macos-signing.md) for the
+explicit app-then-DMG notarization procedure. Distribution signing and clean-host
+acceptance are separate gates; no signing credentials are stored in the repositories.
 
 ## Verification and release gates
 
@@ -222,9 +224,10 @@ a targeted comparison reproduced all three at both the original baseline
 `aa028ec0c52d` and desktop review `e2ab01f2abdc`. The ML tests omit the dedicated
 evidence consumer, and the codec test constructs an invalid configuration
 before reaching its intended check. The unchanged failures are not hidden by
-the focused desktop checks. Windows/Linux
-jobs, signing, clean-host install/removal, reboot recovery and the complete
-scientific acceptance matrix remain open.
+the focused desktop checks. Cross-platform CI and Windows basic installed launch
+checks now pass. Distribution signing, clean-host macOS/Linux install/removal,
+reboot recovery and the complete scientific acceptance matrix are tracked in
+the current validation record.
 
 Before promoting any target, run the [plan's acceptance matrix](desktop-applications-plan.md#acceptance-matrix):
 real imagery in both themes, worker/inference drain and crash/reboot recovery,

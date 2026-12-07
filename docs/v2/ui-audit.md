@@ -35,7 +35,10 @@ import provenance with unknown local identities left null. Client, Server and Or
 native tests have passed on Windows, macOS and Linux. All three pass hosted
 Windows installed-app launch/private-runtime checks and data-retaining uninstall.
 These establish packaging and basic installed-launch evidence; interactive
-platform acceptance remains open. The full scientific
+platform acceptance remains open. Final macOS Server and Client installers are
+Developer ID signed, notarized and stapled; the signed Server additionally
+passes LLVM/Numba, PNG/OpenCV and FAISS CPU probes without changing its seal.
+The full scientific
 workflow matrix remains open. Existing
 browser acceptance does not establish packaged-WebView parity, native file and
 session behavior, or daemon lifecycle correctness. Review remains the visual
