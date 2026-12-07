@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
@@ -34,6 +35,40 @@ def request(url: str, token: str, payload: dict | None = None, method: str = "GE
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     with urlopen(Request(url, data=data, method=method, headers=headers), timeout=10) as response:  # noqa: S310 -- disposable loopback only
         return json.loads(response.read())
+
+
+def start_idle_sse(url: str, token: str) -> tuple[threading.Thread, threading.Event, dict, dict]:
+    """Open an authenticated response whose first event is intentionally 30s away."""
+
+    opened = threading.Event()
+    result: dict = {}
+    holder: dict = {}
+
+    def consume() -> None:
+        started = time.monotonic()
+        try:
+            incoming = urlopen(  # noqa: S310 -- disposable loopback only
+                Request(url, headers={"Authorization": f"Bearer {token}"}),
+                timeout=45,
+            )
+            holder["response"] = incoming
+            result["status"] = incoming.status
+            opened.set()
+            with incoming:
+                result["body"] = incoming.read().decode("utf-8", errors="replace")
+        except Exception as exc:  # Client-side closure is evidence, retained by type only.
+            result["error_type"] = type(exc).__name__
+            opened.set()
+        finally:
+            result["elapsed_seconds"] = round(time.monotonic() - started, 3)
+
+    thread = threading.Thread(target=consume, name="idle-sse-client", daemon=True)
+    thread.start()
+    if not opened.wait(timeout=15):
+        raise RuntimeError("idle SSE response did not open")
+    if result.get("status") != 200:
+        raise RuntimeError(f"idle SSE response failed before shutdown: {result}")
+    return thread, opened, result, holder
 
 
 def ownership_snapshot(state_path: Path) -> list[dict]:
@@ -95,6 +130,9 @@ def main() -> None:
     retain_fixture = False
     success = False
     owned_before_stop: list[dict] = []
+    sse_thread: threading.Thread | None = None
+    sse_result: dict = {}
+    sse_holder: dict = {}
     try:
         run(["initdb", "-D", str(postgres), "--username", "pelagia_smoke", "--auth", "trust", "--no-locale", "--encoding=UTF8"])
         run(["pg_ctl", "-D", str(postgres), "-l", str(pg_log), "-o", f"-c listen_addresses='' -c unix_socket_directories='{root}' -p 55432", "-w", "start"])
@@ -136,6 +174,13 @@ def main() -> None:
             while time.monotonic() < deadline and not release_file.exists(): time.sleep(.25)
         request(f"http://127.0.0.1:{api_port}/v2/administration/workers/{worker['worker_id']}/stop", bearer, {"reason": "smoke"}, "POST")
         run([str(python), "-m", "Pelagia.desktop", "--config", str(runtime), "drain"], cwd=root, env=fixture_env, timeout=90)
+        # Hold a real authenticated, project-scoped request across ordinary
+        # shutdown.  The cursor is deliberately beyond all existing events,
+        # so only the endpoint's 30-second heartbeat could complete it.
+        sse_thread, _, sse_result, sse_holder = start_idle_sse(
+            f"http://127.0.0.1:{api_port}/jobs/stream?after_id=9007199254740991&wait_seconds=30",
+            bearer,
+        )
         owned_before_stop = ownership_snapshot(state / "runtime.json")
         if not owned_before_stop:
             raise RuntimeError("runtime ownership ledger was unavailable before stop")
@@ -146,6 +191,13 @@ def main() -> None:
         survivors = live_owned_records(python, owned_before_stop, cwd=root, env=fixture_env)
         if survivors:
             raise RuntimeError(f"ordinary runtime stop left owned processes alive: {survivors}")
+        sse_thread.join(timeout=15)
+        if sse_thread.is_alive():
+            raise RuntimeError("idle SSE transport remained open after ordinary runtime stop")
+        if sse_result.get("elapsed_seconds", 60) >= 20:
+            raise RuntimeError(f"idle SSE transport was not bounded by HTTP shutdown: {sse_result}")
+        if sse_result.get("body") not in (None, ""):
+            raise RuntimeError(f"idle SSE unexpectedly completed normally during shutdown: {sse_result}")
         # A cooperative drain must not leave durable shutdown flags that poison
         # the next instance. Restart the identical runtime and prove its fixed
         # worker reaches a fresh idle heartbeat before exercising force-stop.
@@ -180,6 +232,11 @@ def main() -> None:
         if survivors: raise RuntimeError(f"force runtime stop left owned processes alive: {survivors}")
         success = True
     finally:
+        response = sse_holder.get("response")
+        if response is not None:
+            response.close()
+        if sse_thread is not None and sse_thread.is_alive():
+            sse_thread.join(timeout=2)
         if runtime and runtime.exists():
             cleanup_snapshot = ownership_snapshot(state / "runtime.json") or owned_before_stop
             cleanup = subprocess.run([str(python), "-m", "Pelagia.desktop", "--config", str(runtime), "stop", "--drain-seconds", "0", "--force"], cwd=root, env=locals().get("fixture_env", env if "env" in locals() else os.environ), check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -215,7 +272,7 @@ def main() -> None:
             shutil.rmtree(root, ignore_errors=True)
     if not success or retain_fixture:
         raise SystemExit("desktop stack smoke did not complete safe cleanup")
-    print(json.dumps({"passed": True, "root": str(root), "cleaned": True}))
+    print(json.dumps({"passed": True, "root": str(root), "cleaned": True, "sse_shutdown": sse_result}))
 
 
 if __name__ == "__main__": main()

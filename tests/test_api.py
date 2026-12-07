@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1572,6 +1573,41 @@ def test_registry_download_scopes_snapshot_and_removes_temporary_file(monkeypatc
     assert captured["project_id"] == "project-1"
     assert captured["owner_username"] == "dev"
     assert not captured["destination"].exists()
+
+
+def test_registry_download_removes_snapshot_when_http_shutdown_cancels_send(tmp_path):
+    from Pelagia.api.routes.registry import _TemporaryFileResponse
+
+    snapshot = tmp_path / "snapshot.sqlite"
+    snapshot.write_bytes(b"portable snapshot")
+    response = _TemporaryFileResponse(snapshot)
+
+    async def canceled_transfer() -> None:
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                raise asyncio.CancelledError
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/registry/dataset/download",
+            "raw_path": b"/registry/dataset/download",
+            "root_path": "",
+            "scheme": "http",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 2),
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+        }
+        with pytest.raises(asyncio.CancelledError):
+            await response(scope, receive, send)
+
+    asyncio.run(canceled_transfer())
+    assert not snapshot.exists()
 
 
 def test_registry_download_cleans_failed_snapshot(monkeypatch):

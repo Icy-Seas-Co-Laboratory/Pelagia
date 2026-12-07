@@ -31,6 +31,10 @@ class DesktopRuntimeError(RuntimeError):
 
 _PROFILES = {"cpu", "ml"}
 _STAGES = {stage.value for stage in PipelineStage} - {PipelineStage.INTERCHANGE_CREATE.value}
+# HTTP requests drain before application lifespan shutdown.  Keep this below
+# the supervisor's 10-second child termination budget so an idle bounded SSE
+# or download cannot make an otherwise cooperative runtime stop look failed.
+_API_GRACEFUL_SHUTDOWN_SECONDS = 5
 
 
 def _absolute_path(value: object, name: str) -> Path:
@@ -456,7 +460,25 @@ class RuntimeSupervisor:
                     created["skerry"] = services["skerry"]
                     self._write_state(state)
                 if self.config.api.enabled and not _is_same_process(services.get("api", {})):
-                    services["api"] = self._start_child("api", [str(self.config.python), "-m", "uvicorn", "Pelagia.api.app:create_app", "--factory", "--host", self.config.api.host, "--port", str(self.config.api.port), "--workers", "1"], environment)
+                    services["api"] = self._start_child(
+                        "api",
+                        [
+                            str(self.config.python),
+                            "-m",
+                            "uvicorn",
+                            "Pelagia.api.app:create_app",
+                            "--factory",
+                            "--host",
+                            self.config.api.host,
+                            "--port",
+                            str(self.config.api.port),
+                            "--workers",
+                            "1",
+                            "--timeout-graceful-shutdown",
+                            str(_API_GRACEFUL_SHUTDOWN_SECONDS),
+                        ],
+                        environment,
+                    )
                     created["api"] = services["api"]
                     self._write_state(state)
                     self._wait_for_api(services["api"])

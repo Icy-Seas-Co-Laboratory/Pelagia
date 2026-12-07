@@ -13,7 +13,6 @@ from typing import Any, Literal
 try:
     from fastapi import APIRouter, HTTPException, Query, Request, Response
     from fastapi.responses import FileResponse
-    from starlette.background import BackgroundTask
     from pydantic import BaseModel, Field
 except ImportError:  # pragma: no cover
     APIRouter = None  # type: ignore
@@ -34,6 +33,15 @@ if APIRouter is not None:
         resolve_allowed_import_path,
     )
     from ...domain import PipelineStage
+
+    class _TemporaryFileResponse(FileResponse):
+        """Remove a generated snapshot even when server shutdown cancels I/O."""
+
+        async def __call__(self, scope, receive, send) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                Path(self.path).unlink(missing_ok=True)
 
     router = APIRouter(prefix="/registry", tags=["registry"])
 
@@ -251,9 +259,8 @@ if APIRouter is not None:
             if isinstance(exc, RegistryTransferError):
                 raise translated_error(exc) from exc
             raise
-        return FileResponse(destination, media_type="application/vnd.sqlite3", filename="pelagia-registry.sqlite",
-                            headers={"Cache-Control": "no-store"},
-                            background=BackgroundTask(destination.unlink, missing_ok=True))
+        return _TemporaryFileResponse(destination, media_type="application/vnd.sqlite3", filename="pelagia-registry.sqlite",
+                                      headers={"Cache-Control": "no-store"})
 
     @router.post("/dataset/open", status_code=202)
     def open_dataset(request: Request, body: OpenDatasetRequest):

@@ -164,6 +164,31 @@ def test_start_records_only_fixed_service_shapes_and_stop_reuses_identity(tmp_pa
     assert supervisor._read_state()["services"]["worker:configured:cpu-1"]["birth_token"] == "99:0"
 
 
+def test_api_http_shutdown_is_bounded_inside_supervisor_termination_grace(tmp_path, monkeypatch):
+    supervisor = RuntimeSupervisor(RuntimeConfig.load(_config(
+        tmp_path,
+        api={"host": "127.0.0.1", "port": 8765, "enabled": True},
+    )))
+    recorded: list[str] = []
+
+    def fake_start(_name, command, _environment):
+        recorded.extend(command)
+        return {"pid": 99, "birth_token": "api-live"}
+
+    monkeypatch.setattr(supervisor, "_start_child", fake_start)
+    monkeypatch.setattr(supervisor, "_wait_for_api", lambda _record: None)
+    monkeypatch.setattr(
+        desktop_runtime,
+        "_is_same_process",
+        lambda record: record.get("birth_token") == "api-live",
+    )
+
+    assert supervisor._start_services()["state"] == "running"
+    option = recorded.index("--timeout-graceful-shutdown")
+    assert recorded[option + 1] == "5"
+    assert int(recorded[option + 1]) < 10
+
+
 def test_api_worker_registration_rejects_drain_and_is_not_recreated(tmp_path, monkeypatch):
     supervisor = RuntimeSupervisor(RuntimeConfig.load(_config(tmp_path)))
     supervisor._write_state({"version": 1, "services": {}, "drain_requested": True})
