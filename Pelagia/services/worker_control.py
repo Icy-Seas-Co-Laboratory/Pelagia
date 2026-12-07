@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import Thread
 from typing import Any
 
@@ -26,7 +27,11 @@ class WorkerControlDisabled(WorkerControlError):
 
 def _profiles() -> dict[str, dict[str, Any]]:
     registered = tuple(stage for stage, _handler in default_stage_handlers())
-    cpu = tuple(stage for stage in registered if stage is not PipelineStage.CLASSIFY)
+    # INTERCHANGE_CREATE has a direct handler for compatibility, but it is not
+    # a PostgreSQL ``stage_name`` and therefore cannot be passed to claim_jobs.
+    # Managed profiles must contain only durable queue stage values.
+    non_claimable = {PipelineStage.CLASSIFY, PipelineStage.INTERCHANGE_CREATE}
+    cpu = tuple(stage for stage in registered if stage not in non_claimable)
     return {
         "cpu": {
             "id": "cpu",
@@ -79,7 +84,10 @@ class WorkerControlService:
         return profiles
 
     def _is_online(self, row: dict[str, Any]) -> bool:
-        if row.get("status") in {"stopped", "failed", "exited"}:
+        # ``starting`` is published before Popen so an immediate stop is not
+        # lost. It is not proof the child imported successfully. Readiness
+        # begins only with a heartbeat from the worker loop itself.
+        if row.get("status") not in {"idle", "working", "draining"}:
             return False
         heartbeat = _parse_time(row.get("last_heartbeat"))
         if heartbeat is None:
@@ -101,6 +109,21 @@ class WorkerControlService:
         """Return an OS birth token without invoking a shell or user input."""
 
         try:
+            import psutil
+
+            process = psutil.Process(int(pid))
+            if process.status() == psutil.STATUS_ZOMBIE:
+                return None
+            return f"{int(pid)}:{process.create_time():.6f}"
+        except (ImportError, OSError, ValueError):
+            # ``ps`` is retained for minimal non-Windows installations where
+            # psutil is deliberately unavailable.
+            if os.name == "nt":
+                return None
+        except Exception:  # psutil.Error is not an OSError on all platforms.
+            return None
+
+        try:
             result = subprocess.run(
                 ["ps", "-o", "lstart=", "-p", str(int(pid))],
                 check=False,
@@ -112,6 +135,32 @@ class WorkerControlService:
             return None
         token = result.stdout.strip()
         return token or None
+
+    def _desktop_runtime(self):
+        """Return the inherited desktop supervisor, if this API is owned by one."""
+
+        value = os.environ.get("PELAGIA_DESKTOP_RUNTIME_CONFIG")
+        if not value:
+            return None
+        try:
+            from ..desktop.runtime import RuntimeConfig, RuntimeSupervisor
+
+            return RuntimeSupervisor(RuntimeConfig.load(Path(value)))
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise WorkerControlError("Desktop runtime ownership configuration is invalid.") from exc
+
+    @staticmethod
+    def _stop_unregistered_child(process: subprocess.Popen[bytes]) -> None:
+        """Do not leave an API-created child behind if ledger admission fails."""
+
+        try:
+            process.terminate()
+            process.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                process.kill()
+            except OSError:
+                pass
 
     @classmethod
     def _same_process(cls, row: dict[str, Any]) -> bool:
@@ -208,13 +257,21 @@ class WorkerControlService:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
             close_fds=True,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
-    def _reap(self, worker_id: str, process: subprocess.Popen[bytes]) -> None:
+    def _reap(self, worker_id: str, process: subprocess.Popen[bytes], desktop_runtime: Any = None, birth_token: str | None = None) -> None:
         return_code = process.wait()
         state = "exited" if return_code == 0 else "failed"
         error = None if return_code == 0 else f"Worker process exited with status {return_code}."
         self.store.update(worker_id, state=state, error=error, release=True)
+        if desktop_runtime is not None and birth_token is not None:
+            try:
+                desktop_runtime.release_api_worker(worker_id=worker_id, pid=process.pid, birth_token=birth_token)
+            except RuntimeError:
+                # Reconciliation must never leave the persistent worker slot
+                # reserved merely because the desktop state file is gone.
+                pass
 
     def start(
         self,
@@ -285,13 +342,36 @@ class WorkerControlService:
             )
             raise WorkerControlError("The managed worker process could not be started.") from exc
         token = self._pid_start_token(process.pid)
+        desktop_runtime = None
+        try:
+            desktop_runtime = self._desktop_runtime()
+            if desktop_runtime is not None:
+                if token is None:
+                    raise WorkerControlError("Could not establish an OS identity for the desktop-managed worker.")
+                desktop_runtime.register_api_worker(
+                    worker_id=worker_id,
+                    profile=profile,
+                    stages=stages,
+                    pid=process.pid,
+                    birth_token=token,
+                )
+        except (RuntimeError, WorkerControlError) as exc:
+            self._stop_unregistered_child(process)
+            self.store.update(worker_id, state="failed", error="desktop runtime rejected worker admission", release=True)
+            self.repository.touch_worker(
+                worker_id,
+                status="failed",
+                capabilities=stages,
+                metadata={"managed_by": "pelagia_api", "managed_profile": profile, "request_id": request_id},
+            )
+            raise WorkerControlError("Desktop runtime rejected worker admission.") from exc
         managed = self.store.update(
             worker_id,
             state="starting",
             pid=process.pid,
             pid_start_token=token,
         )
-        Thread(target=self._reap, args=(worker_id, process), daemon=True).start()
+        Thread(target=self._reap, args=(worker_id, process, desktop_runtime, token), daemon=True).start()
         return self._managed_response(managed or reservation, self.repository.get_worker_session(worker_id))
 
     def stop(

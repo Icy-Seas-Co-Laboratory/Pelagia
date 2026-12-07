@@ -26,6 +26,17 @@ async function expectNoHorizontalOverflow(page: Page) {
 	expect(geometry.content).toBeLessThanOrEqual(geometry.viewport + 1);
 }
 
+async function waitForOracleSettings(page: Page) {
+	const dialog = page.getByRole('dialog', { name: 'Oracle Builder' });
+	const baseUrl = dialog.getByLabel('Base URL');
+	await expect(baseUrl).toBeVisible();
+	await expect(baseUrl).toHaveValue('http://oracle-draft.test');
+	await expect(dialog.getByText('Loading settings…', { exact: true })).toHaveCount(0);
+	await dialog.locator('details').evaluate((details) => { (details as HTMLDetailsElement).open = true; });
+	await expect(dialog.getByText('32.0 MiB')).toBeVisible();
+	return dialog;
+}
+
 test('system administrators can safely control workers and Oracle Builder settings', async ({ page }) => {
 	const requests: { start?: Record<string, unknown>; stop?: Record<string, unknown>; test?: Record<string, unknown>; saves: Record<string, unknown>[] } = { saves: [] };
 	const workers = [
@@ -66,6 +77,7 @@ test('system administrators can safely control workers and Oracle Builder settin
 	await page.getByLabel('Password').fill('fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
+	await page.waitForURL(/\/projects\//);
 	await page.goto('/administration');
 	await setTheme(page, 'light');
 
@@ -91,6 +103,7 @@ test('system administrators can safely control workers and Oracle Builder settin
 	await page.getByRole('button', { name: 'Configure', exact: true }).click();
 	const dialog = page.getByRole('dialog', { name: 'Oracle Builder' });
 	await expect(dialog.getByPlaceholder('Saved token')).toHaveValue('');
+	await dialog.locator('summary').click();
 	await expect(dialog.getByText('32.0 MiB')).toBeVisible();
 	await dialog.getByLabel('Base URL').fill('http://oracle-draft.test');
 	await dialog.getByRole('button', { name: 'Test connection', exact: true }).click();
@@ -113,13 +126,19 @@ test('system administrators can safely control workers and Oracle Builder settin
 	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 	await setTheme(page, 'dark');
 	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.getByRole('button', { name: 'Configure', exact: true }).click();
+	await waitForOracleSettings(page);
 	await expectNoHorizontalOverflow(page);
 	await capture(page, 'admin-runtime-settings-dark-1280x800');
 	await page.setViewportSize({ width: 390, height: 820 });
-	await page.getByRole('button', { name: 'Configure', exact: true }).click();
-	await expect(dialog).toBeVisible();
+	await waitForOracleSettings(page);
 	await expectNoHorizontalOverflow(page);
 	await capture(page, 'admin-runtime-settings-dark-390x820');
+	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+	await nav.getByRole('button', { name: 'Workers', exact: true }).click();
+	await expect(page.getByRole('table')).toContainText('worker-1');
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'admin-runtime-workers-dark-390x820');
 });
 
 test('project managers do not receive system worker or Oracle controls', async ({ page }) => {
@@ -128,6 +147,7 @@ test('project managers do not receive system worker or Oracle controls', async (
 	await page.getByLabel('Password').fill('fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
+	await page.waitForURL(/\/projects\//);
 	await page.goto('/administration');
 	const nav = page.getByRole('navigation', { name: 'Administration sections' });
 	await expect(nav.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();

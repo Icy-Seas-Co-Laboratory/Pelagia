@@ -203,7 +203,7 @@ class OracleConfig:
     base_url: str = "http://127.0.0.1:8110"
     default_mask_model: str = ""
     default_classification_model: str = ""
-    api_token: str | None = None
+    api_token: str | None = field(default=None, repr=False)
     connect_timeout_seconds: float = 5.0
     read_timeout_seconds: float = 120.0
     max_items_per_request: int = 1024

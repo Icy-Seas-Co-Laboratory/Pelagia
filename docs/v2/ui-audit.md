@@ -16,6 +16,37 @@ feature-parity or production-readiness claim. The historical baseline table
 below retains its original `present`/`partial`/`missing` labels and must not be
 read as current status.
 
+## Desktop delivery implementation — 2026-12-06
+
+The [desktop applications plan](desktop-applications-plan.md) defines two implemented
+Tauri surfaces: Pelagia Server (tray and local administration) and Pelagia
+Client (the shared scientific workspace). Both are **incomplete**; the
+[desktop beta guide](desktop-beta.md) records native macOS shell observations
+and automated gateway/control checks. The [development validation](desktop-validation-2026-12-06.md)
+also records native sign-in and project status against disposable PostgreSQL and
+SkerryKV, continued Client operation after manager exit, and byte-verified native
+Markdown download. The current native Save/streaming protocol passed cancellation,
+byte-verified Markdown saving and a sealed Oracle archive with a checksum-verified
+2 MiB payload. Native SQLite selection/upload/inspection and supported PNG ROI
+processing passed: three imported observations rendered in Review, with inspected
+light/dark imagery and a pixel-identical original-size PNG save. Native geometry
+ZIP saving also passed, retaining all three frozen observations and immutable
+import provenance with unknown local identities left null. Client, Server and Oracle CI builds and
+native tests have passed on Windows, macOS and Linux. All three pass hosted
+Windows installed-app launch/private-runtime checks and data-retaining uninstall.
+These establish packaging and basic installed-launch evidence; interactive
+platform acceptance remains open. Final macOS Server and Client installers are
+Developer ID signed, notarized and stapled; the signed Server additionally
+passes LLVM/Numba, PNG/OpenCV and FAISS CPU probes without changing its seal.
+The full scientific
+workflow matrix remains open. Existing
+browser acceptance does not establish packaged-WebView parity, native file and
+session behavior, or daemon lifecycle correctness. Review remains the visual
+reference; acceptance must include representative imagery, both themes,
+keyboard/focus, viewport checks, and the unchanged scientific API contracts.
+Oracle Builder's separate application is implemented in its own repository and is
+not a replacement for a Pelagia workspace mode.
+
 ## Review implementation acceptance — 2026-12-04
 
 The [delivery record](review-delivery-2026-12-04.md) records the implemented

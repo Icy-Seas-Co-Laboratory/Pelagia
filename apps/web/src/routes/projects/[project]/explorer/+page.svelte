@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { confirmAction } from '../../../../lib/confirmation';
 	import { page } from '$app/state';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
 	import WorkspaceRail from '../../../../lib/workbench/WorkspaceRail.svelte';
@@ -256,7 +257,14 @@
 	function stageEnabledFor(configuration: ExplorerConfiguration, stage: ExplorerStage): boolean { return stage === 'source' || (stage === 'ml_evidence' ? Boolean(configuration.settings.roi_refinement) : Boolean(configuration.settings[stage])); }
 	function stageEnabled(stage: ExplorerStage): boolean { return Boolean(activeConfiguration && stageEnabledFor(activeConfiguration, stage)); }
 	function enableStage(stage: ExplorerStage): void { if (!activeConfiguration || stage === 'source' || stage === 'ml_evidence') return; const defaults = plain(initialPresetSettings(capabilities)[stage] ?? {}); if (stage === 'preprocessing') delete defaults.correction_mode; updateConfig(activeConfiguration.id, { settings: { ...activeConfiguration.settings, [stage]: defaults } }); }
-	function disableStage(stage: ExplorerStage): void { if (!activeConfiguration || stage === 'source' || stage === 'ml_evidence') return; if (!window.confirm(`Disable ${stage.replaceAll('_', ' ')}? Downstream settings are preserved, but they will remain unavailable until this stage is enabled again.`)) return; updateConfig(activeConfiguration.id, { settings: { ...activeConfiguration.settings, [stage]: undefined } }); }
+	async function disableStage(stage: ExplorerStage): Promise<void> {
+		const configuration = activeConfiguration;
+		const projectId = workspace.project?.id;
+		if (!configuration || configuration.locked || stage === 'source' || stage === 'ml_evidence') return;
+		if (!await confirmAction(`Disable ${stage.replaceAll('_', ' ')}? Downstream settings are preserved, but they will remain unavailable until this stage is enabled again.`)) return;
+		if (workspace.project?.id !== projectId || activeConfiguration?.id !== configuration.id || activeConfiguration.locked) return;
+		updateConfig(activeConfiguration.id, { settings: { ...activeConfiguration.settings, [stage]: undefined } });
+	}
 	function selectConfig(id: string): void { activeConfigurationId = id; controlsValid = true; if (!comparisonIds.includes(id)) comparisonIds = [...comparisonIds, id]; persist(); }
 	function updateConfig(id: string, update: Partial<ExplorerConfiguration>): void { configurations = configurations.map((item) => item.id === id ? { ...item, ...update } : item); persist(); }
 	function updateSettings(id: string, settings: PresetSettings): void {

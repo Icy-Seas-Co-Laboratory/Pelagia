@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1473,7 +1474,7 @@ def test_registry_transfer_routes_require_project_access(tmp_path):
     assert not (tmp_path / "registry-uploads").exists()
 
 
-def test_registry_upload_paths_are_user_and_project_scoped(tmp_path):
+def test_registry_upload_paths_are_user_and_project_scoped(tmp_path, monkeypatch):
     client, _, _ = make_client(auth_enabled=True)
     client.app.state.config.file_browser.root_path_import_dir = tmp_path
     owner = auth_headers(client, username="admin")
@@ -1486,6 +1487,46 @@ def test_registry_upload_paths_are_user_and_project_scoped(tmp_path):
     shared.write_bytes(b"shared")
     alias = tmp_path / "alias.sqlite"
     alias.symlink_to(path)
+    escaped = path.parent / "escaped.sqlite"
+    escaped.symlink_to(shared)
+    preview_route = "/v2/roi-interchange/imports/preview"
+    submit_route = "/v2/roi-interchange/imports"
+    preview_body = {"source_path": str(path)}
+    submit_body = {
+        **preview_body,
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "source_sha256": "0" * 64,
+        "collection_name": "Uploaded collection",
+    }
+    # The owner's upload passes admission and reaches scientific validation;
+    # this tiny header-only fixture is intentionally not a complete archive.
+    assert client.post(preview_route, headers=owner, json=preview_body).status_code == 422
+    submitted = []
+
+    def submit_import(_self, **options):
+        submitted.append(options)
+        return {"id": "import-1"}, {"id": "job-1"}, "created"
+
+    monkeypatch.setattr(
+        "Pelagia.api.routes.v2_roi_interchange.RoiInterchangeRepository.submit_import",
+        submit_import,
+    )
+    assert client.post(submit_route, headers=owner, json=submit_body).status_code == 202
+    assert submitted[0]["source_path"] == str(path.resolve())
+    assert submitted[0]["project_id"] == "project-1"
+    assert client.post(
+        preview_route, headers=owner, json={"source_path": str(shared)}
+    ).status_code == 422
+    assert client.post(
+        preview_route, headers=owner, json={"source_path": str(escaped)}
+    ).status_code == 403
+    assert client.post(
+        preview_route, headers=owner, json={"source_path": str(alias)}
+    ).status_code == 403
+    dotted = path.parent / ".." / path.parent.name / path.name
+    assert client.post(
+        preview_route, headers=owner, json={"source_path": str(dotted)}
+    ).status_code == 403
     for headers in (other_user, other_project):
         for stage in (PipelineStage.REGISTRY_LOAD, PipelineStage.REGISTRY_EXPORT, PipelineStage.REGISTRY_GENERATE):
             assert client.post("/jobs", headers=headers, json={"stage": stage.value,
@@ -1500,6 +1541,16 @@ def test_registry_upload_paths_are_user_and_project_scoped(tmp_path):
         assert "shared.sqlite" in [entry["name"] for entry in listing["entries"]]
         assert "alias.sqlite" not in [entry["name"] for entry in listing["entries"]]
         assert client.post("/registry/dataset/open", headers=headers, json={"path": str(alias)}).status_code == 403
+        assert client.post(preview_route, headers=headers, json=preview_body).status_code == 403
+        assert client.post(submit_route, headers=headers, json=submit_body).status_code == 403
+        assert client.post(
+            preview_route, headers=headers, json={"source_path": str(alias)}
+        ).status_code == 403
+        # Ordinary configured-root sources remain explicitly shared.
+        assert client.post(
+            preview_route, headers=headers, json={"source_path": str(shared)}
+        ).status_code == 422
+    assert len(submitted) == 1
     assert client.get("/registry/files", headers=owner, params={"path": str(path.parent)}).json()["entries"][0]["name"] == path.name
 
 
@@ -1522,6 +1573,41 @@ def test_registry_download_scopes_snapshot_and_removes_temporary_file(monkeypatc
     assert captured["project_id"] == "project-1"
     assert captured["owner_username"] == "dev"
     assert not captured["destination"].exists()
+
+
+def test_registry_download_removes_snapshot_when_http_shutdown_cancels_send(tmp_path):
+    from Pelagia.api.routes.registry import _TemporaryFileResponse
+
+    snapshot = tmp_path / "snapshot.sqlite"
+    snapshot.write_bytes(b"portable snapshot")
+    response = _TemporaryFileResponse(snapshot)
+
+    async def canceled_transfer() -> None:
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                raise asyncio.CancelledError
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/registry/dataset/download",
+            "raw_path": b"/registry/dataset/download",
+            "root_path": "",
+            "scheme": "http",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 2),
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+        }
+        with pytest.raises(asyncio.CancelledError):
+            await response(scope, receive, send)
+
+    asyncio.run(canceled_transfer())
+    assert not snapshot.exists()
 
 
 def test_registry_download_cleans_failed_snapshot(monkeypatch):
@@ -3941,6 +4027,38 @@ def test_api_lifespan_dispatches_submissions_without_browser_polling(monkeypatch
         assert dispatched.wait(timeout=3), "Durable planning must run without a browser request"
         assert not closed.is_set()
     assert closed.is_set()
+
+
+def test_api_lifespan_closes_context_before_waiting_for_blocked_dispatch(monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+
+    entered = Event()
+    closed = Event()
+    released_by_close = Event()
+    context = SimpleNamespace(
+        repository=SimpleNamespace(claim_processing_submission=lambda **kwargs: None),
+        close=closed.set,
+    )
+
+    class BlockingSubmissionService:
+        def __init__(self, supplied_context):
+            assert supplied_context is context
+
+        def dispatch(self, *, limit):
+            assert limit == 4
+            entered.set()
+            if closed.wait(timeout=2):
+                released_by_close.set()
+            return 0
+
+    monkeypatch.setattr(AppContext, "from_config", classmethod(lambda cls, config: context))
+    monkeypatch.setattr("Pelagia.services.processing_queue.ProcessingSubmissionService", BlockingSubmissionService)
+    with TestClient(create_app(CoreConfig())):
+        assert entered.wait(timeout=1)
+
+    assert closed.is_set()
+    assert released_by_close.is_set()
 
 
 def test_api_create_queue_job_rejects_cross_project_asset():

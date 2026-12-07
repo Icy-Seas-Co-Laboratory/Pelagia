@@ -45,6 +45,7 @@ def test_settings_are_system_admin_only_and_never_return_tokens(postgres_repo, t
     assert response.status_code == 200, response.text
     assert response.json()["has_api_token"] is True
     assert "inherited-secret" not in response.text
+    assert "inherited-secret" not in repr(context.config.oracle)
     assert not InstanceOracleSettings(context.config).path.exists()
 
 

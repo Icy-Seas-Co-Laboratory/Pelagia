@@ -1,12 +1,27 @@
 {
   "name": "pelagia-workspace",
   "private": true,
-  "workspaces": ["packages/*", "apps/*"],
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
+    "desktop:client:prepare": "node scripts/prepare_desktop_client.mjs",
+    "desktop:client:dev": "npm run dev -w @pelagia/desktop-client --",
+    "desktop:client:build": "npm run build -w @pelagia/desktop-client --",
+    "desktop:server:dev": "npm run tauri -w @pelagia/desktop-server -- dev",
+    "desktop:server:build": "npm run tauri -w @pelagia/desktop-server -- build",
+    "desktop:test:gateway": "node --test apps/web/tests/desktop-gateway.integration.mjs",
+    "desktop:test": "node --experimental-strip-types --test apps/web/tests/desktop-session.test.mjs scripts/tests/desktop-staging.test.mjs",
     "contracts:generate": ".venv/bin/python scripts/export_v2_openapi.py && openapi-typescript contracts/pelagia-v2.openapi.json -o packages/api-client/src/generated.ts",
-    "contracts:check": ".venv/bin/python scripts/export_v2_openapi.py --check && openapi-typescript contracts/pelagia-v2.openapi.json -o packages/api-client/src/generated.ts --check"
+    "contracts:check": ".venv/bin/python scripts/export_v2_openapi.py --check && openapi-typescript contracts/pelagia-v2.openapi.json -o packages/api-client/src/generated.ts --check",
+    "desktop:test:confirmation": "node --test apps/web/tests/confirmation.browser.mjs",
+    "desktop:test:login": "node --test apps/web/tests/desktop-login.browser.mjs",
+    "desktop:test:downloads": "node --experimental-strip-types --test apps/web/tests/desktop-download.test.mjs",
+    "desktop:test:download-ui": "node --test apps/web/tests/desktop-download.browser.mjs"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
     "openapi-typescript": "7.10.1",
     "typescript": "5.9.3"
   }

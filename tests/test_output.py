@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import errno
 import json
 import multiprocessing
 from pathlib import Path
+from types import SimpleNamespace
 
 from Pelagia.config import LoggingConfig
+from Pelagia.storage import output as output_module
 from Pelagia.storage.output import OutputStore
 
 
@@ -29,6 +32,44 @@ def test_output_store_assigns_global_ids_and_filters_event_history(tmp_path):
     assert [row["event_type"] for row in store.list_job_events(project_id="p1", after_id=1, ascending=True)] == ["job.progress_updated", "job.completed"]
 
 
+def test_windows_file_lock_retries_contention_without_access_before_lock(tmp_path, monkeypatch):
+    calls: list[tuple[int, int]] = []
+    attempts = 0
+
+    def locking(_descriptor: int, mode: int, count: int) -> None:
+        nonlocal attempts
+        calls.append((mode, count))
+        if mode == 1 and attempts == 0:
+            attempts += 1
+            raise OSError(errno.EACCES, "lock contention")
+
+    windows_locking = SimpleNamespace(LK_NBLCK=1, LK_UNLCK=2, locking=locking)
+    monkeypatch.setattr(output_module.os, "name", "nt")
+    monkeypatch.setattr(output_module, "msvcrt", windows_locking, raising=False)
+    monkeypatch.setattr(output_module.time, "sleep", lambda _seconds: None)
+    path = tmp_path / "journal.lock"
+
+    with path.open("a+b") as handle:
+        assert output_module._acquire_file_lock(handle, blocking=True) is True
+        output_module._release_file_lock(handle)
+
+    assert path.read_bytes() == b""
+    assert calls == [(1, 1), (1, 1), (2, 1)]
+
+
+def test_windows_nonblocking_file_lock_reports_contention(tmp_path, monkeypatch):
+    def locking(_descriptor: int, mode: int, _count: int) -> None:
+        if mode == 1:
+            raise OSError(errno.EACCES, "lock contention")
+
+    windows_locking = SimpleNamespace(LK_NBLCK=1, LK_UNLCK=2, locking=locking)
+    monkeypatch.setattr(output_module.os, "name", "nt")
+    monkeypatch.setattr(output_module, "msvcrt", windows_locking, raising=False)
+
+    with (tmp_path / "journal.lock").open("a+b") as handle:
+        assert output_module._acquire_file_lock(handle, blocking=False) is False
+
+
 def test_output_store_rotates_compresses_and_skips_partial_tail(tmp_path):
     store = _store(tmp_path, max_bytes=120)
     for index in range(4):
@@ -45,7 +86,8 @@ def test_output_store_rotates_compresses_and_skips_partial_tail(tmp_path):
 
 def test_output_store_ignores_temporary_archives_and_snapshot_survives_removal(tmp_path):
     store = _store(tmp_path, max_bytes=120)
-    store.append({"project_id": "p1", "event_type": "first", "message": "x" * 50})
+    store.config.routine_log_retention_days = 10_000
+    store.append({"project_id": "p1", "event_type": "first", "created_at": "2000-01-01T00:00:00+00:00", "message": "x" * 50})
     store.append({"project_id": "p1", "event_type": "second", "message": "x" * 50})
     store.prune()
     archive = next(tmp_path.glob("*.zst"))
@@ -55,8 +97,44 @@ def test_output_store_ignores_temporary_archives_and_snapshot_survives_removal(t
 
     with store._snapshot(("logs",)) as snapshot:
         path, handle, _size, _key, _start = next(item for item in snapshot if item[0].suffix == ".zst")
-        path.unlink()
+        store.config.routine_log_retention_days = 1
+        result = store.prune()
+        if output_module.os.name == "nt":
+            assert not result["deleted"]
+            assert result["errors"]
+            assert path.exists()
+        else:
+            assert result["deleted"] == {"routine_log": 1}
+            assert not result["errors"]
+            assert not path.exists()
         assert [row["event_type"] for row in store._read_handle(path, handle)] == ["first"]
+
+    store.prune()
+    assert not path.exists()
+
+
+def test_output_store_retries_compression_cleanup_after_snapshot_closes(tmp_path):
+    store = _store(tmp_path, max_bytes=120)
+    store.append({"project_id": "p1", "event_type": "first", "message": "x" * 50})
+    store.append({"project_id": "p1", "event_type": "second", "message": "x" * 50})
+    source = next(path for path in tmp_path.glob("*.jsonl") if store._sealed_pattern.match(path.name))
+
+    with store._snapshot(("logs",)) as snapshot:
+        path, handle, _size, _key, _start = next(item for item in snapshot if item[0] == source)
+        result = store.prune()
+        if output_module.os.name == "nt":
+            assert result["compressed"] == 0
+            assert result["errors"]
+            assert source.exists()
+        else:
+            assert result["compressed"] == 1
+            assert not result["errors"]
+            assert not source.exists()
+        assert [row["event_type"] for row in store._read_handle(path, handle)] == ["first"]
+
+    store.prune()
+    assert not source.exists()
+    assert source.with_suffix(source.suffix + ".zst").exists()
 
 
 def test_event_replay_freezes_all_active_file_lengths_before_reading(tmp_path, monkeypatch):

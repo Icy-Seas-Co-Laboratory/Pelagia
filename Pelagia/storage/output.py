@@ -7,7 +7,7 @@ these files provide searchable operator history on a shared local disk.
 
 from __future__ import annotations
 
-import fcntl
+import errno
 import heapq
 import io
 import json
@@ -25,6 +25,11 @@ from uuid import uuid4
 
 import zstandard
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 from ..utils.serialization import json_ready
 
 
@@ -34,8 +39,50 @@ _STREAMS = frozenset(("logs", "events"))
 _BUCKETS = frozenset(("high_frequency", "job_event", "routine_log", "important_log"))
 
 
+def _acquire_file_lock(handle: Any, *, blocking: bool) -> bool:
+    """Acquire the journal's exclusive cross-process file lock.
+
+    ``fcntl.flock`` is not available on Windows.  ``msvcrt.locking`` instead
+    locks a byte range from the current file position, so every operation
+    explicitly seeks to byte zero. Windows permits that range to extend beyond
+    an empty lock file's EOF; no read or write may precede acquisition because
+    byte-range locks deny those operations through competing handles. A
+    blocking append retries only lock-contention errors; storage failures are
+    still surfaced to the caller.
+    """
+
+    if os.name != "nt":
+        flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+        try:
+            fcntl.flock(handle.fileno(), flags)
+        except BlockingIOError:
+            return False
+        return True
+
+    contention_errors = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
+    while True:
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError as exc:
+            if exc.errno not in contention_errors:
+                raise
+            if not blocking:
+                return False
+            time.sleep(0.05)
+
+
+def _release_file_lock(handle: Any) -> None:
+    if os.name == "nt":
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 class OutputStore:
-    """A flock-coordinated JSONL journal for one shared local filesystem.
+    """A file-lock-coordinated JSONL journal for one shared local filesystem.
 
     Every record gets a global integer sequence so existing SSE clients can use
     their numeric cursor unchanged.  A record is written to exactly one stream:
@@ -161,7 +208,14 @@ class OutputStore:
             # Sealed segments are immutable.  Compression therefore happens
             # outside the append lock and cannot block running workers.
             with self._locked():
-                compressible = [path for path in self._sealed_paths() if path.suffix == ".jsonl"]
+                # Inspect raw sources directly instead of the canonical read
+                # inventory. On Windows a concurrent snapshot can let the
+                # archive publish while deferring source removal; the next
+                # pass must still see and clean that duplicate source.
+                compressible = sorted(
+                    path for path in self.root.iterdir()
+                    if path.suffix == ".jsonl" and self._sealed_pattern.match(path.name)
+                )
             if not dry_run:
                 for path in compressible:
                     compressed, error = self._compress_sealed(path)
@@ -174,12 +228,23 @@ class OutputStore:
             result["errors"].extend(errors)
             for error in errors:
                 print(error, file=sys.stderr)
-            for path, bucket in victims:
-                result["deleted"][bucket] = result["deleted"].get(bucket, 0) + 1
-            if not dry_run:
+            if dry_run:
+                for _path, bucket in victims:
+                    result["deleted"][bucket] = result["deleted"].get(bucket, 0) + 1
+            else:
                 with self._locked():
-                    for path, _bucket in victims:
-                        path.unlink(missing_ok=True)
+                    for path, bucket in victims:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError as exc:
+                            # Windows does not delete a file opened without
+                            # FILE_SHARE_DELETE. Retain it for the next pass so
+                            # an in-flight snapshot remains readable.
+                            error = f"Unable to delete output segment {path}; retaining it: {exc}"
+                            result["errors"].append(error)
+                            print(error, file=sys.stderr)
+                        else:
+                            result["deleted"][bucket] = result["deleted"].get(bucket, 0) + 1
         return result
 
     def _prune_candidates(self) -> tuple[list[tuple[Path, str]], list[str]]:
@@ -222,26 +287,24 @@ class OutputStore:
     def _locked(self) -> Iterator[None]:
         self.root.mkdir(parents=True, exist_ok=True)
         with self._lock_path.open("a+b") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            _acquire_file_lock(handle, blocking=True)
             try:
                 yield
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _release_file_lock(handle)
 
     @contextmanager
     def _maintenance_locked(self) -> Iterator[bool]:
         """Attempt one maintenance pass without queueing behind another one."""
         self.root.mkdir(parents=True, exist_ok=True)
         with self._maintenance_lock_path.open("a+b") as handle:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            if not _acquire_file_lock(handle, blocking=False):
                 yield False
                 return
             try:
                 yield True
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _release_file_lock(handle)
 
     def _active_path(self, stream: str, bucket: str) -> Path:
         return self.root / f"{self.prefix}.{stream}.{bucket}.jsonl"
