@@ -110,3 +110,15 @@ def test_server_contracts_provenance_is_required_and_exact(tmp_path: Path) -> No
     assert result.returncode == 2 and "verification requires" in result.stderr
     result = call("verify", "--directory", str(release), "--tag", TAG, "--source-sha", SHA, "--contracts-sha", "c" * 40, "--run-id", "123", check=False)
     assert result.returncode == 2 and "contracts provenance mismatch" in result.stderr
+
+
+def test_linux_staging_ignores_appdir_work_tree_symlinks(tmp_path: Path) -> None:
+    source, output = tmp_path / "bundle", tmp_path / "out"
+    bundle(source, "linux")
+    work = source / "appimage" / "Pelagia.AppDir" / "usr" / "lib"
+    work.mkdir(parents=True)
+    (work / "libexample.so").symlink_to("libexample.so.1")
+    stage(source, output, "client", "linux")
+    manifest = json.loads(next(output.glob("*.json")).read_text())
+    assert {Path(asset["filename"]).suffix for asset in manifest["assets"]} == {".deb", ".rpm", ".AppImage"}
+    assert not any(path.is_symlink() for path in output.iterdir())

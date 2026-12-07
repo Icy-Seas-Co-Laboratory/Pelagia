@@ -60,8 +60,9 @@ def target_files(bundle: Path, platform: str) -> list[Path]:
         root = bundle / directory
         if root.is_symlink(): fail(f"bundle directory has a symlink ancestor: {directory}")
         if not root.is_dir(): fail(f"missing bundle directory: {directory}")
-        if any(path.is_symlink() for path in root.rglob("*")): fail(f"bundle directory has a symlink ancestor: {directory}")
-        matches = sorted(root.rglob(f"*{suffix}"))
+        # Tauri leaves an AppDir work tree with legitimate library symlinks.
+        # Only the final installers at the bundle directory's top level ship.
+        matches = sorted(root.glob(f"*{suffix}"))
         if not matches: fail(f"missing {suffix} bundle in {directory}")
         if len(matches) != 1: fail(f"expected one {suffix} bundle in {directory}")
         safe_file(matches[0], root)
