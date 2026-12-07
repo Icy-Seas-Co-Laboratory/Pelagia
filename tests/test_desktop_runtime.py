@@ -71,16 +71,21 @@ def test_supervisor_does_not_stop_pid_with_mismatched_birth_identity(tmp_path):
 def test_terminate_reaps_exact_direct_child_before_force_escalation(monkeypatch):
     record = {"pid": 123, "birth_token": "123:1"}
     signals: list[tuple[int, int]] = []
-    process = SimpleNamespace(poll=Mock(side_effect=(None, -signal.SIGTERM)))
+    fake_signal = SimpleNamespace(SIGTERM=15, SIGKILL=9)
+    process = SimpleNamespace(poll=Mock(side_effect=(None, -fake_signal.SIGTERM)))
     supervisor = RuntimeSupervisor.__new__(RuntimeSupervisor)
     supervisor._children = {123: ("123:1", process)}
     monkeypatch.setattr(desktop_runtime, "_is_same_process", lambda _record: True)
-    monkeypatch.setattr(desktop_runtime.os, "name", "posix")
-    monkeypatch.setattr(desktop_runtime.os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+    monkeypatch.setattr(
+        desktop_runtime,
+        "os",
+        SimpleNamespace(name="posix", killpg=lambda pid, sig: signals.append((pid, sig))),
+    )
+    monkeypatch.setattr(desktop_runtime, "signal", fake_signal)
 
     assert supervisor._terminate(record, force=True) is True
-    assert signals == [(123, signal.SIGTERM)]
-    assert record["exit_code"] == -signal.SIGTERM
+    assert signals == [(123, fake_signal.SIGTERM)]
+    assert record["exit_code"] == -fake_signal.SIGTERM
     assert 123 not in supervisor._children
 
 
@@ -120,17 +125,22 @@ def test_force_stop_does_not_treat_permission_denial_as_process_exit(monkeypatch
 
     def kill_group(_pid, sent_signal):
         signals.append(sent_signal)
-        if sent_signal == signal.SIGKILL:
+        if sent_signal == fake_signal.SIGKILL:
             raise PermissionError("denied")
 
+    fake_signal = SimpleNamespace(SIGTERM=15, SIGKILL=9)
     monkeypatch.setattr(desktop_runtime, "_is_same_process", lambda _record: True)
-    monkeypatch.setattr(desktop_runtime.os, "name", "posix")
-    monkeypatch.setattr(desktop_runtime.os, "killpg", kill_group)
+    monkeypatch.setattr(
+        desktop_runtime,
+        "os",
+        SimpleNamespace(name="posix", killpg=kill_group),
+    )
+    monkeypatch.setattr(desktop_runtime, "signal", fake_signal)
     monkeypatch.setattr(desktop_runtime.time, "monotonic", Mock(side_effect=(0, 11)))
 
     with pytest.raises(PermissionError, match="denied"):
         supervisor._terminate(record, force=True)
-    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert signals == [fake_signal.SIGTERM, fake_signal.SIGKILL]
 
 
 def test_start_records_only_fixed_service_shapes_and_stop_reuses_identity(tmp_path, monkeypatch):
