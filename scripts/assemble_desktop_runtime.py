@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -53,6 +54,27 @@ def managed_interpreter(uv: str, python_version: str) -> Path:
     if not candidates:
         raise ValueError(f"uv did not install a managed Python {python_version}")
     return sorted(candidates)[-1][1]
+
+
+def prune_macos_test_data(runtime: Path) -> list[str]:
+    """Exclude joblib's legacy pickle fixtures from Apple's archive scanner.
+
+    These upstream test inputs are unused by joblib's runtime. Apple's notary
+    service cannot unpack their historical compression formats. Keep production
+    code, package metadata and notices; never follow a fixture path outside the
+    release-owned prefix.
+    """
+    if sys.platform != "darwin":
+        return []
+    root = runtime.resolve(strict=True)
+    relative = Path("lib/python3.12/site-packages/joblib/test/data")
+    target = root / relative
+    if not target.exists() and not target.is_symlink():
+        return []
+    if target.is_symlink() or not target.resolve(strict=True).is_relative_to(root):
+        raise ValueError("joblib test data must remain inside the private runtime")
+    shutil.rmtree(target)
+    return [relative.as_posix()]
 
 
 def main() -> None:
@@ -127,9 +149,12 @@ def main() -> None:
                 environment = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "VIRTUAL_ENV"}}
                 environment["PYTHONNOUSERSITE"] = "1"
                 check = subprocess.run([str(interpreter), "-c", "import Pelagia.desktop, oracle_data_contracts; print(Pelagia.desktop.__file__)"], cwd=empty, env=environment, check=True, text=True, capture_output=True)
+        excluded_test_data = prune_macos_test_data(staging)
         version = run([str(interpreter), "--version"], capture=True)
         installed = run([args.uv, "pip", "freeze", "--python", str(interpreter)], capture=True).stdout.splitlines()
         manifest = {"schema": 1, "python": str(interpreter.relative_to(staging)), "python_version": (version.stdout or version.stderr).strip(), "pelagia_wheel": {"name": pelagia.name, "sha256": digest(pelagia)}, "contracts_wheel": {"name": contract.name, "sha256": digest(contract)}, "lock_sha256": digest(source / "uv.lock"), "installed_packages": sorted(installed), "import_check": "Pelagia.desktop and oracle_data_contracts", "source_checkout_required_at_runtime": False}
+        if excluded_test_data:
+            manifest["excluded_test_data"] = excluded_test_data
         (staging / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         if output.exists():
             placeholder = output / ".gitkeep"

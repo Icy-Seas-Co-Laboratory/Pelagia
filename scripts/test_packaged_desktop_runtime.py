@@ -36,10 +36,11 @@ def main() -> None:
         # Only test tooling is added; Pelagia itself must come from the bundle.
         environment['PYTHONPATH'] = str(tools)
         environment['PYTHONNOUSERSITE'] = '1'
+        environment['PYTHONDONTWRITEBYTECODE'] = '1'
         try:
             result = subprocess.run(
                 [
-                    str(interpreter), '-m', 'pytest',
+                    str(interpreter), '-B', '-m', 'pytest',
                     str(tests), str(service_tests), str(output_tests),
                     '-q', '--basetemp', str(temporary / 'state'),
                 ],
@@ -77,7 +78,7 @@ for file in root.rglob('runtime.json'):
             except (KeyError, ValueError, psutil.Error): pass
     except (ValueError, OSError): pass
 '''
-            subprocess.run([str(interpreter), '-I', '-c', cleanup, str(temporary)], cwd=temporary, env=environment, timeout=15, check=True)
+            subprocess.run([str(interpreter), '-I', '-B', '-c', cleanup, str(temporary)], cwd=temporary, env=environment, timeout=15, check=True)
 
 
 if __name__ == '__main__':
