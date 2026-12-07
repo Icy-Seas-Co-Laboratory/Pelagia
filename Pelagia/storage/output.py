@@ -7,7 +7,7 @@ these files provide searchable operator history on a shared local disk.
 
 from __future__ import annotations
 
-import fcntl
+import errno
 import heapq
 import io
 import json
@@ -25,6 +25,11 @@ from uuid import uuid4
 
 import zstandard
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 from ..utils.serialization import json_ready
 
 
@@ -34,8 +39,53 @@ _STREAMS = frozenset(("logs", "events"))
 _BUCKETS = frozenset(("high_frequency", "job_event", "routine_log", "important_log"))
 
 
+def _acquire_file_lock(handle: Any, *, blocking: bool) -> bool:
+    """Acquire the journal's exclusive cross-process file lock.
+
+    ``fcntl.flock`` is not available on Windows.  ``msvcrt.locking`` instead
+    locks a byte range from the current file position, so lock files retain a
+    one-byte sentinel and every operation explicitly seeks to that byte.  A
+    blocking append retries only lock-contention errors; storage failures are
+    still surfaced to the caller.
+    """
+
+    if os.name != "nt":
+        flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+        try:
+            fcntl.flock(handle.fileno(), flags)
+        except BlockingIOError:
+            return False
+        return True
+
+    handle.seek(0)
+    if not handle.read(1):
+        handle.seek(0)
+        handle.write(b"\0")
+        handle.flush()
+    contention_errors = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
+    while True:
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError as exc:
+            if exc.errno not in contention_errors:
+                raise
+            if not blocking:
+                return False
+            time.sleep(0.05)
+
+
+def _release_file_lock(handle: Any) -> None:
+    if os.name == "nt":
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 class OutputStore:
-    """A flock-coordinated JSONL journal for one shared local filesystem.
+    """A file-lock-coordinated JSONL journal for one shared local filesystem.
 
     Every record gets a global integer sequence so existing SSE clients can use
     their numeric cursor unchanged.  A record is written to exactly one stream:
@@ -222,26 +272,24 @@ class OutputStore:
     def _locked(self) -> Iterator[None]:
         self.root.mkdir(parents=True, exist_ok=True)
         with self._lock_path.open("a+b") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            _acquire_file_lock(handle, blocking=True)
             try:
                 yield
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _release_file_lock(handle)
 
     @contextmanager
     def _maintenance_locked(self) -> Iterator[bool]:
         """Attempt one maintenance pass without queueing behind another one."""
         self.root.mkdir(parents=True, exist_ok=True)
         with self._maintenance_lock_path.open("a+b") as handle:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            if not _acquire_file_lock(handle, blocking=False):
                 yield False
                 return
             try:
                 yield True
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _release_file_lock(handle)
 
     def _active_path(self, stream: str, bucket: str) -> Path:
         return self.root / f"{self.prefix}.{stream}.{bucket}.jsonl"

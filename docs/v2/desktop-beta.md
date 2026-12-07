@@ -134,7 +134,11 @@ npm run desktop:client:build
 Before building the Server installer, build a compatible `oracle-data-contracts`
 0.4 wheel from a pinned Oracle Builder source revision. Pelagia's dependency
 range and lockfile now match that package. Then assemble a private Python 3.12
-runtime with installed Pelagia/API/worker/native dependencies:
+runtime with installed Pelagia/API/worker/native dependencies. The assembler
+defaults to the managed portable CPython 3.12.16 security release and requires
+uv 0.13.13 or newer, whose portable-Python catalog includes that release; it
+fails instead of falling back when an older uv catalog cannot resolve it. CI
+pins uv 0.13.13 for reproducible selection without changing a system Python.
 
 ```bash
 uv build --wheel --out-dir dist/desktop-contracts ../oracle-builder/oracle_data_contracts

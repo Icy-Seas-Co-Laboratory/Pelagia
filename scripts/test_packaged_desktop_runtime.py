@@ -30,12 +30,22 @@ def main() -> None:
         shutil.copy2(root / 'tests/test_desktop_runtime.py', tests)
         service_tests = temporary / 'test_desktop_service.py'
         shutil.copy2(root / 'tests/test_desktop_service.py', service_tests)
+        output_tests = temporary / 'test_output.py'
+        shutil.copy2(root / 'tests/test_output.py', output_tests)
         environment = {key: value for key, value in os.environ.items() if key not in {'PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'PELAGIA_CONFIG', 'PELAGIA_DESKTOP_RUNTIME_CONFIG'}}
         # Only test tooling is added; Pelagia itself must come from the bundle.
         environment['PYTHONPATH'] = str(tools)
         environment['PYTHONNOUSERSITE'] = '1'
         try:
-            result = subprocess.run([str(interpreter), '-m', 'pytest', str(tests), str(service_tests), '-q', '--basetemp', str(temporary / 'state')], cwd=temporary, env=environment)
+            result = subprocess.run(
+                [
+                    str(interpreter), '-m', 'pytest',
+                    str(tests), str(service_tests), str(output_tests),
+                    '-q', '--basetemp', str(temporary / 'state'),
+                ],
+                cwd=temporary,
+                env=environment,
+            )
             if result.returncode:
                 failure_logs = root / '.cache/desktop/packaged-runtime-failure-logs'
                 failure_logs.mkdir(parents=True, exist_ok=True)

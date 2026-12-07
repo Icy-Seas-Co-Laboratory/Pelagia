@@ -67,7 +67,7 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--source", type=Path, default=Path.cwd())
     parser.add_argument("--uv", default="uv")
-    parser.add_argument("--python-version", default="3.12.10")
+    parser.add_argument("--python-version", default="3.12.16")
     args = parser.parse_args()
     source = args.source.resolve()
     contracts_input = args.contracts_wheel or args.contracts_wheel_directory

@@ -22,10 +22,20 @@ development host, not clean installations of each minimum OS.
 | Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
 | Pelagia Client DMG | 44907988 | `cb60f6da07c84cd4a755e3070275a2c958677588cd85c372bd515801413af6ba` |
-| Pelagia Server DMG | 185603772 | `5307a8101d6a8ae40099e857c061816bcb5062d77f59cb06ab530f7738238b34` |
-| Oracle Builder DMG | 445616698 | `237e3c57f89a9f96bab271e0cf16cb85113b1ad4ac77ee1ec732873816f89128` |
+| Pelagia Server DMG | 206779634 | `e860a4a14556fd6196f50f16c60bff841d8658755fc1bce20b8e209263b818c8` |
+| Oracle Builder DMG | 442132186 | `608890d25ed16d3284169a2c75d545825f2f66748c31149f82061eb1cd3d73c5` |
 
 ## Verification
+
+Server and Oracle private runtimes were regenerated with managed CPython
+3.12.16 using uv 0.13.13. The regenerated Server packaged suite passed 38 tests
+and a fresh PostgreSQL/SkerryKV lifecycle fixture passed and cleaned up. Oracle
+passed 37 packaged runtime tests, 42-template discovery, a finite CPU TensorFlow
+training/prediction smoke and fresh configure/start/status/stop outside the
+checkout; its owned ports closed and fixture was removed. Both final bundles
+retain their validated macOS dependency floors.
+
+All three final DMGs passed `hdiutil verify` with valid checksums.
 
 The final native builds passed:
 
@@ -113,10 +123,11 @@ predates the native transfer protocol and is not current acceptance. Server and
 Oracle Linux builds are still in progress. No Linux GUI or clean-host launch is
 established by the build result.
 
-The native Windows/Linux CI build matrices are prepared but have not run from
-these working trees. Signing/notarization, clean-host install/removal, login and
+The native Windows/Linux CI build matrices are now running on the authorized
+review branches; the first Windows jobs identified POSIX-only lock imports that
+are being corrected before claiming a passing platform build. Signing/notarization, clean-host install/removal, login and
 reboot recovery, platform WebView/tray behavior, representative scientific data
-in both themes, full training/publication/inference flows, and three-application
+in both themes, full training/publication/inference flows, and full three-application scientific
 integration remain open. GPU execution is not qualified by the CPU smoke test.
 See the [acceptance matrix](desktop-applications-plan.md#acceptance-matrix).
 
@@ -124,9 +135,11 @@ Isolated local review branches were committed without altering the original
 `main` branches: Pelagia `e2ab01f2abdcb30ac2e51b8b98681e6163f5cba8` and
 Oracle Builder `e7088352ccf380e2e750713967dc9952ef358081`. Later validation
 evidence and the Linux packaging correction are recorded separately before
-publication. No pushes, releases or deployments have been performed; the
-repository specification requires separate authorization before publishing or
-pushing.
+publication. After explicit user authorization, the review branches were pushed
+and draft PRs opened: [Pelagia #1](https://github.com/Icy-Seas-Co-Laboratory/Pelagia/pull/1)
+and [Oracle Builder #1](https://github.com/Icy-Seas-Co-Laboratory/oracle-builder/pull/1).
+Their native CI matrices are running; results will be recorded against exact
+commits. No release, merge or deployment has been performed.
 # Disposable packaged stack smoke
 
 `scripts/test_desktop_stack.py` passed against the staged private Server
