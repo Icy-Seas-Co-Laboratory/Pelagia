@@ -23,7 +23,7 @@ development host, not clean installations of each minimum OS.
 | --- | ---: | --- |
 | Pelagia Client DMG | 44907988 | `cb60f6da07c84cd4a755e3070275a2c958677588cd85c372bd515801413af6ba` |
 | Pelagia Server DMG | 185603772 | `5307a8101d6a8ae40099e857c061816bcb5062d77f59cb06ab530f7738238b34` |
-| Oracle Builder DMG | 445616195 | `50303c11b8121e1ab7dd9572c0a2c9db35e7d54e5227dd9e7a6691778497708d` |
+| Oracle Builder DMG | 445616698 | `237e3c57f89a9f96bab271e0cf16cb85113b1ad4ac77ee1ec732873816f89128` |
 
 ## Verification
 
@@ -51,6 +51,7 @@ npm run build --prefix apps/desktop -- --bundles app,dmg
 - Local SQLite upload uses a browser file picker and an explicit project upload action. Native picker cancellation, selection, upload, three-ROI inspection and explicit queue submission passed. An initial NumPy-encoded fixture transferred byte-for-byte but its worker correctly failed on the unsupported encoding. A separate frozen PNG/uint8 fixture transferred **618,496 bytes** with matching SHA-256 `9372f2fd655a346472815f25938d18922fdbeeb4b53424bced6d52285e98ccba`; its worker completed with **3 imported, 0 reused**. Native Review displayed all three synthetic microscopy-like images. Gallery/viewer interaction, image navigation and 1:1 controls were exercised, with inspected light/dark views. An original-size PNG saved through the native dialog decoded to **256×192 RGB** pixels identical to its SQLite source asset (91,010 bytes). Four API-client tests passed, including authenticated upload progress and cancellation. The shared API import resolver now admits the uploader's canonical project/user path while rejecting foreign scopes, traversal and symlink aliases: **212 API tests + 23 source-registration tests passed**.
 - A real shutdown defect found during acceptance was fixed: supervisor exit alone can no longer report stopped while exact owned children survive. The packaged lifecycle suite and live-stack harness now independently verify PID/birth identities before accepting cleanup.
 - Native geometry acceptance exposed a backend query that dropped imported ROIs without a local raw asset. The query now retains exact imported membership and exports immutable import-generation lineage, with unavailable local identities explicitly null. **9 selection-product/queued-export PostgreSQL tests passed**, including an authorized API export of three imported observations and three provenance records. The rebuilt private runtime and Server application match the fixed source. The native Client then froze three imported ROIs, queued the corrected geometry export and saved its **2,410-byte ZIP** through the native dialog. ZIP integrity, all three exact observation UUIDs, one imported-generation provenance record, null local identities and three unknown area values were verified. SHA-256: `4133bbf9e2754351c45127b0a963e40f36c5c1cc058724eb8782c97ad42c9b9c`.
+- Oracle's final bundle includes the compatible adapter-node 5.5.8, Kit 2.70.4, devalue 5.9.3, Vite 7.3.7 and source-map-js 1.2.2 patches. Fresh installation, production build, 9 download tests, catalog/component regressions and 2 staged gateway tests passed. Remaining audit entries require inactive Kit features or untrusted cookie attributes absent from this application; exact conditions are recorded in Oracle's operator guide.
 - `git diff --check` passed in both repositories.
 - A fresh dependency install and framework-independent shared confirmation
   package removed Server's accidental reliance on web-generated configuration.
@@ -58,6 +59,12 @@ npm run build --prefix apps/desktop -- --bundles app,dmg
   Chromium interaction/theme test and standalone Client gateway test passed.
   Lockfile repair restored the resolver-generated Rollup/esbuild optional
   binaries for all target platforms without changing their pinned versions.
+
+The final security-patched Oracle macOS bundle also opened the private workspace,
+attached to the isolated local runtime and presented the native archive chooser
+with the gzip-correct `artifacts-archive.tar.gz` suggestion. Cancel returned to
+model details; the owned runtime was stopped and operator services were verified
+still running afterward.
 
 The three-application native transfer check saved the frozen PNG SQLite from Oracle,
 selected that downloaded file through Client's native picker, uploaded it to Server,
@@ -72,14 +79,22 @@ and visual acceptance.
 
 Pelagia: **1,609 passed, 3 failed, 5 skipped**. Unresolved failures cover real
 recipe execution, production-prototype filtering, and lossless-codec validation.
-They are listed in [desktop-beta.md](desktop-beta.md); passing baseline behavior
-has not been established for them.
+They are listed in [desktop-beta.md](desktop-beta.md). A targeted comparison
+reproduced all three failures at both baseline `aa028ec0c52d` and desktop review
+`e2ab01f2abdc`: the two ML tests stop after the segment producer instead of
+running the dedicated evidence consumer, and the codec test constructs an
+internally inconsistent configuration before reaching its intended validation.
+The failures predate the desktop work; their expectations have not been changed.
 
 Oracle Builder: **1,314 passed, 5 failed, 2 skipped**. Three failures passed in
 isolation: TensorFlow already imported by earlier tests, probability-sum numeric
 tolerance, and a temporary test directory inside an allowed workspace. Two
-worker deployment/provider expectation failures remain reproducible. These
-results do not constitute a clean full-suite pass.
+worker deployment/provider expectation failures remain reproducible. A targeted
+comparison reproduced both at baseline `76163d493695` and desktop review
+`e7088352ccf3`: reconciliation automatically recovers a desired-running worker,
+and Docker performs an inspect preflight before run. The tests expect an unknown
+state or inspect the first command respectively. These unchanged baseline
+failures do not constitute a clean full-suite pass.
 
 ## Remaining beta gates
 
@@ -105,8 +120,13 @@ in both themes, full training/publication/inference flows, and three-application
 integration remain open. GPU execution is not qualified by the CPU smoke test.
 See the [acceptance matrix](desktop-applications-plan.md#acceptance-matrix).
 
-No commits, pushes, releases, or deployments were performed. The repository
-specification requires separate authorization before publishing or pushing.
+Isolated local review branches were committed without altering the original
+`main` branches: Pelagia `e2ab01f2abdcb30ac2e51b8b98681e6163f5cba8` and
+Oracle Builder `e7088352ccf380e2e750713967dc9952ef358081`. Later validation
+evidence and the Linux packaging correction are recorded separately before
+publication. No pushes, releases or deployments have been performed; the
+repository specification requires separate authorization before publishing or
+pushing.
 # Disposable packaged stack smoke
 
 `scripts/test_desktop_stack.py` passed against the staged private Server

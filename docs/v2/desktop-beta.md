@@ -214,8 +214,11 @@ A broader backend run during implementation reported 1,609 passed, 3 failed,
 and 5 skipped. The remaining failures are `recipe_pipeline` real-recipe
 execution, `review_prototype_evidence` production-prototype filtering, and
 `v2_asset_preparation` lossless-codec validation;
-they have not been resolved or established as passing baseline behavior by this
-desktop work. They are not hidden by the focused desktop checks. Windows/Linux
+a targeted comparison reproduced all three at both the original baseline
+`aa028ec0c52d` and desktop review `e2ab01f2abdc`. The ML tests omit the dedicated
+evidence consumer, and the codec test constructs an invalid configuration
+before reaching its intended check. The unchanged failures are not hidden by
+the focused desktop checks. Windows/Linux
 jobs, signing, clean-host install/removal, reboot recovery and the complete
 scientific acceptance matrix remain open.
 
