@@ -52,6 +52,64 @@ export class PelagiaClient {
     return (await this.response(path, init)).json() as Promise<T>;
   }
 
+  /**
+   * Upload a local SQLite ROI archive to the selected project's private server
+   * import area.  XHR is intentional here: fetch does not expose browser upload
+   * progress.  The returned path is server-owned and is the only path callers
+   * may pass to the ROI import preview.
+   */
+  uploadRoiArchive(
+    file: Blob,
+    filename: string,
+    options: { signal?: AbortSignal; onProgress?: (uploadedBytes: number, totalBytes: number) => void } = {},
+  ): Promise<{ path: string; size_bytes: number }> {
+    if (file.size > 2 * 1024 ** 3) {
+      return Promise.reject(new PelagiaApiError(413, 'SQLite uploads are limited to 2 GiB; use server browsing for larger files.'));
+    }
+    if (typeof XMLHttpRequest === 'undefined') {
+      return Promise.reject(new PelagiaApiError(0, 'Local archive upload is available only in a browser.'));
+    }
+    const safeName = filename.trim() || 'roi-archive.sqlite';
+    const url = `${this.base}/registry/dataset/upload?filename=${encodeURIComponent(safeName)}`;
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      let settled = false;
+      const finish = (callback: () => void) => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener('abort', abort);
+        callback();
+      };
+      const abort = () => request.abort();
+      request.open('POST', url, true);
+      // Do not send gateway/session cookies to a different API origin; this
+      // client authenticates the mutation with its explicit bearer token.
+      request.withCredentials = false;
+      request.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      if (this.token) request.setRequestHeader('Authorization', `Bearer ${this.token}`);
+      request.upload.onprogress = (event) => {
+        if (event.lengthComputable) options.onProgress?.(event.loaded, event.total);
+      };
+      request.onload = () => finish(() => {
+        let body: unknown = {};
+        try { body = request.responseText ? JSON.parse(request.responseText) : {}; } catch { /* response below */ }
+        if (request.status >= 200 && request.status < 300 && body && typeof body === 'object'
+          && typeof (body as { path?: unknown }).path === 'string'
+          && typeof (body as { size_bytes?: unknown }).size_bytes === 'number') {
+          resolve(body as { path: string; size_bytes: number });
+          return;
+        }
+        const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined;
+        reject(new PelagiaApiError(request.status || 0, typeof detail === 'string' ? detail : `Request failed (${request.status || 'network'}).`));
+      });
+      request.onerror = () => finish(() => reject(new PelagiaApiError(0, 'Local archive upload could not reach Pelagia.')));
+      request.onabort = () => finish(() => reject(new DOMException('The archive upload was cancelled.', 'AbortError')));
+      if (options.signal?.aborted) { abort(); return; }
+      options.signal?.addEventListener('abort', abort, { once: true });
+      request.send(file);
+    });
+  }
+
   /** Keep large artifact bodies as streams; callers choose a bounded destination. */
   exportArtifactResponse(id: string, signal?: AbortSignal): Promise<Response> {
     return this.response(`/exports/${encodeURIComponent(id)}/download`, { signal });
@@ -188,7 +246,11 @@ export class PelagiaClient {
   }
 
   async geometryExport(id: string, signal?: AbortSignal): Promise<Blob> {
-    return (await this.response(`/v2/generations/${encodeURIComponent(id)}/geometry-export`, { signal })).blob();
+    return (await this.geometryExportResponse(id, signal)).blob();
+  }
+
+  geometryExportResponse(id: string, signal?: AbortSignal): Promise<Response> {
+    return this.response(`/v2/generations/${encodeURIComponent(id)}/geometry-export`, { signal });
   }
 
   geometryCount(id: string, signal?: AbortSignal): Promise<Schema['GeometryCount']> {
@@ -202,8 +264,12 @@ export class PelagiaClient {
   }
 
   async selectedGeometryExport(id: string, selection: Schema['GeometrySelection'], signal?: AbortSignal): Promise<Blob> {
-    return (await this.response(`/v2/generations/${encodeURIComponent(id)}/geometry-export`, {
+    return (await this.selectedGeometryExportResponse(id, selection, signal)).blob();
+  }
+
+  selectedGeometryExportResponse(id: string, selection: Schema['GeometrySelection'], signal?: AbortSignal): Promise<Response> {
+    return this.response(`/v2/generations/${encodeURIComponent(id)}/geometry-export`, {
       method: 'POST', body: JSON.stringify(selection), signal,
-    })).blob();
+    });
   }
 }

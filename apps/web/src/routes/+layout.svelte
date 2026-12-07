@@ -4,6 +4,7 @@
 	import { setWorkspace } from '#lib/workspace.svelte';
 	import { page } from '$app/state';
 	import HelpCenter from '../lib/help/HelpCenter.svelte';
+	import DownloadProgress from '../lib/DownloadProgress.svelte';
 
 	let { children, data } = $props();
 	const workspace = setWorkspace(untrack(() => data.servers));
@@ -48,3 +49,4 @@
 	</main>
 {/if}
 <HelpCenter />
+<DownloadProgress />

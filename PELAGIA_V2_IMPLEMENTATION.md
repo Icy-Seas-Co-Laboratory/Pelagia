@@ -896,3 +896,26 @@ existing pristine/audited-successor correction workflow; finalized raw asset
 guards remain enforced. Status source cardinality comes from recorded media
 facts instead of scanning frame rows while browsing. See
 [workflow and acceptance](docs/v2/import-status-metadata-2026-12-06.md).
+
+### Host-local administration control plane — 2026-12-06
+
+The v2 administration API supports system-admin-only worker overview, idempotent
+start and cooperative stop. Start is a deployment opt-in with fixed CPU/ML
+profiles, a total cap and an independent ML cap. Profiles must contain only
+claimable PostgreSQL stages. A pre-spawn reservation is not an online worker;
+readiness requires a real idle/working heartbeat. Private SQLite reservations
+serialize local API processes and allow restart adoption using process identity
+and worker registration. Do not accept client executable paths, shell commands
+or environment mappings, or put database credentials in child process arguments.
+Stop preserves work and lease fencing; later jobs in a claim batch return to the
+queue. Start/stop actor attribution remains durable across heartbeats/replays.
+
+Oracle settings are host-local operational state, distinct from project settings
+and immutable model/input identities. Private SQLite updates and redacted audit
+records share one transaction with optimistic revisions. API tokens are
+write-only in HTTP and excluded from configuration repr; private state is
+service-account readable only. Configuration snapshots apply between requests
+and worker units, and recovery clients refresh when connection settings change.
+An in-flight call retains its old configuration. Changes never repin model
+fingerprints or modify earlier scientific evidence. Remote worker hosts require
+their own deployment configuration; this is not a distributed process launcher.

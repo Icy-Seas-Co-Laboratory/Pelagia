@@ -4,7 +4,6 @@ import sqlite3
 import shutil
 import base64
 import binascii
-import hashlib
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -14,7 +13,6 @@ from typing import Any, Literal
 try:
     from fastapi import APIRouter, HTTPException, Query, Request, Response
     from fastapi.responses import FileResponse
-    from starlette.background import BackgroundTask
     from pydantic import BaseModel, Field
 except ImportError:  # pragma: no cover
     APIRouter = None  # type: ignore
@@ -29,7 +27,21 @@ if APIRouter is not None:
     from ...services.pipeline import PipelineService
     from ...services.taxonomy import default_registry_vocabulary, default_registry_vocabulary_summary
     from ._common import as_response, get_context, get_repository
+    from ._import_paths import (
+        configured_import_roots,
+        registry_upload_paths,
+        resolve_allowed_import_path,
+    )
     from ...domain import PipelineStage
+
+    class _TemporaryFileResponse(FileResponse):
+        """Remove a generated snapshot even when server shutdown cancels I/O."""
+
+        async def __call__(self, scope, receive, send) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                Path(self.path).unlink(missing_ok=True)
 
     router = APIRouter(prefix="/registry", tags=["registry"])
 
@@ -165,24 +177,13 @@ if APIRouter is not None:
         return RegistryWorkspaceService(get_repository(request), str(auth.project_id), auth.username)
 
     def allowed_roots(request: Request) -> list[Path]:
-        browser = request.app.state.context.config.file_browser
-        roots = [browser.root_path_import_dir, *browser.allowed_root_paths]
-        return list(dict.fromkeys(Path(value).expanduser().resolve() for value in roots))
+        return configured_import_roots(request)
 
     def upload_paths(request: Request) -> tuple[Path, Path]:
-        auth = require_project_read(request)
-        root = (allowed_roots(request)[0] / "registry-uploads").resolve()
-        scope = hashlib.sha256(f"{auth.project_id}\x00{auth.username}".encode()).hexdigest()
-        return root, root / scope
+        return registry_upload_paths(request)
 
     def resolve_path(request: Request, value: str, *, must_exist: bool = False) -> Path:
-        path = Path(value).expanduser().resolve()
-        roots = allowed_roots(request)
-        if roots and not any(path == root or path.is_relative_to(root) for root in roots):
-            raise HTTPException(403, "Path is outside the configured Registry roots")
-        upload_root, own_uploads = upload_paths(request)
-        if path.is_relative_to(upload_root) and path != upload_root and not path.is_relative_to(own_uploads):
-            raise HTTPException(403, "Uploaded datasets belong to another Registry user or project")
+        path = resolve_allowed_import_path(request, value)
         if must_exist and not path.is_file():
             raise HTTPException(404, "SQLite dataset was not found")
         return path
@@ -202,10 +203,12 @@ if APIRouter is not None:
         current = resolve_path(request, path, must_exist=False) if path else (roots[0] if roots else Path.cwd())
         if not current.is_dir(): raise HTTPException(400, "Path is not a directory")
         entries = []
-        upload_root, own_uploads = upload_paths(request)
         for entry in sorted(current.iterdir(), key=lambda item: (not item.is_dir(), item.name.casefold())):
-            resolved = entry.resolve()
-            if resolved.is_relative_to(upload_root) and resolved != upload_root and not resolved.is_relative_to(own_uploads):
+            try:
+                resolved = resolve_path(request, str(entry))
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
                 continue
             if not entry.is_dir() and entry.suffix.lower() not in {".sqlite", ".sqlite3", ".db"}: continue
             stat = entry.stat()
@@ -256,9 +259,8 @@ if APIRouter is not None:
             if isinstance(exc, RegistryTransferError):
                 raise translated_error(exc) from exc
             raise
-        return FileResponse(destination, media_type="application/vnd.sqlite3", filename="pelagia-registry.sqlite",
-                            headers={"Cache-Control": "no-store"},
-                            background=BackgroundTask(destination.unlink, missing_ok=True))
+        return _TemporaryFileResponse(destination, media_type="application/vnd.sqlite3", filename="pelagia-registry.sqlite",
+                                      headers={"Cache-Control": "no-store"})
 
     @router.post("/dataset/open", status_code=202)
     def open_dataset(request: Request, body: OpenDatasetRequest):

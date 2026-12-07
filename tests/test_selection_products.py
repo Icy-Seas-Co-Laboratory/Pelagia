@@ -15,10 +15,12 @@ from fastapi.testclient import TestClient
 from Pelagia.api.routes.v2 import router
 from Pelagia.domain import PipelineStage
 from Pelagia.services.context import AppContext
+from Pelagia.services.roi_interchange import import_roi_dataset
 from Pelagia.storage.observation_annotations import ObservationAnnotationRepository
 from test_api_v2 import _authorization
 from test_postgres import postgres_repo  # noqa: F401
 from test_refinement_generations import _candidate, _worker
+from test_roi_interchange_postgres import _operation, _source, roi_repository  # noqa: F401
 
 
 def _published(client, repository, headers, asset):
@@ -70,6 +72,74 @@ def test_empty_frozen_selection_has_valid_zero_product(postgres_repo):
     assert client.get(f"{path}/geometry-summary", headers=editor).json()["observation_count"] == 0
     with ZipFile(io.BytesIO(client.get(f"{path}/geometry-export", headers=editor).content)) as archive:
         assert list(csv.DictReader(io.StringIO(archive.read("observations.csv").decode()))) == []
+
+
+def test_imported_roi_geometry_export_retains_unknown_local_lineage(
+    roi_repository, tmp_path,
+):
+    project = roi_repository.create_project(f"imported-selection-{uuid4().hex}")
+    project_id = str(project["id"])
+    editor = _authorization(roi_repository, project["id"], "editor")
+    observation_ids: list[str] = []
+    generation_ids: set[str] = set()
+    for index in range(3):
+        source = tmp_path / f"imported-{index}.sqlite"
+        _source(source)
+        import_id = _operation(roi_repository, project_id, source)
+        report = import_roi_dataset(
+            roi_repository, source, project_id=project_id, import_id=import_id,
+            collection_name=f"Imported {index}", actor_user_id=None,
+            actor_username="tester", duplicate_policy="reject",
+            mask_policy="preserve", mask_preset_revision_id=None,
+            expected_source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+        )
+        assert report["imported_count"] == 1
+        with roi_repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT item.observation_id, observation.generation_id
+                    FROM {roi_repository.schema}.roi_interchange_items item
+                    JOIN {roi_repository.schema}.versioned_refined_rois observation
+                      ON observation.id=item.observation_id
+                     AND observation.project_id=item.project_id
+                    WHERE item.import_id=%s AND item.project_id=%s""",
+                (import_id, project_id),
+            )
+            imported = cursor.fetchone()
+        observation_ids.append(str(imported["observation_id"]))
+        generation_ids.add(str(imported["generation_id"]))
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.context = AppContext(
+        config=roi_repository.config, repository=roi_repository,
+    )
+    client = TestClient(app)
+    frozen = client.post(
+        "/v2/selections/observations", headers=editor,
+        json={"request_id": str(uuid4()), "observation_ids": observation_ids},
+    )
+    assert frozen.status_code == 200, frozen.text
+    assert frozen.json()["member_count"] == 3
+    exported = client.get(
+        f"/v2/selections/{frozen.json()['id']}/geometry-export", headers=editor,
+    )
+    assert exported.status_code == 200, exported.text
+    with ZipFile(io.BytesIO(exported.content)) as archive:
+        rows = list(csv.DictReader(io.StringIO(archive.read("observations.csv").decode())))
+        provenance = [
+            json.loads(line)
+            for line in archive.read("generation_provenance.jsonl").splitlines()
+        ]
+        manifest = json.loads(archive.read("manifest.json"))
+    assert len(rows) == manifest["summary"]["observation_count"] == 3
+    assert {row["observation_id"] for row in rows} == set(observation_ids)
+    assert all(row["asset_id"] == row["asset_filename"] == "" for row in rows)
+    assert all((row["x_px"], row["y_px"], row["width_px"], row["height_px"]) == ("0", "0", "7", "6") for row in rows)
+    assert len(provenance) == manifest["summary"]["generation_count"] == 3
+    assert {row["generation_id"] for row in provenance} == generation_ids
+    assert all(row["asset_id"] is None and row["asset_filename"] is None for row in provenance)
+    assert all(row["processing_run_id"] is None and row["pipeline_version"] is None for row in provenance)
+    assert all(row["resolved_config"]["schema"] == "pelagia.roi-import-generation.v1" for row in provenance)
 
 
 def test_explicit_frozen_selection_spans_1200_retained_observations(postgres_repo):

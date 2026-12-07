@@ -66,7 +66,7 @@ def _rows(repository: Any, project_id: UUID, selection_id: UUID) -> Iterator[dic
             rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h, rois.area, assets.filename AS asset_filename
             FROM {schema}.scientific_selection_observations membership
             JOIN {schema}.versioned_refined_rois rois ON rois.id=membership.observation_id AND rois.project_id=membership.project_id
-            JOIN {schema}.raw_assets assets ON assets.id=rois.asset_id AND assets.project_id=rois.project_id
+            LEFT JOIN {schema}.raw_assets assets ON assets.id=rois.asset_id AND assets.project_id=rois.project_id
             WHERE membership.selection_id=%s AND membership.project_id=%s ORDER BY membership.position""", (selection_id, project_id))
         while batch := cursor.fetchmany(1_000):
             yield from batch
@@ -79,12 +79,19 @@ def _provenance_rows(repository: Any, project_id: UUID, selection_id: UUID) -> I
             SELECT DISTINCT generation_id FROM {schema}.scientific_selection_observations
             WHERE selection_id=%s AND project_id=%s
         ) SELECT generations.id AS generation_id, generations.asset_id, assets.filename AS asset_filename,
-            generations.processing_run_id, generations.fingerprint AS generation_fingerprint, runs.pipeline_version, runs.resolved_config
+            generations.processing_run_id, generations.fingerprint AS generation_fingerprint, runs.pipeline_version, runs.resolved_config::jsonb
             FROM selected_generations selected
             JOIN {schema}.refinement_generations generations ON generations.id=selected.generation_id AND generations.project_id=%s
             JOIN {schema}.processing_runs runs ON runs.id=generations.processing_run_id AND runs.project_id=generations.project_id
             JOIN {schema}.raw_assets assets ON assets.id=generations.asset_id AND assets.project_id=generations.project_id
-            ORDER BY generations.id""", (selection_id, project_id, project_id))
+            UNION ALL
+            SELECT generations.id AS generation_id, NULL::uuid AS asset_id, NULL::text AS asset_filename,
+                NULL::uuid AS processing_run_id, generations.fingerprint AS generation_fingerprint,
+                NULL::text AS pipeline_version, generations.manifest AS resolved_config
+            FROM selected_generations selected
+            JOIN {schema}.roi_interchange_generations generations
+              ON generations.id=selected.generation_id AND generations.project_id=%s
+            ORDER BY generation_id""", (selection_id, project_id, project_id, project_id))
         while batch := cursor.fetchmany(1_000):
             yield from batch
 
@@ -137,7 +144,15 @@ def selection_geometry_bundle(
         if progress_callback is not None:
             progress_callback(exported_count, summary["observation_count"])
         for row in _provenance_rows(repository, project_id, selection_id):
-            provenance_file.write((json.dumps({"generation_id": str(row["generation_id"]), "asset_id": str(row["asset_id"]), "asset_filename": row["asset_filename"], "processing_run_id": str(row["processing_run_id"]), "pipeline_version": row["pipeline_version"], "resolved_config": row["resolved_config"], "generation_fingerprint": row["generation_fingerprint"]}, sort_keys=True, separators=(",", ":")) + "\n").encode())
+            provenance_file.write((json.dumps({
+                "generation_id": str(row["generation_id"]),
+                "asset_id": None if row["asset_id"] is None else str(row["asset_id"]),
+                "asset_filename": row["asset_filename"],
+                "processing_run_id": None if row["processing_run_id"] is None else str(row["processing_run_id"]),
+                "pipeline_version": row["pipeline_version"],
+                "resolved_config": row["resolved_config"],
+                "generation_fingerprint": row["generation_fingerprint"],
+            }, sort_keys=True, separators=(",", ":")) + "\n").encode())
         writer_file.detach()
         observations.seek(0)
         digest = _digest(observations)

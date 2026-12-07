@@ -6,6 +6,7 @@ from threading import Event, Thread
 import pytest
 
 from Pelagia.config import CoreConfig
+from Pelagia.domain import PipelineStage
 from Pelagia.services.context import AppContext
 from Pelagia.services.worker_control import (
     WorkerControlDisabled,
@@ -13,6 +14,7 @@ from Pelagia.services.worker_control import (
     WorkerControlService,
 )
 from Pelagia.storage.worker_control import WorkerControlStore
+from test_postgres import postgres_repo
 
 
 class FakeRepository:
@@ -162,8 +164,61 @@ def test_managed_start_uses_fixed_argv_and_server_database_environment(tmp_path,
     assert captured["command"][:3] == [captured["command"][0], "-m", "Pelagia"]
     assert captured["command"][3:6] == ["worker_run", "--worker-id", worker["worker_id"]]
     assert "classify" not in captured["command"][-1].split(",")
+    assert "interchange_create" not in captured["command"][-1].split(",")
     assert repository.sessions[worker["worker_id"]]["metadata"]["started_by"] == "admin-1"
     assert repository.sessions[worker["worker_id"]]["metadata"]["request_id"] == "request-cpu"
+
+
+def test_desktop_runtime_rejection_terminates_unregistered_ui_worker(tmp_path, monkeypatch):
+    service, _repository = make_service(tmp_path)
+    captured = {}
+
+    class FakeProcess:
+        pid = 43211
+
+        def terminate(self):
+            captured["terminated"] = True
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            captured["killed"] = True
+
+    class RejectingRuntime:
+        def register_api_worker(self, **_kwargs):
+            raise RuntimeError("draining")
+
+    monkeypatch.setattr("Pelagia.services.worker_control.subprocess.Popen", lambda *_args, **_kwargs: FakeProcess())
+    monkeypatch.setattr(WorkerControlService, "_pid_start_token", staticmethod(lambda _pid: "birth-token"))
+    monkeypatch.setattr(WorkerControlService, "_desktop_runtime", lambda _self: RejectingRuntime())
+
+    with pytest.raises(WorkerControlError, match="rejected worker admission"):
+        service.start(profile="cpu", request_id="request-rejected")
+    assert captured["terminated"] is True
+
+
+def test_starting_placeholder_is_not_reported_online(tmp_path):
+    service, repository = make_service(tmp_path)
+    repository.sessions["managed-cpu-pending"] = {
+        "worker_id": "managed-cpu-pending",
+        "status": "starting",
+        "capabilities": ["segment"],
+        "last_heartbeat": datetime.now(UTC),
+    }
+
+    assert service._is_online(repository.sessions["managed-cpu-pending"]) is False
+    repository.sessions["managed-cpu-pending"]["status"] = "idle"
+    assert service._is_online(repository.sessions["managed-cpu-pending"]) is True
+
+
+def test_fixed_cpu_profile_contains_only_claimable_database_stages(postgres_repo, tmp_path):
+    config = postgres_repo.config
+    config.administration.state_directory = tmp_path
+    service = WorkerControlService(AppContext(config=config, repository=postgres_repo))
+    stages = [PipelineStage(value) for value in service.profiles["cpu"]["stages"]]
+
+    assert postgres_repo.claim_jobs("profile-validation", stages=stages) == []
 
 
 def test_stop_is_cooperative_for_external_worker_and_idempotent(tmp_path):

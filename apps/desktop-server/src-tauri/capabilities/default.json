@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-server",
+  "description": "Only the bundled Pelagia Server window can invoke lifecycle commands.",
+  "windows": ["main"],
+  "permissions": ["core:default", "opener:default"]
+}

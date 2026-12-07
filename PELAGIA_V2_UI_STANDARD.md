@@ -391,3 +391,20 @@ scientific/finalized-asset guards. Shared column controls and range-selection
 conventions apply to Status Assets, Import Assets, collection browsers and
 processing-step tables. Clearing selection resets the range anchor; the first
 Shift-click without a visible anchor establishes a new range at the target.
+
+### Server runtime administration — 2026-12-06
+
+System administrators have **Workers** and **Settings** sections in the existing
+administration rail. Project administrators retain project/people management
+without server process or Oracle credentials controls. Worker starts require an
+explicit selected profile and **Start worker** action. Show stable worker IDs,
+real heartbeat readiness and **Draining** separately; offer cooperative stop
+for online external workers as well as API-managed workers. Keep column settings
+and header sorting consistent with other list views.
+
+Oracle Builder configuration opens a modal from Settings. Include enablement,
+service URL, write-only token keep/replace/clear, bounded connection testing,
+revision-checked saving and compact request limits. Never populate the token
+input with a saved credential. Use contextual help for local process policy,
+host scope, drain behavior and connection/transport consequences. The dialog
+must remain usable with expanded limits on narrow viewports.

@@ -28,6 +28,7 @@ sealed-model inference while remaining a CPU-oriented service.
   [configuration](docs/developer-reference.md#configuration), and [developer reference](docs/index.md#developer-reference).
 - Follow the [v2 implementation status and validation commands](docs/v2/implementation-status.md).
 - Learn how to sign in, use Review, and configure the server picker in the [v2 UI guides](docs/v2/ui/README.md).
+- Build and test the separate Pelagia Server and Pelagia Client Tauri apps with the [desktop beta guide](docs/v2/desktop-beta.md).
 
 ## How the repositories fit together
 

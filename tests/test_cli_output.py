@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,32 @@ import Pelagia.cli.app as cli_module
 from Pelagia.config import CoreConfig
 from Pelagia.storage.output import OutputStore
 from Pelagia.storage.postgres import PostgresRepository
+
+
+def test_worker_resume_explicitly_clears_only_named_session_shutdown(monkeypatch):
+    calls = []
+    closed = []
+
+    class Repository:
+        def touch_worker(self, worker_id, **kwargs):
+            calls.append((worker_id, kwargs))
+            return {"worker_id": worker_id, **kwargs}
+
+    context = SimpleNamespace(repository=Repository(), close=lambda: closed.append(True))
+    monkeypatch.setattr(CoreConfig, "load", lambda: CoreConfig())
+    monkeypatch.setattr(cli_module.AppContext, "from_config", lambda _config: context)
+
+    result = CliRunner().invoke(cli_module.app, [
+        "worker_resume", "fixed-cpu", "--stages", "preprocess_frames",
+    ])
+
+    assert result.exit_code == 0, result.output
+    assert calls == [("fixed-cpu", {
+        "status": "starting",
+        "capabilities": ["preprocess_frames"],
+        "shutdown_requested": False,
+    })]
+    assert closed == [True]
 
 
 def test_cleanup_output_compresses_without_connecting_to_postgres(tmp_path, monkeypatch):

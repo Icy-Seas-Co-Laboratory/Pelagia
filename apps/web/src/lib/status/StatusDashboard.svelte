@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
+	import { confirmAction } from '../confirmation';
 	import { addSelection, selectionRange } from '../workbench/selection';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import WorkbenchPanes from '../workbench/WorkbenchPanes.svelte';
@@ -297,7 +298,8 @@
 	async function applyAction(action: Action, ids: string[]) {
 		const client = workspace.client, projectId = workspace.project?.id;
 		if (!client || !projectId || !ids.length || actionBusy || !canWrite) return;
-		if (action === 'stop' && !confirm(`Request cancellation for ${ids.length} selected job(s)? Workers stop at a safe boundary; committed products remain.`)) return;
+		if (action === 'stop' && !await confirmAction(`Request cancellation for ${ids.length} selected job(s)? Workers stop at a safe boundary; committed products remain.`)) return;
+		if (workspace.client !== client || workspace.project?.id !== projectId || actionBusy || !canWrite) return;
 		const control = actionRequest = new AbortController();
 		const current = () => actionRequest === control && !control.signal.aborted && workspace.client === client && workspace.project?.id === projectId;
 		const signal = AbortSignal.any([control.signal, workspace.signal]);
@@ -331,7 +333,8 @@
 	async function retryOracleBuilderJobs() {
 		const client = workspace.client, projectId = workspace.project?.id, recovery = oracleRecovery;
 		if (!client || !projectId || !recovery || !canWrite || recoveryBusy || recovery.total_recoverable <= 0 || recovery.processing_open === false) return;
-		if (!confirm(`Retry ${recovery.total_recoverable.toLocaleString()} Oracle Builder job${recovery.total_recoverable === 1 ? '' : 's'}? This requeues eligible jobs; it does not contact Oracle Builder.`)) return;
+		if (!await confirmAction(`Retry ${recovery.total_recoverable.toLocaleString()} Oracle Builder job${recovery.total_recoverable === 1 ? '' : 's'}? This requeues eligible jobs; it does not contact Oracle Builder.`)) return;
+		if (workspace.client !== client || workspace.project?.id !== projectId || recoveryBusy || !canWrite) return;
 		recoveryBusy = true; actionError = ''; actionMessage = '';
 		try {
 			const result = await client.request<OracleRecovery>(recoveryPath, { method: 'POST', signal: workspace.signal });

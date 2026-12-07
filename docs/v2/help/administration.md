@@ -62,8 +62,10 @@ administration directory, separately from scientific data. Directory/file
 permissions restrict stored credentials to the service account. Back up that
 directory securely; never add it to a source repository.
 
-API processes and managed workers on the same host/catalog share these
-settings. This is a host-local control plane, not a distributed worker launcher.
+API processes and managed workers on the same host and database connection
+identity/schema share these settings. Use consistent database host names and
+state-directory configuration; GUI-managed workers inherit these automatically.
+This is a host-local control plane, not a distributed worker launcher.
 Provision Oracle settings separately on other worker hosts. Out-of-band rollback
 of operational settings requires restarting processes to clear cached revisions.
 

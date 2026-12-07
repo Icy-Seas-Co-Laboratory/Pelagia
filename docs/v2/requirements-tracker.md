@@ -29,6 +29,8 @@ Evidence reviewed: v2 baseline `2b19c56`, PelagiaView `14b350734d7444150709182f9
 | Server directory and project entry (§8.3) | incomplete | Login lists named servers with availability, users can add a personal endpoint, and an authenticated account can choose an authorized project or create one with administrator permission | Browser tests cover healthy and unreachable endpoints, personal entry persistence, refresh, and project permissions. A multi-host HTTPS/CORS deployment check and admin directory editing remain open. |
 | Scientific integrity / authorization | incomplete | Cross-project and role checks apply to query, frozen selections, payloads, jobs, exports, annotations, and archives; stale revision conflicts are explicit | Existing v2 route tests; expanded query/export/archive matrix required |
 | Archive, deployment, scale and cutover | incomplete | Verified project archive restore is non-destructive; combined stack smoke, rollback/migration drill, and production-like latency/10k+ catalog benchmark meet §10/§13 targets | Payload verification exists; archive lifecycle and operational benchmarks open |
+| Pelagia Server Tauri application | incomplete | Separate installer, tray/admin UI, independently supervised headless runtime, authenticated worker controls, safe drain/recovery, and data-preserving upgrades | [Development validation](desktop-validation-2026-12-06.md): native manager attachment, real disposable PostgreSQL/SkerryKV worker heartbeats and API controls, independent process-exit checks, focused regression suites, a signed/notarized macOS Server with LLVM/Numba/PNG/FAISS smoke and 58 packaged checks, all-platform CI and hosted Windows installed-app launch/private-runtime/data-retaining uninstall evidence. Final cross-platform lifecycle, interactive installed-app and upgrade acceptance remain open. |
+| Pelagia Client Tauri application | incomplete | Separate lightweight installer, shared scientific workspace, local/remote sign-in, scoped sessions, authenticated imagery/streaming transfers, and browser/desktop parity | [Development validation](desktop-validation-2026-12-06.md): native sign-in/project entry with live packaged backend, accurate connection probes, native Save cancellation and byte-verified Markdown download, local SQLite picker/upload/import of three PNG ROIs, light/dark Review imagery, pixel-identical PNG save, and production-gateway streaming/security checks. Native geometry ZIP saving also passed with exact imported membership/provenance. The macOS Client is signed/notarized and its private workspace was exercised. Windows/macOS/Linux CI builds and native tests pass for Client. Hosted Windows fresh install, private runtime, expected-window launch and data-retaining uninstall also pass. Interactive installed-app and broader scientific workflows remain open. |
 
 ## Review annotation and scale implementation — 2026-12-04
 
@@ -1433,3 +1435,19 @@ larger memory budget did not bind. Output categories agreed; numeric differences
 were at most about `2e-6`. Eight regression checks passed and the single ML
 worker resumed. Production scheduling defaults remain unchanged. See
 [method, memory scope and scheduler implications](ml-batching-benchmark-2026-12-06.md).
+
+### Runtime worker and Oracle administration — December 6, 2026
+
+| Requirement | Status | Evidence / boundary |
+| --- | --- | --- |
+| v2 worker start/stop | implemented, live/API tested | System-admin-only fixed profiles, trusted local opt-in, durable idempotency/caps, cooperative drain and restart adoption |
+| Lifecycle safety | implemented, PostgreSQL tested | Claimable stage validation; real readiness; shutdown intent/actor preserved by heartbeats; later claimed jobs deferred on stop |
+| Oracle settings | implemented, persistence/API tested | Private host-local settings plus atomic redacted audit, optimistic revisions, write-only credentials, draft readiness probe and next-unit refresh |
+| GUI administration | implemented, browser tested | Explicit Start/Graceful stop, configured columns/header sorting, Oracle modal and help; project-manager exclusion |
+
+Validation: 147 focused backend checks; administrator and manager browser flows;
+light/dark desktop and 390px captures inspected. A real CPU worker was started
+through the live API, replayed without duplication, adopted with the same PID
+after API restart and cooperatively stopped. Live Oracle readiness passed
+without changing the configured connection. The local process-start opt-in is
+enabled on this development instance. See [operator workflow](help/administration.md).

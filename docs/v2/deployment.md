@@ -26,6 +26,15 @@ readiness before enabling this view. Keep a CPU worker registered for
 `versioned_roi_refinement`. Use the original Compose file to select the legacy
 view deployment. [Migration and rollback plan](migration-plan.md)
 
+## Planned desktop applications
+
+The [Pelagia Server and Pelagia Client plan](desktop-applications-plan.md)
+describes separate Tauri applications, service ownership, local/remote client
+connections, packaging, and upgrade acceptance. The [desktop beta guide](desktop-beta.md)
+documents development and installer assembly; platform/recovery acceptance remains
+incomplete. The headless/browser paths documented here remain supported.
+The separate Oracle Builder desktop plan is linked from that plan.
+
 ## Test-instance workspace
 
 Deploy the browser workspace independently when the API, workers, PostgreSQL,
