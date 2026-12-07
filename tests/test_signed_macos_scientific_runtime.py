@@ -51,9 +51,11 @@ def test_probe_checks_seal_before_and_after_isolated_cpu_science(monkeypatch, tm
     assert python_call[1:5] == ("-I", "-B", "-u", "-c")
     assert "check_jit_execution()" in python_call[5]
     assert "@numba.njit(cache=False)" in python_call[5]
-    assert "device=\"cpu\"" in python_call[5]
+    assert "imagecodecs.png_decode(imagecodecs.png_encode(pixels))" in python_call[5]
+    assert "cv2.threshold" in python_call[5]
+    assert "import torch" not in python_call[5]
     assert environment["PYTHONDONTWRITEBYTECODE"] == "1"
-    for name in ("MPLCONFIGDIR", "NUMBA_CACHE_DIR", "TORCH_HOME", "XDG_CACHE_HOME"):
+    for name in ("MPLCONFIGDIR", "NUMBA_CACHE_DIR", "XDG_CACHE_HOME"):
         assert not Path(environment[name]).is_relative_to(app)
 
 

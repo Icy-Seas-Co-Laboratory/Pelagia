@@ -53,8 +53,8 @@ build should be reassessed so it can be removed.
 
 After signing and strict verification, the Server helper automatically runs a
 bounded scientific smoke before contacting Apple: llvmlite's executable-memory
-check, a Numba `njit(cache=False)` numeric function, and NumPy/SciPy/FAISS/CPU
-PyTorch operations. It verifies that imports stay in the private prefix and
+check, a Numba `njit(cache=False)` numeric function, and NumPy/SciPy/FAISS, lossless PNG and OpenCV CPU
+operations. It verifies that imports stay in the private prefix and
 that the application seal still validates afterward. Bytecode writes are
 disabled and caches use an owned temporary directory. The direct diagnostic
 command is:

@@ -28,16 +28,17 @@ from llvmlite.binding import check_jit_execution
 # it explicit so a hardened-runtime failure is unambiguous in probe output.
 check_jit_execution()
 
+import cv2
 import faiss
+import imagecodecs
 import numba
 import numpy as np
 import oracle_data_contracts
 import Pelagia.desktop
 import scipy
 from scipy import special
-import torch
 
-modules = (faiss, numba, np, oracle_data_contracts, Pelagia.desktop, scipy, torch)
+modules = (cv2, faiss, imagecodecs, numba, np, oracle_data_contracts, Pelagia.desktop, scipy)
 for module in modules:
     location = Path(module.__file__).resolve(strict=True)
     if not location.is_relative_to(runtime):
@@ -61,16 +62,21 @@ index.add(np.array([[0.0, 0.0], [2.0, 2.0]], dtype=np.float32))
 distances, neighbors = index.search(np.array([[0.1, 0.1]], dtype=np.float32), 1)
 if int(neighbors[0, 0]) != 0 or not np.isfinite(distances[0, 0]):
     raise RuntimeError("FAISS returned an incorrect CPU result")
-if torch.arange(4, device="cpu").sum().item() != 6:
-    raise RuntimeError("PyTorch returned an incorrect CPU result")
+pixels = np.arange(12, dtype=np.uint8).reshape(3, 4)
+if not np.array_equal(imagecodecs.png_decode(imagecodecs.png_encode(pixels)), pixels):
+    raise RuntimeError("the lossless PNG codec did not preserve pixel values")
+_, binary = cv2.threshold(pixels, 5, 255, cv2.THRESH_BINARY)
+if not np.array_equal(binary, np.where(pixels > 5, 255, 0).astype(np.uint8)):
+    raise RuntimeError("OpenCV returned an incorrect CPU threshold result")
 
 print(json.dumps({
     "faiss": getattr(faiss, "__version__", "unknown"),
+    "imagecodecs": imagecodecs.__version__,
     "llvmlite_jit": "ok",
     "numba": numba.__version__,
     "numpy": np.__version__,
+    "opencv": cv2.__version__,
     "scipy": scipy.__version__,
-    "torch": torch.__version__,
 }, sort_keys=True))
 """
 
@@ -144,7 +150,6 @@ def scientific_smoke(app: Path) -> str:
                     "NUMBA_CACHE_DIR": str(scratch / "numba"),
                     "PYTHONDONTWRITEBYTECODE": "1",
                     "PYTHONNOUSERSITE": "1",
-                    "TORCH_HOME": str(scratch / "torch"),
                     "XDG_CACHE_HOME": str(scratch / "xdg"),
                 }
             )
