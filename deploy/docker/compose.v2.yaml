@@ -8,5 +8,6 @@ services:
       args: !reset {}
     environment:
       PELAGIA_SERVER_DIRECTORY: ${PELAGIA_SERVER_DIRECTORY:-}
+      PELAGIA_DISCOVERY_URL: ${PELAGIA_DISCOVERY_URL-https://pelagia.studio/discovery.json}
       ORIGIN: ${PELAGIA_WEB_ORIGIN:-}
       PROTOCOL_HEADER: X-Forwarded-Proto

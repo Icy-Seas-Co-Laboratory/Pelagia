@@ -44,7 +44,7 @@ function persistSession(session: SavedSession | null): void {
 
 function createWorkspace(directory: ServerEntry[]) {
 	let servers = $state(directory);
-	let server = $state(directory[0].url);
+	let server = $state((directory.find((entry) => entry.default) ?? directory[0]).url);
 	let connections = $state<Record<string, ConnectionState>>({});
 	let connection = $derived(connections[server] ?? 'unknown');
 	let token = $state<string | null>(null);

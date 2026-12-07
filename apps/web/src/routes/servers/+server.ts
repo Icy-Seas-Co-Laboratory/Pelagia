@@ -12,7 +12,7 @@ export const POST: RequestHandler = async ({ cookies, request, url }) => {
   }
   const entry = parseServerEntry(await request.json().catch(() => null));
   if (!entry) {
-    return json({ message: 'Enter a name and an HTTPS API address, /api, or a loopback HTTP address.' }, { status: 400 });
+    return json({ message: 'Enter a name and an HTTP or HTTPS API address, or /api.' }, { status: 400 });
   }
 
   const personal = readServerEntries(cookies.get(SERVER_DIRECTORY_COOKIE) ?? '[]');

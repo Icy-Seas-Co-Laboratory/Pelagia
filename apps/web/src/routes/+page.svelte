@@ -19,6 +19,20 @@
 	let serverError = $state('');
 	let addingServer = $state(false);
 	let probes: AbortController | undefined;
+	let credentialIndex = $state(0);
+	const selectedServer = $derived(workspace.servers.find((entry) => entry.url === workspace.server));
+	const selectedCredentials = $derived(selectedServer?.credentials?.[credentialIndex]);
+	const mixedContent = $derived(page.url.protocol === 'https:' && workspace.server.startsWith('http://') &&
+		!['localhost', '127.0.0.1', '[::1]'].includes(new URL(workspace.server).hostname));
+
+	$effect(() => {
+		// Login details belong to one endpoint, including public demo details.
+		void workspace.server;
+		credentialIndex = 0;
+		username = '';
+		password = '';
+		error = '';
+	});
 
 	const projectChooserRequested = $derived(
 		page.url.searchParams.get('create') === 'project' || page.url.searchParams.get('projects') === 'choose'
@@ -156,6 +170,17 @@
 			<button type="button" class="quiet return-to-login" disabled={busy} onclick={() => { error = ''; showProjectForm = false; void workspace.logout(); }}>Use another account or server</button>
 		{:else}
 			<h1 id="login-title">Sign in to Pelagia</h1>
+			{#if page.data.discovery}
+				<div class="discovery-summary">
+					{#if page.data.discovery.directory}
+						<p>{page.data.discovery.directory.name}</p>
+						{#if page.data.discovery.directory.description}<p class="muted">{page.data.discovery.directory.description}</p>{/if}
+						{#if page.data.discovery.directory.rejected}<p class="muted" role="status">{page.data.discovery.directory.rejected} unsupported server {page.data.discovery.directory.rejected === 1 ? 'entry was' : 'entries were'} omitted. Check server names and HTTP or HTTPS API addresses.</p>{/if}
+					{:else}
+						<p class="muted" role="status">Server discovery is unavailable. Configured and personal servers are still available.</p>
+					{/if}
+				</div>
+			{/if}
 			<div class="server-field">
 				<div class="server-picker">
 					<label for="server">Server</label>
@@ -173,17 +198,35 @@
 				</span>
 				<span class="server-address">{page.data.desktopApi ?? workspace.server}</span>
 			</p>
+			{#if selectedServer?.description}<p class="server-description muted">{selectedServer.description}</p>{/if}
+			{#if selectedServer?.access?.length}<p class="server-description muted">Access: {selectedServer.access.join(' / ')}{selectedServer.access.some((access) => access === 'vpn' || access === 'lan') ? ' · Connect to the required network before signing in.' : ''}</p>{/if}
+			{#if mixedContent}<p class="server-description muted" role="status">Your browser may block this HTTP server from an HTTPS page. Open Pelagia over HTTP on the VPN, or connect through a same-origin proxy.</p>{/if}
 			{#if page.data.desktop}<p class="muted">Use the application's Connection menu to choose another server.</p>{/if}
 			{#if showServerForm}
 				<form class="server-form" aria-label="Add a server" onsubmit={(event) => { event.preventDefault(); void addServer(); }}>
 					<label>Server name <input bind:value={serverName} maxlength="64" required /></label>
 					<label>API address <input bind:value={serverAddress} maxlength="400" spellcheck="false" required /></label>
-					<small class="muted">Use an HTTPS API address. Additions are saved in this browser.</small>
+					<small class="muted">Use an HTTP or HTTPS API address. Additions are saved in this browser.</small>
 					{#if serverError}<p class="form-error" role="alert">{serverError}</p>{/if}
 					<button disabled={addingServer}>{addingServer ? 'Saving…' : 'Save server'}</button>
 				</form>
 			{/if}
 			<form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
+				{#if selectedCredentials}
+					<div class="public-credentials">
+						{#if selectedServer?.credentials && selectedServer.credentials.length > 1}
+							<label>Demo account
+								<select bind:value={credentialIndex} disabled={busy || addingServer} onchange={() => { username = ''; password = ''; error = ''; }}>
+									{#each selectedServer.credentials as account, index}
+										<option value={index}>{account.name ?? account.username}{account.role ? ` · ${account.role}` : ''}</option>
+									{/each}
+								</select>
+							</label>
+						{/if}
+						<button type="button" class="quiet" disabled={busy || addingServer} onclick={() => { if (selectedCredentials) { username = selectedCredentials.username; password = selectedCredentials.password; } }}>Use advertised demo credentials</button>
+						<small class="muted">These login details are publicly listed by the server directory.</small>
+					</div>
+				{/if}
 				<label>Username <input bind:value={username} autocomplete="username" required /></label>
 				<label>Password <input bind:value={password} type="password" autocomplete="current-password" required /></label>
 				{#if error}<p class="form-error" role="alert">{error}</p>{/if}
@@ -195,6 +238,9 @@
 
 <style>
 	.chooser-account { position: absolute; right: 1rem; top: 1rem; }
+	.discovery-summary { margin-top: 1rem; overflow-wrap: anywhere; }
+	.discovery-summary p, .server-description { margin: .35rem 0; }
+	.public-credentials { display: grid; gap: .35rem; }
 	.server-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--wb-space-2); margin-top: 1.45rem; }
 	.server-picker { display: grid; gap: .35rem; min-width: 0; }
 	select { width: 100%; min-width: 0; }

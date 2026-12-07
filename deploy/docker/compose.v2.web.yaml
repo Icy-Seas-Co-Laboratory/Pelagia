@@ -13,6 +13,7 @@ services:
       dockerfile: apps/web/Dockerfile
     environment:
       PELAGIA_SERVER_DIRECTORY: ${PELAGIA_SERVER_DIRECTORY:-/api}
+      PELAGIA_DISCOVERY_URL: ${PELAGIA_DISCOVERY_URL-https://pelagia.studio/discovery.json}
       ORIGIN: ${PELAGIA_WEB_ORIGIN:-}
       PROTOCOL_HEADER: X-Forwarded-Proto
     expose: ["3000"]

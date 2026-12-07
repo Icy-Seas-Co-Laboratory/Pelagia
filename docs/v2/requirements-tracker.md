@@ -26,7 +26,7 @@ Evidence reviewed: v2 baseline `2b19c56`, PelagiaView `14b350734d7444150709182f9
 | 7. General scientific Export | incomplete | Independent scope, field selection, transformation, aggregation, units, format and validation choices generate reproducible JSON/SQLite/XLSX/archives with manifest and durable status | Current geometry ZIP/preview only; shared analytical contract and formats remain |
 | 8. Immutable records, UUIDs, lineage, historical generations | incomplete | Source and derived products cannot be overwritten; every output resolves permanent UUID, inputs, parameters, code/preset revision, run and generation; promotion and archive preserve history | `tests/test_v2_refinement_products.py` and generation tests cover refinement; extraction/segmentation lineage and archive round-trip remain |
 | UI standard gates: tokens, dense anatomy, gallery, viewer, alternative views, accessibility | incomplete | Automated and browser checks cover both themes, representative imagery, keyboard/focus, pointer zoom/pan, overlays, pane resize, empty/error/loading states, and responsive viewports; captures are retained | Current Review acceptance and open gaps are recorded in `ui-audit.md` |
-| Server directory and project entry (§8.3) | incomplete | Login lists named servers with availability, users can add a personal endpoint, and an authenticated account can choose an authorized project or create one with administrator permission | Browser tests cover healthy and unreachable endpoints, personal entry persistence, refresh, and project permissions. A multi-host HTTPS/CORS deployment check and admin directory editing remain open. |
+| Server directory and project entry (§8.3) | incomplete | Login lists named servers with availability, users can add a personal endpoint, and an authenticated account can choose an authorized project or create one with administrator permission | Browser tests cover healthy/unreachable endpoints, personal persistence, refresh, and project permissions. Hosted v1 discovery now supplies descriptions, access hints, advertised defaults, named demo-account choices and HTTP VPN endpoints; bounded fetch/cache and HTTPS-fixture browser checks pass. Live multi-host HTTPS/CORS and admin directory editing remain open. See the 2026-12-07 discovery record. |
 | Scientific integrity / authorization | incomplete | Cross-project and role checks apply to query, frozen selections, payloads, jobs, exports, annotations, and archives; stale revision conflicts are explicit | Existing v2 route tests; expanded query/export/archive matrix required |
 | Archive, deployment, scale and cutover | incomplete | Verified project archive restore is non-destructive; combined stack smoke, rollback/migration drill, and production-like latency/10k+ catalog benchmark meet §10/§13 targets | Payload verification exists; archive lifecycle and operational benchmarks open |
 | Pelagia Server Tauri application | incomplete | Separate installer, tray/admin UI, independently supervised headless runtime, authenticated worker controls, safe drain/recovery, and data-preserving upgrades | [Development validation](desktop-validation-2026-12-06.md): native manager attachment, real disposable PostgreSQL/SkerryKV worker heartbeats and API controls, independent process-exit checks, focused regression suites, a signed/notarized macOS Server with LLVM/Numba/PNG/FAISS smoke and 58 packaged checks, all-platform CI and hosted Windows installed-app launch/private-runtime/data-retaining uninstall evidence. Final cross-platform lifecycle, interactive installed-app and upgrade acceptance remain open. |
@@ -1451,3 +1451,45 @@ through the live API, replayed without duplication, adopted with the same PID
 after API restart and cooperatively stopped. Live Oracle readiness passed
 without changing the configured connection. The local process-start opt-in is
 enabled on this development instance. See [operator workflow](help/administration.md).
+
+### Hosted server discovery — 2026-12-07
+
+The web connection screen consumes deployment-controlled schema-version-1 JSON
+from `https://pelagia.studio/discovery.json` (override/disable with
+`PELAGIA_DISCOVERY_URL`). Named instances retain normalized addresses,
+descriptions, access hints, explicit `default: true`, and optional intentionally
+public demo credentials. An explicit form-fill action precedes sign-in; endpoint
+changes clear both fields. Personal cookies retain only names/URLs, and native
+desktop connections remain controlled by their existing gateway/menu.
+
+Fetches omit credentials, reject redirects, bound time/body/entry count, and
+cache success/failure separately. Deployment entries override discovered URLs
+and defaults. Discovery failure keeps configured/personal connections usable.
+See [configuration and wire example](ui/server-directory.md).
+
+Validation: Svelte check and production build pass; focused Node regressions
+cover parsing, fetch limits/cache and directory composition. The production web
+build was exercised with a trusted local HTTPS discovery fixture in Chromium:
+advertised-default selection, metadata, compatibility probe, explicit credential
+fill/endpoint isolation, offline fallback and personal persistence passed. Light
+and dark screenshots at 1280px and 390px were inspected; no horizontal overflow
+or browser runtime errors were observed. No scientific renderer changed.
+
+Live follow-up: the public document now returns HTTP 200. All four entries
+parse, including three plain HTTP VPN servers. Both the original single-account
+object and the deployed named-account array are supported; account changes
+clear the form before explicit filling. The optional live browser smoke check
+listed all four servers and the four demo accounts without signing in.
+
+HTTP API endpoints are accepted in discovery, deployment configuration, personal
+entries and saved sessions. Browser fixture checks exercise HTTP health/capability
+probes, the exact HTTP login destination, personal persistence, account choices
+and credential clearing. Twelve Node regressions, Svelte check and production
+build pass, with updated light/dark desktop/mobile inspection. An HTTPS-hosted
+GUI explains possible browser mixed-content blocking for remote HTTP APIs.
+
+Unverified: VPN/LAN reachability, successful deployed remote authentication and
+native desktop discovery. The live demo health endpoint returns 200, but
+`/pelagia-api/v2/capabilities` returns 404. The local browser reported Unavailable;
+the health response also omitted CORS allowance for the local test origin.
+No remote document, server configuration or deployment was changed.

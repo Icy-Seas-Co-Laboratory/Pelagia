@@ -370,7 +370,7 @@ along its sequence. See [Available workflows](workspace.md#available-workflows).
 | Pipeline and reprocessing | The browser preview confirmed reuse of compatible results. The v2 backend can freeze an identity-refinement run and retain experimental generations. Building from extraction or segmentation, named presets, stage choices, and run priorities are still needed for the proposed workflow. [Processing lifecycle](processing-lifecycle.md) |
 | Specialized workbenches | Image inspection and run preview have dedicated dialogs. Import preview is inline. Ingestion, Explorer, and preset and pipeline configuration need focused workspaces. Persistent geometry edits and calibrated measurements remain open. |
 | Annotation, storage, and provenance | The PostgreSQL-backed v2 flow exposes preferred and retained generation UUIDs, run lineage, and human annotations. Registry migration, unified evidence and taxonomy, and explicit SQLite interchange from the workspace remain open. [Implementation status](implementation-status.md) |
-| Multi-instance connectivity | The login form exposes a URL field and the default instance reported available. The server supplies configured URLs, and the browser keeps manually entered addresses. Named, centrally managed entries and a clear connection-management flow remain open. |
+| Multi-instance connectivity | The login form exposes a URL field and the default instance reported available. The server supplies configured URLs, and the browser keeps manually entered addresses. Hosted v1 discovery now adds named descriptions/access hints, an advertised default and explicit public demo-credential fill; see the 2026-12-07 record below. Live multi-host deployment and administrator editing remain open. |
 | Compatibility and modularity | The modular monorepo has an optional web app and a generated `/v2` client alongside legacy endpoints. This browser pass used one local v2 instance. Legacy and multi-instance compatibility require separate verification. [API contract](api-contract.md) |
 | Archival | Review exposes retained payload verification. Complete project manifests, verified isolated restoration, and cold-storage detachment still require implementation and validation. [Storage and archives](storage-and-archives.md) |
 | Responsiveness | The local fixture was responsive in the browser, and the earlier 240-ROI measurement is documented above. Large operational catalogs still need server-side query and selection tests with production-like storage and network conditions. |
@@ -1926,3 +1926,35 @@ worker captures in ignored `tmp/admin-controls/`; narrow tables scroll inside
 their container. Backend persistence/authorization is tested separately, with
 real live API start/replay/restart-adopt/stop and Oracle readiness checks. No
 external supervisor or cross-host process-start acceptance is claimed.
+
+### Hosted discovery connection screen — 2026-12-07
+
+The existing sign-in picker now merges the hosted discovery document with
+deployment and personal entries. The selected server shows its description and
+network hints separately from measured availability. Public demo credentials
+require an explicit fill action followed by Sign in; changing endpoint clears
+both login fields. Unsupported entries and discovery failure have visible status
+messages while configured/personal connections remain usable.
+
+Production-build Chromium checks with a local trusted HTTPS directory passed:
+advertised-default selection, metadata/probe state, public-credential fill with
+no automatic login, exact selected login destination, clearing fields on server
+change, fallback on HTTP 404, and personal-entry persistence. Light/dark sign-in
+screens were inspected at 1280 × 900 and 390 × 900; no horizontal overflow or
+runtime errors. The scientific workspace and imagery renderers are unchanged.
+
+[Configuration, schema and repeatable checks](ui/server-directory.md). Live
+successful remote authentication/CORS and private-network reachability remain
+unverified. Web discovery does not alter native desktop connection selection.
+
+The subsequent live document check returned 200 and all four entries loaded,
+including HTTP VPN endpoints and the named demo-account array. The account
+picker displays advertised names/roles, defaults to the first account and
+clears login fields on account changes. HTTP endpoints are accepted in personal
+entries as well as discovery; an HTTPS GUI explains browser mixed-content
+restrictions. Updated Chromium fixture checks passed HTTP probing/login target,
+personal persistence, account selection and server/credential isolation; both
+themes and widths were inspected again. The optional live smoke check listed
+all servers and demo accounts without signing in. The live demo health is 200,
+its v2 capability path is 404, and the local browser reported Unavailable;
+remote backend compatibility and CORS remain deployment acceptance gates.
