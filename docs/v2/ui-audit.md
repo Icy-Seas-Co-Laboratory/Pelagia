@@ -1967,3 +1967,12 @@ light/dark themes and desktop/mobile widths. Discovery regressions, Svelte check
 and web build pass. No additional visual changes were made for versioning.
 [Release notes](../releases/v0.2.1.md) retain the remote authentication, CORS,
 VPN reachability and native-installer limitations.
+
+### Desktop release delivery automation — 2026-12-07
+
+Release publication now schedules both desktop apps on Windows, macOS and Linux
+and attaches verified unsigned bundles after the full matrix passes. The
+existing client browser/interaction and Windows installed-app checks remain in
+the build matrix. No workspace layout or interaction changed. Packaging and
+signing status are described in [desktop release delivery](desktop-beta.md#automatic-release-bundles);
+a hosted build does not replace the remaining scientific or clean-host checks.

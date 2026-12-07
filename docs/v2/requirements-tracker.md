@@ -1505,3 +1505,19 @@ production-build connection browser check, Svelte check and web build passed.
 Three regression fixtures now exercise the durable CPU-to-ML handoff and valid
 codec policies without changing runtime processing. Native installers and live
 remote authentication retain their separately recorded acceptance gates.
+
+### Automatic desktop release bundles — 2026-12-07
+
+Published releases now trigger the Client/Server × Windows/macOS/Linux build
+matrix, with a main-branch manual backfill for older release tags. Tagged source
+and installer version are checked; read-only builds feed a separate publisher
+that verifies all six target manifests, source/run identity and installer hashes
+before attaching explicitly unsigned assets and checksums. Protected signing
+processes remain separate. [Workflow and operator guide](desktop-beta.md#automatic-release-bundles).
+
+Local helper/signing-policy validation passed 102 tests with one Windows-only
+skip; workflow linting passed. Checks cover publication guards, immutable action
+refs, credential isolation, pinned source/version/contracts, incomplete or
+tampered artifacts and filename/symlink safety.
+Hosted matrix execution and release asset delivery are verified separately from
+these local checks; signing and clean-host acceptance remain platform gates.

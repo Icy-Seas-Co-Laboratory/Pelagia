@@ -1,8 +1,14 @@
-name: Desktop beta builds
+name: Desktop builds and release bundles
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Existing published release to backfill (blank builds CI artifacts only)
+        required: false
+        type: string
       contracts_ref:
         description: Oracle Builder commit containing the compatible oracle_data_contracts package
         required: true
@@ -25,11 +31,45 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ inputs.release_tag || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      source_sha: ${{ steps.context.outputs.source_sha }}
+      release_tag: ${{ steps.context.outputs.release_tag }}
+      release_id: ${{ steps.context.outputs.release_id }}
+      version: ${{ steps.context.outputs.version }}
+      publish: ${{ steps.context.outputs.publish }}
+      contracts_ref: ${{ steps.context.outputs.contracts_ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/desktop_release_context.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: { python-version: '3.12' }
+      - name: Resolve immutable release source and publication eligibility
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CONTRACTS_REF: ${{ inputs.contracts_ref || '76163d493695acabfe5e99894f9d52b0bb2f1035' }}
+        run: >
+          python scripts/desktop_release_context.py prepare
+          --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
+          --branch "$DEFAULT_BRANCH" --source-sha "$GITHUB_SHA"
+          --event "$GITHUB_EVENT_NAME" --workflow-ref "$GITHUB_REF"
+          --contracts-ref "$CONTRACTS_REF"
+          --output "$GITHUB_OUTPUT"
+
   desktop:
+    needs: prepare
     defaults:
       run:
         shell: bash
@@ -41,13 +81,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+      - name: Check out release tooling from the workflow commit
+        if: needs.prepare.outputs.publish == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: scripts/desktop_release_assets.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.23.0'
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with: { toolchain: '1.100.1' }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: apps/desktop-${{ matrix.application }}/src-tauri -> target
       - name: Linux native dependencies
@@ -73,21 +126,21 @@ jobs:
           npm run desktop:test:confirmation
           npm run desktop:test:login
           npm run desktop:test:download-ui
-      - uses: actions/setup-python@v5
-        if: matrix.application == 'server'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
         if: matrix.application == 'server'
         with:
           version: '0.13.13'
       - name: Fetch compatible standalone contracts source
         if: matrix.application == 'server'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: Icy-Seas-Co-Laboratory/oracle-builder
-          ref: ${{ inputs.contracts_ref || '76163d493695acabfe5e99894f9d52b0bb2f1035' }}
+          ref: ${{ needs.prepare.outputs.contracts_ref }}
           path: .desktop-contracts
+          persist-credentials: false
           token: ${{ secrets.ORACLE_CONTRACTS_READ_TOKEN || github.token }}
       - name: Build compatible contracts wheel
         if: matrix.application == 'server'
@@ -98,12 +151,30 @@ jobs:
       - name: Test packaged runtime outside the checkout
         if: matrix.application == 'server'
         run: python scripts/test_packaged_desktop_runtime.py --resources apps/desktop-server/src-tauri/resources
+      - name: Set installer version from the release tag
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          config = Path(os.environ['RUNNER_TEMP']) / 'pelagia-release-config.json'
+          config.write_text(json.dumps({'version': os.environ['RELEASE_VERSION']}))
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+              output.write(f'TAURI_RELEASE_CONFIG={config}\n')
+          PYTHON
       - name: Native tests
         run: cargo test --locked --manifest-path apps/desktop-${{ matrix.application }}/src-tauri/Cargo.toml
       - name: Build installers
-        run: npm run desktop:${{ matrix.application }}:build
+        run: |
+          if [[ -n "${TAURI_RELEASE_CONFIG:-}" ]]; then
+            npm run desktop:${{ matrix.application }}:build -- --config "$TAURI_RELEASE_CONFIG"
+          else
+            npm run desktop:${{ matrix.application }}:build
+          fi
         env:
-          # Local/test artifacts are unsigned unless the release environment supplies signing.
+          # Automatic bundles have no distribution signing/notarization credentials.
           CI: 'true'
       - name: Smoke installed Pelagia Client NSIS package
         if: runner.os == 'Windows' && matrix.application == 'client'
@@ -129,9 +200,31 @@ jobs:
           --python-import Pelagia.storage.output
           --python-import oracle_data_contracts
           --log-directory .desktop-install-smoke/server
-      - uses: actions/upload-artifact@v4
+      - name: Stage unsigned release bundles and provenance
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          CONTRACTS_SHA: ${{ needs.prepare.outputs.contracts_ref }}
+          PLATFORM: ${{ runner.os == 'Windows' && 'windows' || runner.os == 'macOS' && 'macos' || 'linux' }}
+        run: >
+          python .release-tools/scripts/desktop_release_assets.py stage
+          --bundle-root apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle
+          --output .desktop-release --application ${{ matrix.application }}
+          --platform "$PLATFORM" --architecture "$RUNNER_ARCH"
+          --tag "$RELEASE_TAG" --source-sha "$SOURCE_SHA" --run-id "$GITHUB_RUN_ID" --contracts-sha "$CONTRACTS_SHA"
+      - name: Upload release candidates
+        if: needs.prepare.outputs.publish == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pelagia-${{ matrix.application }}-${{ matrix.os }}-${{ github.sha }}
+          name: pelagia-release-${{ matrix.application }}-${{ matrix.os }}
+          path: .desktop-release/*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: needs.prepare.outputs.publish != 'true'
+        with:
+          name: pelagia-${{ matrix.application }}-${{ matrix.os }}-${{ needs.prepare.outputs.source_sha }}
           retention-days: 14
           include-hidden-files: true
           path: |
@@ -145,12 +238,63 @@ jobs:
           if-no-files-found: error
       - name: Upload failed desktop acceptance diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pelagia-${{ matrix.application }}-${{ matrix.os }}-acceptance-diagnostics-${{ github.sha }}
+          name: pelagia-${{ matrix.application }}-${{ matrix.os }}-acceptance-diagnostics-${{ needs.prepare.outputs.source_sha }}
           retention-days: 14
           if-no-files-found: ignore
           include-hidden-files: true
           path: |
             .cache/desktop/packaged-runtime-failure-logs/**
             .desktop-install-smoke/${{ matrix.application }}/**
+
+  publish:
+    needs: [prepare, desktop]
+    if: >-
+      needs.prepare.outputs.publish == 'true' &&
+      (github.event_name == 'release' ||
+      (github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: desktop-release-upload-${{ needs.prepare.outputs.release_tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/desktop_release_context.py
+            scripts/desktop_release_assets.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: pelagia-release-*
+          merge-multiple: true
+          path: distribution
+      - name: Verify every platform, artifact hash and source identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          CONTRACTS_SHA: ${{ needs.prepare.outputs.contracts_ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python scripts/desktop_release_context.py verify \
+            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" \
+            --branch "$DEFAULT_BRANCH" --source-sha "$SOURCE_SHA" --release-id "$RELEASE_ID"
+          python scripts/desktop_release_assets.py verify \
+            --directory distribution --tag "$RELEASE_TAG" --source-sha "$SOURCE_SHA" --run-id "$GITHUB_RUN_ID" --contracts-sha "$CONTRACTS_SHA"
+      - name: Attach unsigned installers, manifests and checksums to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        # Never overwrite an existing asset or mix unsigned files into signed workflows.
+        run: gh release upload "$RELEASE_TAG" distribution/* --repo "$GITHUB_REPOSITORY"

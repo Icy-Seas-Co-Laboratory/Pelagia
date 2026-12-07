@@ -163,7 +163,8 @@ mutable state and credentials remain outside those resources.
 Each app's artifacts appear under its own `src-tauri/target/release/bundle/`.
 The [desktop beta workflow](../../.github/workflows/desktop-beta.yml) creates
 native Windows/macOS/Linux build artifacts, runs native tests, and stages the
-Server's contracts/private runtime. It does not publish releases. A private
+Server's contracts/private runtime. Published GitHub releases also trigger the
+full matrix and attach explicitly unsigned bundles after all six jobs pass. A private
 Oracle repository may require a read-only `ORACLE_CONTRACTS_READ_TOKEN` in the
 build environment. The workflow pins a contracts source commit and allows an
 explicit replacement commit at dispatch time.
@@ -172,6 +173,56 @@ Artifacts are development/beta builds unless release signing is configured.
 Use the [macOS distribution signing guide](desktop-macos-signing.md) for the
 explicit app-then-DMG notarization procedure. Distribution signing and clean-host
 acceptance are separate gates; no signing credentials are stored in the repositories.
+
+## Automatic release bundles
+
+Publishing a GitHub Release runs the desktop workflow for both **Client** and
+**Server** on Windows 2025, macOS 15 and Ubuntu 24.04. The workflow builds the
+exact tagged source, checks that its Python version matches the tag, and sets
+the installer version through Tauri's configuration override. Source tags remain
+immutable. macOS bundles use the runner's native architecture; the filenames
+state the architecture. This does not add an Intel/universal macOS target.
+
+The matrix produces NSIS EXE/MSI on Windows, DMG on macOS, and DEB/RPM/AppImage
+on Linux. Bundles are named
+`pelagia-{client|server}-vVERSION-{platform}-{architecture}-unsigned.EXT`.
+They have **no distribution signing or Apple notarization**. Existing protected
+Windows signing, Linux attestation and local macOS notarization remain separate
+operations; these automatic builds do not use their credentials or claim their
+verification. See the platform signing guides before trusted distribution.
+
+All six build/acceptance jobs must succeed before the publisher runs. Only the
+publisher gets release-write permission; pull requests and ordinary manual CI
+runs cannot publish. The publisher checks six canonical target manifests,
+installer sizes and SHA-256 hashes, source commit, pinned Server contracts
+commit, run ID, and unchanged release
+identity/tag before uploading. The release receives the installers, per-target
+JSON manifests, and `SHA256SUMS-unsigned.txt`. Existing release assets are never
+overwritten. A failed job leaves the release's existing assets intact; retry
+failed jobs after diagnosing the logs. An interrupted upload can leave a partial
+set of new unsigned assets; inspect those before retrying publication.
+
+For an already published tag, dispatch the current workflow from `main`:
+
+```bash
+gh workflow run desktop-beta.yml --ref main -f release_tag=v0.2.1
+```
+
+This supports backfilling tags created before the automatic workflow existed.
+Build source comes from that tag; staging/verification tools come from the
+workflow commit. The tag must resolve to the default branch's history and match
+the package version. An empty `release_tag` performs CI builds without release
+publication. A `contracts_ref` override must be a full immutable Oracle Builder
+commit; the default compatible contracts revision remains pinned.
+
+The release event is `published`, which also covers published prereleases.
+A tag push alone does not publish bundles. Releases created by another workflow
+using its default `GITHUB_TOKEN` do not trigger a new release workflow; dispatch
+this workflow explicitly in that case. The manual dispatch must originate from
+the repository default branch. Workflow files must exist in the release's
+source history for automatic events; use the backfill for older tags. See
+[GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)
+and [token triggering rules](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs).
 
 ## Verification and release gates
 
@@ -223,8 +274,10 @@ execution, `review_prototype_evidence` production-prototype filtering, and
 a targeted comparison reproduced all three at both the original baseline
 `aa028ec0c52d` and desktop review `e2ab01f2abdc`. The ML tests omit the dedicated
 evidence consumer, and the codec test constructs an invalid configuration
-before reaching its intended check. The unchanged failures are not hidden by
-the focused desktop checks. Cross-platform CI and Windows basic installed launch
+before reaching its intended check. Those failures were corrected by test-only fixture updates in v0.2.1: the
+repository suite now passes 1,727 tests with six documented skips. The fixtures
+run the dedicated ML consumer and preserve a valid lossless mask policy while
+excluding Zstandard. See [release validation](../releases/v0.2.1.md). Cross-platform CI and Windows basic installed launch
 checks now pass. Distribution signing, clean-host macOS/Linux install/removal,
 reboot recovery and the complete scientific acceptance matrix are tracked in
 the current validation record.
