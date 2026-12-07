@@ -58,6 +58,12 @@ and process birth identity still match the runtime ledger. `--force` is a
 separate operation for a process that failed to exit; it does not promise a new
 scientific checkpoint.
 
+After worker drain, the private API allows five seconds for HTTP connections
+to finish, within the supervisor's ten-second API exit budget. Long-lived job
+event streams are canceled at that boundary so a connected Client cannot keep
+normal Stop waiting indefinitely. Canceled SQLite download responses remove
+their owned temporary files in a `finally` block.
+
 ```bash
 python -m Pelagia.desktop --config /srv/pelagia/pelagia-runtime.json status
 python -m Pelagia.desktop --config /srv/pelagia/pelagia-runtime.json drain --reason maintenance

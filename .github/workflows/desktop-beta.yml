@@ -133,6 +133,7 @@ jobs:
         with:
           name: pelagia-${{ matrix.application }}-${{ matrix.os }}-${{ github.sha }}
           retention-days: 14
+          include-hidden-files: true
           path: |
             apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle/dmg/*.dmg
             apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle/deb/*.deb
@@ -149,6 +150,7 @@ jobs:
           name: pelagia-${{ matrix.application }}-${{ matrix.os }}-acceptance-diagnostics-${{ github.sha }}
           retention-days: 14
           if-no-files-found: ignore
+          include-hidden-files: true
           path: |
             .cache/desktop/packaged-runtime-failure-logs/**
             .desktop-install-smoke/${{ matrix.application }}/**
