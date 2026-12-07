@@ -34,11 +34,35 @@ source control. Do not set both API-key authentication and a Keychain profile.
 The Account Holder must accept any required Apple agreements.
 
 The helper signs embedded native code individually before the outer bundle.
-Hardened runtime and secure timestamps are required. Only the fixed private
-Node and manifest-backed Python process hosts receive `allow-jit`; the Tauri
-host and scientific libraries receive no exception entitlements. The Client's
-Node-only manifest grants no Python exception. Exact certificate identity,
-Team ID, runtime flags, timestamps and the entitlement allowlist are verified.
+Hardened runtime and secure timestamps are required. The fixed Node hosts and
+Oracle Builder Python hosts receive only `allow-jit`. Pelagia Server's
+manifest-backed Python launchers additionally receive
+`allow-unsigned-executable-memory`, using a separate exact entitlement plist.
+The helper requires pinned Numba/llvmlite metadata and their real packaged
+library before allowing that Server-only exception. The Tauri host and native
+libraries receive no exception entitlements.
+
+This exception is required by the bundled LLVM path: it allocates anonymous
+writable memory without `MAP_JIT` and then marks it executable. A signed Numba
+import reproduced `CODESIGNING / Invalid Page` with `allow-jit` alone. Apple's
+[MAP_JIT entitlement](https://developer.apple.com/documentation/BundleResources/Entitlements/com.apple.security.cs.allow-jit)
+and [legacy executable-memory entitlement](https://developer.apple.com/documentation/BundleResources/Entitlements/com.apple.security.cs.allow-unsigned-executable-memory)
+describe those distinct allocation paths. This broader memory permission is
+limited to the three Server Python executables; a future MAP_JIT-capable LLVM
+build should be reassessed so it can be removed.
+
+After signing and strict verification, the Server helper automatically runs a
+bounded scientific smoke before contacting Apple: llvmlite's executable-memory
+check, a Numba `njit(cache=False)` numeric function, and NumPy/SciPy/FAISS/CPU
+PyTorch operations. It verifies that imports stay in the private prefix and
+that the application seal still validates afterward. Bytecode writes are
+disabled and caches use an owned temporary directory. The direct diagnostic
+command is:
+
+```bash
+python3 scripts/test_signed_macos_scientific_runtime.py \
+  --app "apps/desktop-server/src-tauri/target/release/bundle/macos/Pelagia Server.app"
+```
 
 Notarization has two stages: submit the signed app archive, require Apple's
 Accepted result, staple and validate the app; then create the DMG from that app,
