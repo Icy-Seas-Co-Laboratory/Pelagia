@@ -193,6 +193,9 @@ class RuntimeSupervisor:
         self.state_path = config.state_directory / "runtime.json"
         self.lock_path = config.state_directory / "runtime.lock"
         self.log_directory = config.state_directory / "logs"
+        # Popen handles are process-local reaping capabilities, never durable
+        # ownership. The JSON ledger remains authoritative across CLI calls.
+        self._children: dict[int, tuple[str, subprocess.Popen[Any]]] = {}
 
     def _read_state(self) -> dict[str, Any] | None:
         try:
@@ -305,7 +308,13 @@ class RuntimeSupervisor:
         token = _birth_token(process.pid)
         if token is None:
             process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
             raise DesktopRuntimeError(f"could not record process identity for {name}")
+        self._children[process.pid] = (token, process)
         return {"pid": process.pid, "birth_token": token, "command": command, "log": str(log_path)}
 
     def preflight(self, *, allow_owned_api_port: bool = False) -> dict[str, Any]:
@@ -348,7 +357,11 @@ class RuntimeSupervisor:
         if state is None:
             return {"state": "stopped", "owned": False, "services": {}, "api": api}
         services = state.get("services", {})
-        live = {name: _is_same_process(record) for name, record in services.items() if isinstance(record, dict)}
+        live = {
+            name: not self._poll_owned_child(record) and _is_same_process(record)
+            for name, record in services.items()
+            if isinstance(record, dict)
+        }
         supervisor_live = _is_same_process(state["supervisor"]) if isinstance(state.get("supervisor"), dict) else False
         required = self._required_service_names()
         missing = [name for name in required if not live.get(name, False)]
@@ -698,8 +711,29 @@ class RuntimeSupervisor:
         finally:
             self._unlock(descriptor)
 
-    @staticmethod
-    def _terminate(record: dict[str, Any], *, force: bool) -> bool:
+    def _poll_owned_child(self, record: dict[str, Any]) -> bool:
+        """Poll and reap only the exact Popen child created by this instance."""
+
+        try:
+            pid = int(record["pid"])
+            expected = str(record["birth_token"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        owned = self._children.get(pid)
+        if owned is None or owned[0] != expected:
+            return False
+        process = owned[1]
+        returncode = process.poll()
+        if returncode is None:
+            return False
+        self._children.pop(pid, None)
+        record["exit_code"] = int(returncode)
+        record["exited_at"] = time.time()
+        return True
+
+    def _terminate(self, record: dict[str, Any], *, force: bool) -> bool:
+        if self._poll_owned_child(record):
+            return True
         if not _is_same_process(record):
             return False
         pid = int(record["pid"])
@@ -725,10 +759,12 @@ class RuntimeSupervisor:
             return True
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
+            if self._poll_owned_child(record):
+                return True
             if not _is_same_process(record):
                 return True
             time.sleep(0.1)
-        if force and _is_same_process(record):
+        if force and not self._poll_owned_child(record) and _is_same_process(record):
             try:
                 if os.name == "nt":
                     import psutil
@@ -743,9 +779,11 @@ class RuntimeSupervisor:
             except ProcessLookupError:
                 pass
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and _is_same_process(record):
+            while time.monotonic() < deadline:
+                if self._poll_owned_child(record) or not _is_same_process(record):
+                    break
                 time.sleep(0.05)
-        return not _is_same_process(record)
+        return self._poll_owned_child(record) or not _is_same_process(record)
 
     def _stop_services(self, services: Iterable[dict[str, Any]], *, force: bool) -> None:
         for record in reversed(list(services)):

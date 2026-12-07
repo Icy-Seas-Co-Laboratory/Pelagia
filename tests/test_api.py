@@ -3993,6 +3993,38 @@ def test_api_lifespan_dispatches_submissions_without_browser_polling(monkeypatch
     assert closed.is_set()
 
 
+def test_api_lifespan_closes_context_before_waiting_for_blocked_dispatch(monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+
+    entered = Event()
+    closed = Event()
+    released_by_close = Event()
+    context = SimpleNamespace(
+        repository=SimpleNamespace(claim_processing_submission=lambda **kwargs: None),
+        close=closed.set,
+    )
+
+    class BlockingSubmissionService:
+        def __init__(self, supplied_context):
+            assert supplied_context is context
+
+        def dispatch(self, *, limit):
+            assert limit == 4
+            entered.set()
+            if closed.wait(timeout=2):
+                released_by_close.set()
+            return 0
+
+    monkeypatch.setattr(AppContext, "from_config", classmethod(lambda cls, config: context))
+    monkeypatch.setattr("Pelagia.services.processing_queue.ProcessingSubmissionService", BlockingSubmissionService)
+    with TestClient(create_app(CoreConfig())):
+        assert entered.wait(timeout=1)
+
+    assert closed.is_set()
+    assert released_by_close.is_set()
+
+
 def test_api_create_queue_job_rejects_cross_project_asset():
     client, repository, _ = make_client()
     headers = auth_headers(client, username="admin", project_key="other")

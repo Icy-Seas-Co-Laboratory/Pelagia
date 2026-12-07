@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import signal
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -63,6 +66,71 @@ def test_supervisor_does_not_stop_pid_with_mismatched_birth_identity(tmp_path):
     finally:
         process.terminate()
         process.wait(timeout=5)
+
+
+def test_terminate_reaps_exact_direct_child_before_force_escalation(monkeypatch):
+    record = {"pid": 123, "birth_token": "123:1"}
+    signals: list[tuple[int, int]] = []
+    process = SimpleNamespace(poll=Mock(side_effect=(None, -signal.SIGTERM)))
+    supervisor = RuntimeSupervisor.__new__(RuntimeSupervisor)
+    supervisor._children = {123: ("123:1", process)}
+    monkeypatch.setattr(desktop_runtime, "_is_same_process", lambda _record: True)
+    monkeypatch.setattr(desktop_runtime.os, "name", "posix")
+    monkeypatch.setattr(desktop_runtime.os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+
+    assert supervisor._terminate(record, force=True) is True
+    assert signals == [(123, signal.SIGTERM)]
+    assert record["exit_code"] == -signal.SIGTERM
+    assert 123 not in supervisor._children
+
+
+def test_owned_popen_poll_requires_exact_birth_identity():
+    process = SimpleNamespace(poll=Mock(return_value=0))
+    supervisor = RuntimeSupervisor.__new__(RuntimeSupervisor)
+    supervisor._children = {123: ("123:1", process)}
+
+    assert supervisor._poll_owned_child({"pid": 123, "birth_token": "mismatch"}) is False
+    process.poll.assert_not_called()
+    assert supervisor._poll_owned_child({"pid": 123, "birth_token": "123:1"}) is True
+
+
+def test_status_reaps_exited_process_local_child_handle(tmp_path):
+    supervisor = RuntimeSupervisor(RuntimeConfig.load(_config(
+        tmp_path, api={"enabled": True, "port": 8765},
+    )))
+    supervisor._write_state({
+        "version": 1,
+        "startup_phase": "ready",
+        "services": {"api": {"pid": 123, "birth_token": "123:1"}},
+    })
+    supervisor._children = {123: ("123:1", SimpleNamespace(poll=Mock(return_value=7)))}
+
+    status = supervisor.status()
+
+    assert status["live"] == {"api": False}
+    assert status["state"] == "stopped"
+    assert not supervisor._children
+
+
+def test_force_stop_does_not_treat_permission_denial_as_process_exit(monkeypatch):
+    supervisor = RuntimeSupervisor.__new__(RuntimeSupervisor)
+    supervisor._children = {}
+    record = {"pid": 123, "birth_token": "123:1"}
+    signals: list[int] = []
+
+    def kill_group(_pid, sent_signal):
+        signals.append(sent_signal)
+        if sent_signal == signal.SIGKILL:
+            raise PermissionError("denied")
+
+    monkeypatch.setattr(desktop_runtime, "_is_same_process", lambda _record: True)
+    monkeypatch.setattr(desktop_runtime.os, "name", "posix")
+    monkeypatch.setattr(desktop_runtime.os, "killpg", kill_group)
+    monkeypatch.setattr(desktop_runtime.time, "monotonic", Mock(side_effect=(0, 11)))
+
+    with pytest.raises(PermissionError, match="denied"):
+        supervisor._terminate(record, force=True)
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
 
 
 def test_start_records_only_fixed_service_shapes_and_stop_reuses_identity(tmp_path, monkeypatch):

@@ -105,6 +105,30 @@ jobs:
         env:
           # Local/test artifacts are unsigned unless the release environment supplies signing.
           CI: 'true'
+      - name: Smoke installed Pelagia Client NSIS package
+        if: runner.os == 'Windows' && matrix.application == 'client'
+        run: >
+          python scripts/test_windows_desktop_install.py
+          --installer-directory apps/desktop-client/src-tauri/target/release/bundle/nsis
+          --app-id org.pelagia.client
+          --app-exe pelagia-client.exe
+          --expected-window-title "Pelagia Client · Connection"
+          --node-relative resources/node.exe
+          --log-directory .desktop-install-smoke/client
+      - name: Smoke installed Pelagia Server NSIS package
+        if: runner.os == 'Windows' && matrix.application == 'server'
+        run: >
+          python scripts/test_windows_desktop_install.py
+          --installer-directory apps/desktop-server/src-tauri/target/release/bundle/nsis
+          --app-id org.icyseas.pelagia.server
+          --app-exe pelagia-server.exe
+          --expected-window-title "Pelagia Server"
+          --python-relative resources/python.exe
+          --python-import Pelagia.desktop
+          --python-import Pelagia.api.app
+          --python-import Pelagia.storage.output
+          --python-import oracle_data_contracts
+          --log-directory .desktop-install-smoke/server
       - uses: actions/upload-artifact@v4
         with:
           name: pelagia-${{ matrix.application }}-${{ matrix.os }}-${{ github.sha }}
@@ -116,4 +140,15 @@ jobs:
             apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle/rpm/*.rpm
             apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle/msi/*.msi
             apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle/nsis/*.exe
+            .desktop-install-smoke/${{ matrix.application }}/**
           if-no-files-found: error
+      - name: Upload failed desktop acceptance diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pelagia-${{ matrix.application }}-${{ matrix.os }}-acceptance-diagnostics-${{ github.sha }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            .cache/desktop/packaged-runtime-failure-logs/**
+            .desktop-install-smoke/${{ matrix.application }}/**

@@ -49,6 +49,8 @@ def create_app(config: CoreConfig | None = None):
                     # last_planned_at, so concurrent submissions round-robin.
                     dispatched = await asyncio.to_thread(service.dispatch, limit=4)
                 except Exception:  # leave the durable row for the next pass
+                    if stop_dispatcher.is_set():
+                        return
                     core_logger.exception("Processing submission dispatcher pass failed")
                     dispatched = 0
                 try:
@@ -98,6 +100,8 @@ def create_app(config: CoreConfig | None = None):
                                 "Released %s Oracle Builder dependency-waiting jobs", released,
                             )
                     except Exception:
+                        if stop_dispatcher.is_set():
+                            break
                         core_logger.exception("Oracle Builder recovery watcher pass failed")
                     try:
                         await asyncio.wait_for(stop_dispatcher.wait(), timeout=interval)
@@ -111,8 +115,14 @@ def create_app(config: CoreConfig | None = None):
             yield
         finally:
             stop_dispatcher.set()
-            await asyncio.gather(dispatcher_task, output_task, oracle_recovery_task)
-            context.close()
+            # Closing the pool rejects queued acquisitions immediately. Awaiting
+            # background ``to_thread`` calls first can otherwise delay shutdown
+            # for the full database pool timeout when PostgreSQL is unavailable.
+            # Always join the tasks even if another owned resource fails close.
+            try:
+                context.close()
+            finally:
+                await asyncio.gather(dispatcher_task, output_task, oracle_recovery_task)
 
     app = FastAPI(
         title="Pelagia",

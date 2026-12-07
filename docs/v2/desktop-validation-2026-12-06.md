@@ -22,15 +22,15 @@ development host, not clean installations of each minimum OS.
 | Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
 | Pelagia Client DMG | 44907988 | `cb60f6da07c84cd4a755e3070275a2c958677588cd85c372bd515801413af6ba` |
-| Pelagia Server DMG | 206779634 | `e860a4a14556fd6196f50f16c60bff841d8658755fc1bce20b8e209263b818c8` |
-| Oracle Builder DMG | 442132186 | `608890d25ed16d3284169a2c75d545825f2f66748c31149f82061eb1cd3d73c5` |
+| Pelagia Server DMG | 206875242 | `0193c3439fafeaf27a51ba322079f2afb618a6d847dc3e99e15b2bca8b69043e` |
+| Oracle Builder DMG | 442448031 | `536232edbbfde1796bb09ca65f6cfde26b5f9fff8684d5bf8ea4589ecb97433a` |
 
 ## Verification
 
 Server and Oracle private runtimes were regenerated with managed CPython
-3.12.16 using uv 0.13.13. The regenerated Server packaged suite passed 38 tests
+3.12.16 using uv 0.13.13. The final regenerated Server packaged suite passed 57 tests
 and a fresh PostgreSQL/SkerryKV lifecycle fixture passed and cleaned up. Oracle
-passed 37 packaged runtime tests, 42-template discovery, a finite CPU TensorFlow
+passed 39 packaged runtime tests, 42-template discovery, a finite CPU TensorFlow
 training/prediction smoke and fresh configure/start/status/stop outside the
 checkout; its owned ports closed and fixture was removed. Both final bundles
 retain their validated macOS dependency floors.
@@ -47,8 +47,9 @@ npm run build --prefix apps/desktop -- --bundles app,dmg
 ```
 
 - Pelagia focused runtime/service/worker API/project-isolation selection: **56 passed** with disposable PostgreSQL.
-- Pelagia private packaged runtime/service tests outside the checkout: **38 passed**. Three fresh live PostgreSQL/SkerryKV fixtures verified normal stop, exact PID/birth cleanup, restart with a fresh worker heartbeat, and force-stop cleanup.
-- Oracle focused runtime/admission/security selection: **76 passed**; packaged runtime tests: **37 passed**, with 42 installed model templates and CPU TensorFlow training/prediction smoke.
+- Pelagia private packaged runtime/service tests outside the checkout: **57 passed**. Fresh live PostgreSQL/SkerryKV fixtures verified normal stop, exact PID/birth cleanup, restart with a fresh worker heartbeat, and force-stop cleanup.
+- Oracle focused runtime/admission/security selection: **76 passed**; packaged runtime tests: **39 passed**, with 42 installed model templates and CPU TensorFlow training/prediction smoke.
+- The final lifespan change passed **213 API tests** against fresh PostgreSQL. A diagnosed 10-second background pool-acquisition wait is now woken before task join; birth-bound direct-child handles preserve actual exit status. Focused runtime/service/output and lifespan checks passed **59 tests**, and the private packaged selection passed **57**. The final disposable live stack also passed drain/stop/restart/force cleanup.
 - Native Rust tests: **7 Server, 16 Client, 15 Oracle** passed. Client and Oracle tests resolve their dynamic capabilities against the compiled Tauri permission manifest; both passed Clippy with warnings denied.
 - Client session/staging tests: **5 passed**. Final production gateway fixtures: **1 Client + 2 Oracle passed**, using staged Node outside the checkout.
 - Web checks and production builds passed. Pelagia HTML confirmation interaction passed in both themes at a narrow viewport, with inspected screenshots.
@@ -122,6 +123,13 @@ These current-protocol artifacts are retained under
 predates the native transfer protocol and is not current acceptance. Server and
 Oracle Linux builds are still in progress. No Linux GUI or clean-host launch is
 established by the build result.
+
+Client CI builds and native tests passed Windows, macOS and Linux; Server Linux
+packaging and Oracle macOS/Linux packaging also passed on earlier review heads.
+The latest CI adds a hosted-Windows-only fresh NSIS install/private-runtime
+provenance/15-second expected-window/uninstall check, including retained marker
+files in both roaming and local AppData. This is a basic installed launch test,
+not interactive scientific-workflow acceptance.
 
 The native Windows/Linux CI build matrices are now running on the authorized
 review branches; the first Windows jobs identified POSIX-only lock imports that
