@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { confirmAction } from '../../../../lib/confirmation';
 	import { page } from '$app/state';
@@ -709,7 +710,7 @@
 {#snippet correctionTools()}{#if activeConfiguration && selectedStage === 'preprocessing' && activeConfiguration.settings.preprocessing?.correction_mode && activeConfiguration.settings.preprocessing.correction_mode !== 'none'}{#key activeConfiguration.id}<CorrectionInputs mode={String(activeConfiguration.settings.preprocessing.correction_mode)} binding={activeConfiguration.correction_input ?? null} windowSize={Number(activeConfiguration.settings.preprocessing.correction_window_size ?? 1)} disabled={activeConfiguration.locked || savingNamedPreset} onvaliditychange={(valid) => controlsValid = valid} onchange={(correction_input) => { if (!activeConfiguration) return; const window = correction_input && 'window_size' in correction_input ? correction_input.window_size : undefined; updateConfig(activeConfiguration.id, { correction_input, ...(window === undefined ? {} : { settings: { ...activeConfiguration.settings, preprocessing: { ...activeConfiguration.settings.preprocessing, correction_window_size: window } } }) }); }} />{/key}{#if correctionError}<p class="notice">{correctionError}</p>{/if}{/if}{/snippet}
 
 {#snippet filters()}<WorkspaceRail title="Explorer controls" onclose={() => filterOpen = false}>
-		<a class="return-link" href={`/projects/${encodeURIComponent(page.params.project ?? '')}/process`}>← Back to Process</a>
+		<a class="return-link" href={appPath(`/projects/${encodeURIComponent(page.params.project ?? '')}/process`)}>← Back to Process</a>
 		<section class="rail-section source-controls">
 			<div class="rail-heading"><h3>Source asset</h3><small>{assetCount.toLocaleString()}</small></div>
 			<label>Asset<select value={selectedAssetId} onchange={(event) => chooseInput((event.currentTarget as HTMLSelectElement).value)}><option value="">Choose a registered source</option>{#if selectedAssetOutsideResults}<option value={selectedAssetId}>{selectedAssetLabel} · selected outside current results</option>{/if}{#each assets as asset}<option value={asset.id}>{asset.filename}</option>{/each}</select></label>

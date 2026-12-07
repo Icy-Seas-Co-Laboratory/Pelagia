@@ -1,3 +1,4 @@
+import { appPath } from '#lib/app-path';
 import { PelagiaApiError, PelagiaClient, type Schema } from '@pelagia/api-client';
 import { getContext, setContext } from 'svelte';
 import { mergeServers, normalizeServerBase, serverFromAddress, type ServerEntry } from './connection-directory';
@@ -216,7 +217,7 @@ function createWorkspace(directory: ServerEntry[]) {
 			server = url;
 		},
 		async addServer(entry: ServerEntry, signal: AbortSignal) {
-			const response = await fetch('/servers', {
+			const response = await fetch(appPath('/servers'), {
 				method: 'POST', signal,
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(entry)

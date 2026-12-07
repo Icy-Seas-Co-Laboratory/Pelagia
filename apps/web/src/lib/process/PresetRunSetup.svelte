@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
  import { getWorkspace } from '#lib/workspace.svelte';
  import ProcessingPopulation, { type PopulationSelection } from './ProcessingPopulation.svelte';
  let { focusedAssetId = null, hasSelection = false, selection = { mode: 'explicit', asset_ids: [] }, preferredPresetId = '', preferredPresetRevisionId = '', targetReady = true, compact = false, assetsOpen = true, onrevision, onstatus }: { focusedAssetId?: string | null; hasSelection?: boolean; selection?: PopulationSelection; preferredPresetId?: string; preferredPresetRevisionId?: string; targetReady?: boolean; compact?: boolean; assetsOpen?: boolean; onrevision?: (id: string) => void; onstatus?: (status: string) => void } = $props();
@@ -38,7 +39,7 @@
  {:else}
   <div class="preset-fields"><label>Processing preset <select aria-label="Processing preset" bind:value={presetId}><option value="">Choose a preset…</option>{#each presets as preset}<option value={preset.id}>{preset.name}</option>{/each}</select></label>
   <label>Preset revision <select aria-label="Preset revision" bind:value={revisionId} disabled={!presetId}><option value="">Choose a revision…</option>{#each revisions as revision}<option value={revision.id}>Revision {revision.revision_number ?? revision.id.slice(0, 8)}</option>{/each}</select></label></div>
-  <div class="links"><a href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/process?browse=presets`}>Presets</a><a href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer${revisionId ? `?preset_revision_id=${encodeURIComponent(revisionId)}` : ''}${focusedAssetId ? `${revisionId ? '&' : '?'}asset_id=${encodeURIComponent(focusedAssetId)}` : ''}`}>Open Explorer</a></div>
+  <div class="links"><a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/process?browse=presets`)}>Presets</a><a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer${revisionId ? `?preset_revision_id=${encodeURIComponent(revisionId)}` : ''}${focusedAssetId ? `${revisionId ? '&' : '?'}asset_id=${encodeURIComponent(focusedAssetId)}` : ''}`)}>Open Explorer</a></div>
  {/if}
  {#if error}<p class="error" role="alert">{error}</p>{/if}{#if loading}<p role="status">Resolving preset revision…</p>{/if}
  {#if !revisionId}{#if !compact}<p>Choose a saved preset revision, then preview the selected population before running it.</p>{/if}{:else if resolution}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { goto } from '$app/navigation';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import RoiArchiveImport from '../../../../../lib/review/RoiArchiveImport.svelte';
@@ -8,7 +9,7 @@
 	import HelpChip from '../../../../../lib/help/HelpChip.svelte';
 	const workspace = getWorkspace();
 	let filtersOpen = $state(true), lifecycleState = $state('');
-	const base = $derived(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/import`);
+	const base = $derived(appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/import`));
 	const mayImport = $derived(workspace.canManageProject || workspace.project?.role === 'editor');
 </script>
 
@@ -26,7 +27,7 @@
 		{#if workspace.client && workspace.project}
 			{#if mayImport}
 				<div class="guard-area"><FinalizedProcessingGuard client={workspace.client} signal={workspace.signal} mayManage={workspace.canManageProject} projectName={workspace.project.project_name} onstate={(value) => lifecycleState = value}>
-					<RoiArchiveImport client={workspace.client} signal={workspace.signal} scopeKey={`${workspace.user?.id ?? ''}:${workspace.project.project_key}`} inline editable={mayImport} assetsOpen={lifecycleState === 'open'} onimported={(collectionId: string | null) => { if (collectionId) void goto(`/projects/${encodeURIComponent(workspace.project!.project_key)}/review?collection_id=${encodeURIComponent(collectionId)}`); }} />
+					<RoiArchiveImport client={workspace.client} signal={workspace.signal} scopeKey={`${workspace.user?.id ?? ''}:${workspace.project.project_key}`} inline editable={mayImport} assetsOpen={lifecycleState === 'open'} onimported={(collectionId: string | null) => { if (collectionId) void goto(appPath(`/projects/${encodeURIComponent(workspace.project!.project_key)}/review?collection_id=${encodeURIComponent(collectionId)}`)); }} />
 				</FinalizedProcessingGuard></div>
 			{:else}<p class="notice">An editor or project manager can import image archives.</p>{/if}
 		{:else}<p class="notice">Select a project to import an image archive.</p>{/if}

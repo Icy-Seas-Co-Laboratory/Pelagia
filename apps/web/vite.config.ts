@@ -5,12 +5,17 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vite';
 
 const stateDir = process.env.PELAGIA_WEB_STATE_DIR;
+const webBasePath = process.env.PELAGIA_WEB_BASE_PATH ?? '';
+if (webBasePath && !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(webBasePath)) {
+  throw new Error('PELAGIA_WEB_BASE_PATH must be empty or a slash-prefixed path without a trailing slash.');
+}
 
 export default defineConfig({
   cacheDir: stateDir ? join(stateDir, 'vite') : undefined,
   ssr: { noExternal: ['@tauri-apps/api', '@pelagia/desktop-ui'] },
   plugins: [sveltekit({
     adapter: adapter(), preprocess: vitePreprocess(),
+    paths: { base: webBasePath as '' | `/${string}`, relative: false },
     csp: process.env.PELAGIA_DESKTOP_BUILD ? {
       mode: 'auto',
       directives: {

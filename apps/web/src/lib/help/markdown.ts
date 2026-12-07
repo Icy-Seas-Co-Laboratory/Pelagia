@@ -1,3 +1,5 @@
+import { appPath } from '#lib/app-path';
+
 /** Restricted, escaped Markdown adapted from PelagiaView's help renderer.
  * Raw HTML, images, arbitrary URL schemes and embedded scripts are never used.
  */
@@ -7,7 +9,7 @@ function escape(value: string): string {
 function href(value: string): string | null {
 	if (/^#[a-zA-Z0-9_-]+$/.test(value) || /^\/help(?:\/[a-z0-9-]+)?(?:#[a-zA-Z0-9_-]+)?$/.test(value)) return value;
 	const relative = /^(?:\.\/)?([a-z0-9-]+)\.md(#[a-zA-Z0-9_-]+)?$/.exec(value);
-	if (relative) return `/help/${relative[1]}${relative[2] ?? ''}`;
+	if (relative) return appPath(`/help/${relative[1]}${relative[2] ?? ''}`);
 	try { const url = new URL(value); return url.protocol === 'https:' ? url.href : null; } catch { return null; }
 }
 function inline(value: string): string {

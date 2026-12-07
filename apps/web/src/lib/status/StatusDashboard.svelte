@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { onDestroy, untrack } from 'svelte';
 	import { confirmAction } from '../confirmation';
 	import { addSelection, selectionRange } from '../workbench/selection';
@@ -422,7 +423,7 @@
 			{#if !focused}<p>Choose an activity, asset, collection, or queue item to inspect.</p>
 			{:else if focusedJob}
 				<h3>{activityLabel(focusedJob)}</h3>
-				{#if focusedJob.generation_id}<p><a href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/review?generation=${encodeURIComponent(focusedJob.generation_id)}`}>View in Review</a></p>{#if !focusedJob.generation_completed_at}<p class="boundary">Committed frame ROIs are retained here. This processing generation is incomplete.</p>{/if}{/if}
+				{#if focusedJob.generation_id}<p><a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/review?generation=${encodeURIComponent(focusedJob.generation_id)}`)}>View in Review</a></p>{#if !focusedJob.generation_completed_at}<p class="boundary">Committed frame ROIs are retained here. This processing generation is incomplete.</p>{/if}{/if}
 				{#if focusedJob.processing_warnings?.length}<div class="processing-warnings" role="status"><strong>Processing notices</strong>{#each focusedJob.processing_warnings as warning}<p>{warning}</p>{/each}{#if focusedJob.source_frame_count_decoded != null}<p>{focusedJob.source_frame_count_decoded.toLocaleString()} decoded frames · {focusedJob.source_frame_count_reported?.toLocaleString() ?? 'unknown'} reported by container</p>{/if}</div>{/if}
 				<dl><div><dt>State</dt><dd>{stateLabel(focusedJob)}{focusedJob.archived ? ' · archived' : ''}</dd></div>{#if attemptLabel(focusedJob)}<div><dt>Attempt</dt><dd>{attemptLabel(focusedJob)}</dd></div>{/if}<div><dt>Job</dt><dd><code>{focusedJob.id}</code></dd></div><div><dt>Asset</dt><dd>{focusedJob.asset_filename ?? focusedJob.asset_id ?? 'Not attributed to one asset'}</dd></div><div><dt>Progress</dt><dd>{progressLabel(focusedJob)}{focusedJob.progress?.phase && focusedJob.status === 'working' ? ` · ${focusedJob.progress.phase}` : ''}</dd></div>{#if focusedJob.ml_stage}<div><dt>ML evidence</dt><dd>{mlLabel(focusedJob)}{#if focusedJob.ml_stage.consumer_job_id && focusedJob.ml_stage.consumer_job_id !== focusedJob.id} · <button class="inline-link" type="button" onclick={() => openMlJob(focusedJob)}>Open ML job</button>{/if}</dd></div>{/if}<div><dt>Updated</dt><dd>{time(focusedJob.updated_at)}</dd></div>{#if focusedJob.error_message}<div><dt>Last recorded error</dt><dd>{displayError(focusedJob)}</dd></div>{/if}</dl>
 				{#if isFailureNotice(focusedJob)}<button class="quiet" type="button" onclick={() => noticeDismissed(focusedJob) ? restoreNotice(focusedJob) : dismissNotice(focusedJob)}>{noticeDismissed(focusedJob) ? 'Show job notice' : 'Dismiss job notice'}</button>{/if}

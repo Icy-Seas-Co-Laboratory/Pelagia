@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { goto } from '$app/navigation';
 	let { projectKey, active, assetCount, presetCount, onbrowse }: {
 		projectKey: string;
@@ -7,7 +8,7 @@
 		presetCount?: number;
 		onbrowse?: (view: 'assets' | 'collections' | 'presets' | 'progress') => void;
 	} = $props();
-	const base = $derived(`/projects/${encodeURIComponent(projectKey)}/process`);
+	const base = $derived(appPath(`/projects/${encodeURIComponent(projectKey)}/process`));
 	async function openQueue(event: MouseEvent): Promise<void> {
 		if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 		event.preventDefault();

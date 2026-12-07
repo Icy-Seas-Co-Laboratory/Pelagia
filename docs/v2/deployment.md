@@ -26,6 +26,16 @@ readiness before enabling this view. Keep a CPU worker registered for
 `versioned_roi_refinement`. Use the original Compose file to select the legacy
 view deployment. [Migration and rollback plan](migration-plan.md)
 
+## Serve the workspace below a path
+
+Set `PELAGIA_WEB_BASE_PATH=/pelagia` when building the Node workspace. Preserve
+the prefix when forwarding requests to the Node server. Set its `ORIGIN` to the
+browser-facing origin and include the browser-facing API address in
+`PELAGIA_SERVER_DIRECTORY`, for example
+`[{"name":"This Pelagia server","url":"https://demo.pelagia.studio/pelagia-api"}]`.
+Run `scripts/pelagia_v2_web_smoke.sh` with the workspace URL and API URL to
+check both routes.
+
 ## Planned desktop applications
 
 The [Pelagia Server and Pelagia Client plan](desktop-applications-plan.md)

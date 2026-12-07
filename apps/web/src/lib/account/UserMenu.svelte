@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { goto } from '$app/navigation';
 	import { getWorkspace, type TextSize, type Theme } from '#lib/workspace.svelte';
 	import { openHelp } from '../help/topics';
@@ -52,7 +53,7 @@
 		loggingOut = true;
 		try {
 			await workspace.logout();
-			await goto('/');
+			await goto(appPath('/'));
 		} finally {
 			loggingOut = false;
 		}
@@ -68,9 +69,9 @@
 		<p class="signed-in-as">Signed in as <strong>{userLabel}</strong></p>
 		<button type="button" class="menu-item" onclick={openPreferences}>Preferences</button>
 		<button type="button" class="menu-item" onclick={() => { closeMenu(); openHelp('getting-started', menuButton); }}>Help &amp; guides</button>
-		{#if canAdministrate}<a class="menu-item" href="/administration" onclick={closeMenu}>Administration</a>{/if}
-		<a class="menu-item" href="/?projects=choose" onclick={closeMenu}>Projects</a>
-		{#if workspace.canCreateProject}<a class="menu-item" href="/?create=project" onclick={closeMenu}>New project</a>{/if}
+		{#if canAdministrate}<a class="menu-item" href={appPath('/administration')} onclick={closeMenu}>Administration</a>{/if}
+		<a class="menu-item" href={appPath('/?projects=choose')} onclick={closeMenu}>Projects</a>
+		{#if workspace.canCreateProject}<a class="menu-item" href={appPath('/?create=project')} onclick={closeMenu}>New project</a>{/if}
 		<hr />
 		<button type="button" class="menu-item" disabled={loggingOut} onclick={logout}>{loggingOut ? 'Logging out…' : 'Log out'}</button>
 	</div>

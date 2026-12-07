@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import WorkbenchPanes from '../../../../../lib/workbench/WorkbenchPanes.svelte';
 	import WorkspaceRail from '../../../../../lib/workbench/WorkspaceRail.svelte';
@@ -56,19 +57,19 @@
 			<WorkbenchPanes mode="import" bind:filtersOpen bind:inspectorOpen lowerOpen={false}>
 				{#snippet filters()}
 					<WorkspaceRail title="Import workspace" onclose={() => filtersOpen = false}>
-						<section><h3>Browser</h3><nav aria-label="Import views"><a href={`/projects/${encodeURIComponent(workspace.project!.project_key)}/import`}>Assets</a><a aria-current="page" href={`/projects/${encodeURIComponent(workspace.project!.project_key)}/import/collections`}>Collections</a></nav></section>
-						{#if mayImport}<section><h3>Add</h3><nav><a href={`/projects/${encodeURIComponent(workspace.project!.project_key)}/import?view=sources`}>Add raw sources</a><a href={`/projects/${encodeURIComponent(workspace.project!.project_key)}/import/archive`}>Import Image Archive</a></nav></section>{/if}
+						<section><h3>Browser</h3><nav aria-label="Import views"><a href={appPath(`/projects/${encodeURIComponent(workspace.project!.project_key)}/import`)}>Assets</a><a aria-current="page" href={appPath(`/projects/${encodeURIComponent(workspace.project!.project_key)}/import/collections`)}>Collections</a></nav></section>
+						{#if mayImport}<section><h3>Add</h3><nav><a href={appPath(`/projects/${encodeURIComponent(workspace.project!.project_key)}/import?view=sources`)}>Add raw sources</a><a href={appPath(`/projects/${encodeURIComponent(workspace.project!.project_key)}/import/archive`)}>Import Image Archive</a></nav></section>{/if}
 					</WorkspaceRail>
 				{/snippet}
 				{#snippet inspector()}
-					<section class="collection-inspector" aria-label="Collection inspector"><header><h2>Collection</h2><button class="quiet" type="button" aria-label="Close inspector" onclick={() => inspectorOpen = false}>×</button></header>{#if focusedCollection}<dl><div><dt>Name</dt><dd>{focusedCollection.name}</dd></div><div><dt>Source assets</dt><dd>{focusedCollection.asset_count ?? 0}</dd></div><div><dt>Source frames</dt><dd>{focusedCollection.source_frame_count?.toLocaleString() ?? 'Unavailable'}</dd></div><div><dt>ROI members</dt><dd>{focusedCollection.roi_count ?? 0}</dd></div></dl><a href={`/projects/${encodeURIComponent(workspace.project!.project_key)}/review?collection_id=${encodeURIComponent(focusedCollection.id)}`}>Open Annotate</a>{:else}<p>Select a collection to inspect it.</p>{/if}</section>
+					<section class="collection-inspector" aria-label="Collection inspector"><header><h2>Collection</h2><button class="quiet" type="button" aria-label="Close inspector" onclick={() => inspectorOpen = false}>×</button></header>{#if focusedCollection}<dl><div><dt>Name</dt><dd>{focusedCollection.name}</dd></div><div><dt>Source assets</dt><dd>{focusedCollection.asset_count ?? 0}</dd></div><div><dt>Source frames</dt><dd>{focusedCollection.source_frame_count?.toLocaleString() ?? 'Unavailable'}</dd></div><div><dt>ROI members</dt><dd>{focusedCollection.roi_count ?? 0}</dd></div></dl><a href={appPath(`/projects/${encodeURIComponent(workspace.project!.project_key)}/review?collection_id=${encodeURIComponent(focusedCollection.id)}`)}>Open Annotate</a>{:else}<p>Select a collection to inspect it.</p>{/if}</section>
 				{/snippet}
 				<section class="content">
 					<header><div><h1>Collections</h1><small>{collections.length.toLocaleString()} shown</small></div><div class="header-actions">
 						{#if !filtersOpen}<button type="button" onclick={() => filtersOpen = true}>Open sidebar</button>{/if}
 						<ViewModeControl label="Collection view" thumbnailLabel="Gallery" bind:value={collectionView} />
 						{#if !inspectorOpen}<button type="button" onclick={() => inspectorOpen = true}>Open inspector</button>{/if}
-						{#if mayImport}<a class="button" href={`/projects/${encodeURIComponent(workspace.project!.project_key)}/import/archive`}>Import image archive</a>{/if}
+						{#if mayImport}<a class="button" href={appPath(`/projects/${encodeURIComponent(workspace.project!.project_key)}/import/archive`)}>Import image archive</a>{/if}
 					</div></header>
 					<div class="catalog" class:filmstrip-mode={collectionView === 'filmstrip'}>
 						{#if error}<p role="alert">{error}</p><button type="button" onclick={() => revision++}>Retry</button>{/if}

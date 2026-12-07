@@ -1,13 +1,14 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	const workspace = getWorkspace();
 	const connected = $derived(workspace.connection === 'available');
-	const projectStatus = $derived(workspace.project ? `/projects/${encodeURIComponent(workspace.project.project_key)}` : '/');
+	const projectStatus = $derived(appPath(workspace.project ? `/projects/${encodeURIComponent(workspace.project.project_key)}` : '/'));
 </script>
 
 <footer class="sidebar-footer" aria-label="Scientific workspace status">
 	<div class:connected class:unavailable={workspace.jobStatus === 'unavailable'} class="health"><span>{connected ? 'API connected' : 'Checking API'}</span>{#if workspace.jobStatus === 'current' && workspace.jobSummary}<span>{(workspace.jobSummary.working ?? 0) + (workspace.jobSummary.leased ?? 0)} active · {workspace.jobSummary.queued ?? 0} queued</span>{:else if workspace.jobStatus === 'unavailable'}<span>Queue unavailable</span>{/if}</div>
-	{#if workspace.project}<a href={projectStatus}>Status dashboard</a>{:else if workspace.canAdminSystem}<a href="/administration">Server administration</a>{/if}
+	{#if workspace.project}<a href={projectStatus}>Status dashboard</a>{:else if workspace.canAdminSystem}<a href={appPath('/administration')}>Server administration</a>{/if}
 </footer>
 
 <style>

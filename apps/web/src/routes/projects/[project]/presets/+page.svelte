@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { onDestroy, untrack } from 'svelte';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
@@ -62,7 +63,7 @@
 <svelte:head><title>Processing presets · Pelagia</title></svelte:head>
 
 <WorkbenchPanes mode="presets" bind:filtersOpen={railOpen}>
-	{#snippet filters()}<WorkspaceRail title="Preset library" onclose={() => railOpen = false}><section class="rail-section"><h3>Browse</h3><a href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/presets`}>Preset revisions</a><a href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer`}>Explorer</a></section></WorkspaceRail>{/snippet}
+	{#snippet filters()}<WorkspaceRail title="Preset library" onclose={() => railOpen = false}><section class="rail-section"><h3>Browse</h3><a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/presets`)}>Preset revisions</a><a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer`)}>Explorer</a></section></WorkspaceRail>{/snippet}
 <section class="preset-library" aria-labelledby="preset-library-title">
 	<header><div><p class="eyebrow">Processing</p><div class="title-row"><h1 id="preset-library-title">Preset library</h1><HelpChip topic="storage-codecs" label="Storage codec help" /></div><p>Saved presets create immutable scientific revisions.</p></div><div class="actions"><button class="quiet" type="button" disabled={loading} onclick={() => void load()}>Refresh</button>{#if mayWrite}<button class="primary" type="button" disabled={loading || !capabilities.preprocessing} onclick={() => { if (!createOpen) settings = initialPresetSettings(capabilities); createOpen = !createOpen; }}>{createOpen ? 'Close new preset' : 'New preset'}</button>{/if}</div></header>
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -81,7 +82,7 @@
 	{#if loading}<p class="state">Loading processing presets and supported parameters…</p>{:else if !presets.length}<p class="state">No processing presets exist for this project. Create a recipe before launching Explorer or applying it in Process.</p>{:else}
 		<div class="preset-grid" aria-label="Processing preset revisions">
 			{#each presets as preset (preset.id)}
-				<article class:archived={Boolean(preset.archived_at)}><div><h2>{preset.name}</h2><p>{preset.description || 'No description.'}</p></div><dl><div><dt>Current revision</dt><dd>v{preset.current_revision.revision_number}</dd></div><div><dt>Pipeline</dt><dd>{preset.current_revision.pipeline_version}</dd></div><div><dt>Created</dt><dd>{new Date(preset.current_revision.created_at).toLocaleString()}</dd></div></dl><div class="actions"><a class="primary" href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer?preset_revision_id=${encodeURIComponent(preset.current_revision.id)}`}>Open Explorer</a><a class="quiet" href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer?preset_revision_id=${encodeURIComponent(preset.current_revision.id)}#revision`}>Inspect revision</a></div></article>
+				<article class:archived={Boolean(preset.archived_at)}><div><h2>{preset.name}</h2><p>{preset.description || 'No description.'}</p></div><dl><div><dt>Current revision</dt><dd>v{preset.current_revision.revision_number}</dd></div><div><dt>Pipeline</dt><dd>{preset.current_revision.pipeline_version}</dd></div><div><dt>Created</dt><dd>{new Date(preset.current_revision.created_at).toLocaleString()}</dd></div></dl><div class="actions"><a class="primary" href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer?preset_revision_id=${encodeURIComponent(preset.current_revision.id)}`)}>Open Explorer</a><a class="quiet" href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer?preset_revision_id=${encodeURIComponent(preset.current_revision.id)}#revision`)}>Inspect revision</a></div></article>
 			{/each}
 		</div>
 	{/if}

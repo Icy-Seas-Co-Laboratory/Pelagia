@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
  import { getWorkspace } from '#lib/workspace.svelte';
  import ScientificImageViewer from '../imaging/ScientificImageViewer.svelte';
  import RecipeProductTile from './RecipeProductTile.svelte';
@@ -41,9 +42,9 @@
  async function loadImage(kind: 'roi' | 'mask', signal: AbortSignal): Promise<Blob> { if (!workspace.client || !inspecting) throw new Error('Select a recorded product.'); let key = inspecting.product_key; if (kind === 'mask') { if (!key.endsWith('/image')) throw new Error('This product has no separate ROI mask.'); key = key.slice(0,-5) + 'mask'; } return workspace.client.recipeProductImage(frameId,key,signal); }
 </script>
 <section aria-label="Recorded recipe products" class="recipe-products">
- <header><div><h2>Recorded products</h2><p>{status} · immutable frame checkpoints</p></div><a href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/process`}>Back to assets</a></header>
+ <header><div><h2>Recorded products</h2><p>{status} · immutable frame checkpoints</p></div><a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/process`)}>Back to assets</a></header>
  <p>These products retain this run’s exact preset, source binding, codecs and correction window. The first completed generation initializes Production; existing preferences are preserved.</p>
- {#if reviewGenerationId}<p><a href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/review?generation=${encodeURIComponent(reviewGenerationId)}`}>View in Review</a>{#if !reviewComplete} · committed frame ROIs from an incomplete generation{/if}</p>{/if}
+ {#if reviewGenerationId}<p><a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/review?generation=${encodeURIComponent(reviewGenerationId)}`)}>View in Review</a>{#if !reviewComplete} · committed frame ROIs from an incomplete generation{/if}</p>{/if}
  {#if reuse}<p role="status">Reused existing ROI analysis.{#if reusedStages(reuse).length} Reused: {reusedStages(reuse).map(stageLabel).join(', ')}.{/if}{#if reuse.executed_stages?.length} Executed: {reuse.executed_stages.map(stageLabel).join(', ')}.{/if}</p>{/if}
  {#each warnings as warning}<p role="status">{warning}</p>{/each}
  {#if error}<p role="alert" class="error">{error}</p>{/if}

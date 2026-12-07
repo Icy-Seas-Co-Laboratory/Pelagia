@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { page } from '$app/state';
 	import HelpChip from '../../../../lib/help/HelpChip.svelte';
 	import { onDestroy } from 'svelte';
@@ -190,7 +191,7 @@
 		<section class="export-start" aria-label="Choose export ROIs">
 			<h2>Choose ROIs to export</h2>
 			<p>In Review, select ROIs or all matching results, then use the Export selected action.</p>
-			<a class="review-link" href={`/projects/${page.params.project}/review`}>Choose ROIs in Review</a>
+			<a class="review-link" href={appPath(`/projects/${page.params.project}/review`)}>Choose ROIs in Review</a>
 		</section>
 	{/if}
 	{#if !validGeneration && !exactResultOpen}

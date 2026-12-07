@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
@@ -110,7 +111,7 @@
 
 	async function openProject(replace = false) {
 		if (!workspace.project) return;
-		const project = `/projects/${encodeURIComponent(workspace.project.project_key)}`;
+		const project = appPath(`/projects/${encodeURIComponent(workspace.project.project_key)}`);
 		const requested = page.url.searchParams.get('next');
 		await goto(requested === project || requested?.startsWith(`${project}/`) || requested?.startsWith(`${project}?`) ? requested : project, { replace });
 	}
@@ -141,7 +142,7 @@
 <main class="login-shell">
 	{#if workspace.client}<div class="chooser-account"><UserMenu /></div>{/if}
 	<section class="login-card" aria-labelledby="login-title">
-		<img class="login-brand" src="/brand/pelagia_icon.png" alt="" />
+		<img class="login-brand" src={appPath('/brand/pelagia_icon.png')} alt="" />
 		{#if workspace.project && !projectChooserRequested}
 			<h1 id="login-title">Opening project…</h1>
 		{:else if workspace.client}

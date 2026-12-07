@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import UserMenu from '../../lib/account/UserMenu.svelte';
 	import AdminProjects from '../../lib/administration/AdminProjects.svelte';
@@ -15,7 +16,7 @@
 	let error = $state('');
 	let refresh = $state(0);
 	const allowed = $derived(workspace.canAdminSystem || workspace.canManageProject);
-	const back = $derived(workspace.project ? `/projects/${encodeURIComponent(workspace.project.project_key)}/review` : '/?projects=choose');
+	const back = $derived(appPath(workspace.project ? `/projects/${encodeURIComponent(workspace.project.project_key)}/review` : '/?projects=choose'));
 	$effect(() => {
 		const client = workspace.client, signal = workspace.signal, global = workspace.canAdminSystem;
 		refresh;
@@ -33,8 +34,8 @@
 
 <svelte:head><title>Administration · Pelagia</title></svelte:head>
 <div class="administration-shell">
-	<header class="administration-header"><a class="wordmark" href={back}><img src="/brand/pelagia_icon.png" alt="" /><strong>Pelagia</strong></a><span class="header-context">{workspace.canAdminSystem ? 'System administration' : 'Project administration'}</span>{#if workspace.client}<UserMenu />{/if}</header>
-	{#if !workspace.client}<main class="access-state"><h1>Sign in required</h1><p>Sign in to manage authorized projects and system settings.</p><a href="/">Sign in</a></main>
+	<header class="administration-header"><a class="wordmark" href={back}><img src={appPath('/brand/pelagia_icon.png')} alt="" /><strong>Pelagia</strong></a><span class="header-context">{workspace.canAdminSystem ? 'System administration' : 'Project administration'}</span>{#if workspace.client}<UserMenu />{/if}</header>
+	{#if !workspace.client}<main class="access-state"><h1>Sign in required</h1><p>Sign in to manage authorized projects and system settings.</p><a href={appPath('/')}>Sign in</a></main>
 	{:else if !allowed}<main class="access-state"><h1>Administration unavailable</h1><p>Your account does not have administration permission for this project or server.</p><a href={back}>Return to workspace</a></main>
 	{:else}
 		<nav class="administration-nav" aria-label="Administration sections">{#if workspace.canAdminSystem}<button class:active={tab === 'overview'} aria-current={tab === 'overview' ? 'page' : undefined} onclick={() => tab = 'overview'}>Overview</button>{/if}<button class:active={tab === 'projects' || !workspace.canAdminSystem && tab === 'overview'} aria-current={tab === 'projects' ? 'page' : undefined} onclick={() => tab = 'projects'}>Projects</button><button class:active={tab === 'people'} aria-current={tab === 'people' ? 'page' : undefined} onclick={() => tab = 'people'}>People</button>{#if workspace.canAdminSystem}<button class:active={tab === 'workers'} aria-current={tab === 'workers' ? 'page' : undefined} onclick={() => tab = 'workers'}>Workers</button><button class:active={tab === 'settings'} aria-current={tab === 'settings' ? 'page' : undefined} onclick={() => tab = 'settings'}>Settings</button>{/if}<a href={back}>Return to workbench</a></nav>

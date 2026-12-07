@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import UserMenu from '../../../lib/account/UserMenu.svelte';
@@ -36,9 +37,9 @@
 
 	$effect(() => {
 		if (!workspace.client || !workspace.project) {
-			void goto(`/?next=${encodeURIComponent(page.url.pathname + page.url.search)}`);
+			void goto(appPath(`/?next=${encodeURIComponent(page.url.pathname + page.url.search)}`));
 		} else if (page.params.project !== workspace.project.project_key) {
-			void goto(`/projects/${encodeURIComponent(workspace.project.project_key)}`);
+			void goto(appPath(`/projects/${encodeURIComponent(workspace.project.project_key)}`));
 		}
 	});
 	const modeHelp = $derived<HelpTopicId>(isExplorerRoute ? 'processing' : active('import') ? 'imports-and-collections' : active('process') ? 'processing' : active('review') ? 'annotation' : active('export') ? 'exports' : 'getting-started');
@@ -52,7 +53,7 @@
 		try {
 			await workspace.switchProject(key);
 			menuOpen = false;
-			if (workspace.project) await goto(`/projects/${encodeURIComponent(workspace.project.project_key)}`);
+			if (workspace.project) await goto(appPath(`/projects/${encodeURIComponent(workspace.project.project_key)}`));
 		} catch (reason) {
 			select.value = workspace.project?.project_key ?? '';
 			switchError = reason instanceof Error ? reason.message : 'Project switch failed.';
@@ -96,11 +97,11 @@
 <div class:explorer-shell={isExplorerRoute} class="workspace-shell">
 	{#if isExplorerRoute}
 		<header class="workspace-header explorer-header">
-			<a class="wordmark explorer-wordmark" href={`/projects/${encodeURIComponent(page.params.project ?? '')}/presets`} aria-label="Return to Processing presets">
-				<img src="/brand/pelagia_icon.png" alt="" aria-hidden="true" />
+			<a class="wordmark explorer-wordmark" href={appPath(`/projects/${encodeURIComponent(page.params.project ?? '')}/presets`)} aria-label="Return to Processing presets">
+				<img src={appPath('/brand/pelagia_icon.png')} alt="" aria-hidden="true" />
 				<strong>Pelagia Explorer</strong>
 			</a>
-			<a class="explorer-return" href={`/projects/${encodeURIComponent(page.params.project ?? '')}/presets`}>Back to presets</a>
+			<a class="explorer-return" href={appPath(`/projects/${encodeURIComponent(page.params.project ?? '')}/presets`)}>Back to presets</a>
 			<div class="explorer-tools">
 				<button class="workspace-help" type="button" onclick={(event) => openHelp(modeHelp, event.currentTarget)}>Help</button>
 				{#if workspace.user}<UserMenu />{/if}
@@ -108,13 +109,13 @@
 		</header>
 	{:else}
 		<header class="workspace-header">
-			<a class="wordmark" href={`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}`} aria-label="Pelagia workspace home">
-				<img src="/brand/pelagia_icon.png" alt="" aria-hidden="true" />
+			<a class="wordmark" href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}`)} aria-label="Pelagia workspace home">
+				<img src={appPath('/brand/pelagia_icon.png')} alt="" aria-hidden="true" />
 				<strong>Pelagia</strong>
 			</a>
 			<nav class:open={menuOpen} class="mode-tabs" aria-label="Workspace modes">
 				{#each modes as mode}
-					<a class:active={active(mode)} aria-current={active(mode) ? 'page' : undefined} href={`/projects/${encodeURIComponent(page.params.project ?? '')}${mode === 'status' ? '' : `/${mode}`}`} onclick={() => menuOpen = false}>
+					<a class:active={active(mode)} aria-current={active(mode) ? 'page' : undefined} href={appPath(`/projects/${encodeURIComponent(page.params.project ?? '')}${mode === 'status' ? '' : `/${mode}`}`)} onclick={() => menuOpen = false}>
 						<strong>{mode[0].toUpperCase() + mode.slice(1)}</strong>
 					</a>
 				{/each}

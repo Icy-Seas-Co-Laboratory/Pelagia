@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { isTauri } from '@tauri-apps/api/core';
 	import { saveDownload } from '../downloads';
@@ -20,7 +21,7 @@
 		saveOperation?.abort(); saveOperation = new AbortController();
 		const signal = saveOperation.signal;
 		saveError = '';
-		try { await saveDownload(`${selected}.md`, signal, (active) => fetch(`/help/${selected}/source`, { signal: active })); }
+		try { await saveDownload(`${selected}.md`, signal, (active) => fetch(appPath(`/help/${selected}/source`), { signal: active })); }
 		catch (reason) { if (!signal.aborted && (!(reason instanceof DOMException) || reason.name !== 'AbortError')) saveError = reason instanceof Error ? reason.message : 'Unable to save the guide.'; }
 	}
 	const guide = $derived(helpTopic(topic)!);
@@ -59,7 +60,7 @@
 	<div class="help-topic-picker"><label>Guide<select aria-label="Help topic" value={topic} onchange={(event) => { topic = event.currentTarget.value as HelpTopicId; if (article) article.scrollTop = 0; }}>{#each helpTopics as item}<option value={item.id}>{item.title}</option>{/each}</select></label></div>
 	<article bind:this={article} class="help-prose">{#if source}{@html html}{:else}<p role="alert">This guide is unavailable.</p>{/if}</article>
 	{#if saveError}<p role="alert">{saveError}</p>{/if}
-	<footer><a href={`/help/${topic}`} target={page.data.desktop ? undefined : '_blank'} rel="noopener" onclick={() => { if (page.data.desktop) dialog?.close(); }}>Open full guide ↗</a><a href={`/help/${topic}/source`} target={page.data.desktop ? undefined : '_blank'} download={page.data.desktop ? `${topic}.md` : undefined} rel="noopener" onclick={saveSource}>Markdown source ↗</a></footer>
+	<footer><a href={appPath(`/help/${topic}`)} target={page.data.desktop ? undefined : '_blank'} rel="noopener" onclick={() => { if (page.data.desktop) dialog?.close(); }}>Open full guide ↗</a><a href={appPath(`/help/${topic}/source`)} target={page.data.desktop ? undefined : '_blank'} download={page.data.desktop ? `${topic}.md` : undefined} rel="noopener" onclick={saveSource}>Markdown source ↗</a></footer>
 </dialog>
 
 <style>

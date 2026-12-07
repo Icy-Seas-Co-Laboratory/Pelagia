@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import '../app.css';
 	import { onMount, untrack } from 'svelte';
 	import { setWorkspace } from '#lib/workspace.svelte';
@@ -31,7 +32,7 @@
 	});
 </script>
 
-<svelte:head><title>Pelagia</title><meta name="color-scheme" content="light dark" /><link rel="icon" href="/brand/pelagia_icon.png" /></svelte:head>
+<svelte:head><title>Pelagia</title><meta name="color-scheme" content="light dark" /><link rel="icon" href={appPath('/brand/pelagia_icon.png')} /></svelte:head>
 {#if sessionState === 'ready' || helpRoute}
 	{@render children()}
 {:else}

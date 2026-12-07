@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import TableControls from '../workbench/TableControls.svelte';
 	import TableSortButton from '../workbench/TableSortButton.svelte';
@@ -52,7 +53,7 @@
 </script>
 
 <section class="admin-section" aria-label="Project administration">
-	<div class="section-toolbar"><label>Find in this page<input type="search" bind:value={search} /></label><button class="quiet" onclick={() => refresh++} disabled={loading}>Refresh projects</button>{#if workspace.canCreateProject}<a class="action-link" href="/?create=project">New project</a>{/if}</div>
+	<div class="section-toolbar"><label>Find in this page<input type="search" bind:value={search} /></label><button class="quiet" onclick={() => refresh++} disabled={loading}>Refresh projects</button>{#if workspace.canCreateProject}<a class="action-link" href={appPath('/?create=project')}>New project</a>{/if}</div>
 	{#if search.trim()}<div class="view-filter-chips" aria-label="Active view filters"><button type="button" onclick={() => search = ''}>This page: {search} ×</button></div>{/if}
 	<TableControls {columns} preferenceKey="admin-projects" bind:settings sortOptions={columns.map(({id,label}) => ({id,label}))} showSort={false} />
 	{#if error}<p class="form-error" role="alert">{error}</p>{/if}

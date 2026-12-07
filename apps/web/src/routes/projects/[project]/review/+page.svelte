@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { appPath } from '#lib/app-path';
 	import { selectionRange } from '#lib/workbench/selection';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -93,7 +94,7 @@
 	let lifecycleState = $state('');
 	let exporting = $state(false);
 	let exportError = $state('');
-	const vocabularyHref = $derived(`/projects/${encodeURIComponent(page.params.project ?? '')}/review?project_settings=vocabulary`);
+	const vocabularyHref = $derived(appPath(`/projects/${encodeURIComponent(page.params.project ?? '')}/review?project_settings=vocabulary`));
 	const activeLabels = $derived(labels.filter((label) => !label.deprecated_at));
 	let annotations = $state<Annotation[]>([]);
 	let annotationsLoading = $state(false);
@@ -579,7 +580,7 @@
 		exporting = true; exportError = '';
 		try {
 			const target = frozenSelection ?? await freezePopulation(client, { ...explicitSelectionScope(scope), request_id: crypto.randomUUID(), observation_ids: [...selectedIds], exclude_ids: [] }, signal);
-			if (!signal.aborted) await goto(`/projects/${encodeURIComponent(page.params.project ?? '')}/export?selection=${target.id}`);
+			if (!signal.aborted) await goto(appPath(`/projects/${encodeURIComponent(page.params.project ?? '')}/export?selection=${target.id}`));
 		} catch (reason) { if (!signal.aborted) exportError = message(reason); }
 		finally { if (!signal.aborted) exporting = false; }
 	}
