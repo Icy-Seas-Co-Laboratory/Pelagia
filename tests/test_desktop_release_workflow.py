@@ -62,3 +62,10 @@ def test_release_actions_are_immutable_and_contract_checkout_does_not_persist_to
     assert all(re.fullmatch(r'[^@]+@[0-9a-f]{40}', action) for action in actions)
     contracts = workflow.split('name: Fetch compatible standalone contracts source', 1)[1].split('name: Build compatible contracts wheel', 1)[0]
     assert 'persist-credentials: false' in contracts
+
+
+def test_release_candidates_include_the_hidden_staging_directory():
+    workflow = Path('.github/workflows/desktop-beta.yml').read_text()
+    upload = workflow.split('name: Upload release candidates', 1)[1].split('      - uses:', 1)[0]
+    assert 'path: .desktop-release/*' in upload
+    assert 'include-hidden-files: true' in upload
