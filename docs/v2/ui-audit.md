@@ -1958,3 +1958,12 @@ themes and widths were inspected again. The optional live smoke check listed
 all servers and demo accounts without signing in. The live demo health is 200,
 its v2 capability path is 404, and the local browser reported Unavailable;
 remote backend compatibility and CORS remain deployment acceptance gates.
+
+### v0.2.1 source release validation — 2026-12-07
+
+The release repeats the production-build connection browser checks for HTTP
+endpoints, named accounts, credential isolation, fallback, personal persistence,
+light/dark themes and desktop/mobile widths. Discovery regressions, Svelte check
+and web build pass. No additional visual changes were made for versioning.
+[Release notes](../releases/v0.2.1.md) retain the remote authentication, CORS,
+VPN reachability and native-installer limitations.

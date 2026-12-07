@@ -68,7 +68,12 @@ def test_production_prototype_is_filterable_and_rank_eight_label_survives_summar
     assert Worker(env.context, default_handler_registry(), worker_id="prototype-fixture").run_once(stages=[PipelineStage.SEGMENT]) == 1
     completed = postgres_repo.get_job(str(job["id"]), project_id=env.project_id)
     assert completed["status"] == "succeeded", completed.get("error_message")
-    inference_run = completed["result"]["ml_evidence"]["inference_run_id"]
+    assert completed["result"]["ml_evidence"]["status"] == "pending"
+    consumer_id = completed["result"]["ml_evidence"]["consumer_job_id"]
+    assert Worker(env.context, default_handler_registry(), worker_id="prototype-ml-fixture").run_once(stages=[PipelineStage.CLASSIFY]) == 1
+    consumer = postgres_repo.get_job(consumer_id, project_id=env.project_id)
+    assert consumer["status"] == "succeeded", consumer.get("error_message")
+    inference_run = consumer["result"]["inference_run_id"]
     app = FastAPI()
     app.include_router(router)
     app.state.context = env.context

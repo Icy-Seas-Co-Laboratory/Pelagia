@@ -50,17 +50,15 @@ def test_consumer_cancel_signals_pending_producer_before_waiting_for_shutdown():
     assert stop.is_set() and closed.is_set()
 
 
-def test_real_recipe_releases_completed_frame_arrays_before_ml_and_overlaps_one_frame(postgres_repo,tmp_path,monkeypatch):
+def test_real_recipe_releases_completed_frame_arrays_before_separate_ml_consumer(postgres_repo,tmp_path,monkeypatch):
     import weakref
     from Pelagia.domain import PipelineStage
     from Pelagia.services import preset_recipe_execution as recipe
     from Pelagia.services.processing_populations import ProcessingPopulationService
     from Pelagia.services.processing_presets import ProcessingPresetService,PRESET_PIPELINE_VERSION
     from Pelagia.services.processing_queue import ProcessingSubmissionService
-    from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
     from Pelagia.workers.registry import default_handler_registry
     from Pelagia.workers.worker import Worker
-    from Pelagia.services.preset_ml_evidence import PresetMlEvidenceService
     from test_preset_recipe_execution import _setup
     from test_processing_recipe_io_integration import _settings
     from test_preset_ml_evidence import FakeOracle,ARTIFACT,PIN
@@ -72,37 +70,35 @@ def test_real_recipe_releases_completed_frame_arrays_before_ml_and_overlaps_one_
     submitted=population.submit(project_id=env.project_id,request_id=str(uuid4()),request={'operation':'preset','preset_revision_id':str(revision['id']),'selection':{'mode':'explicit','asset_ids':[env.asset_id]}})
     director=ProcessingSubmissionService(env.context);director.dispatch(limit=1);director.dispatch(limit=1)
     [job]=population.status(project_id=env.project_id,submission_id=str(submitted['id']))['child_runs']
-    refs={};analyzed=[];next_analysis=Event();checked=[]
+    refs={};analyzed=[];checked=[]
     original_recipe=recipe.execute_in_memory_recipe
     def record_arrays(*args,**kwargs):
         index=kwargs['source_metadata']['frame_index'];analyzed.append(index)
-        if index==1:next_analysis.set()
         result=original_recipe(*args,**kwargs)
         assert result.source is None
         refs[index]=[weakref.ref(value) for value in [result.preprocessed,result.threshold_mask,result.augmented_mask] if value is not None]
         return result
     monkeypatch.setattr(recipe,'execute_in_memory_recipe',record_arrays)
-    original_ml=PresetMlEvidenceService.process_checkpoint
-    def check_released(self,**kwargs):
-        saved=ProcessingRecipeProductRepository(postgres_repo).get(kwargs['checkpoint_id'],project_id=env.project_id)
-        index=saved['result_metadata']['execution_input']['frame_index']
-        assert all(reference() is None for reference in refs[index]),'ML retained completed full-frame arrays'
-        assert kwargs['in_memory_roi_payloads']
-        assert sum(map(len,kwargs['in_memory_roi_payloads'].values()))<=32*1024*1024
-        checked.append(index)
-        return original_ml(self,**kwargs)
-    monkeypatch.setattr(PresetMlEvidenceService,'process_checkpoint',check_released)
     oracle=FakeOracle();original_predict=oracle.predict_batch
     def predict(*args,**kwargs):
-        if oracle.predict_calls==0:
-            assert next_analysis.wait(3),'CPU producer did not overlap the pending first ML batch'
-            assert analyzed==[0,1], 'producer ran more than one frame ahead'
+        assert analyzed==list(range(5))
+        assert sorted(refs)==list(range(5))
+        assert all(reference() is None for values in refs.values() for reference in values), \
+            'ML consumer retained completed CPU full-frame arrays'
+        checked.append(tuple(sorted(refs)))
         return original_predict(*args,**kwargs)
     oracle.predict_batch=predict;env.context.oracle=oracle
-    Worker(env.context,default_handler_registry(),worker_id='memory-pipeline-test').run_once(stages=[PipelineStage.SEGMENT])
+    assert Worker(env.context,default_handler_registry(),worker_id='memory-pipeline-test').run_once(stages=[PipelineStage.SEGMENT])==1
     final=postgres_repo.get_job(str(job['id']),project_id=env.project_id)
     assert final['status']=='succeeded',final.get('error_message')
-    assert checked==list(range(5))
+    assert final['result']['ml_evidence']['status']=='pending'
+    consumer_id=final['result']['ml_evidence']['consumer_job_id']
+    assert checked==[] and oracle.predict_calls==0
+    assert Worker(env.context,default_handler_registry(),worker_id='memory-ml-test').run_once(stages=[PipelineStage.CLASSIFY])==1
+    consumer=postgres_repo.get_job(consumer_id,project_id=env.project_id)
+    assert consumer['status']=='succeeded',consumer.get('error_message')
+    assert checked and all(value==tuple(range(5)) for value in checked)
+    assert oracle.predict_calls>0
 
 
 from test_postgres import postgres_repo  # noqa: E402,F401

@@ -186,7 +186,10 @@ def test_preparation_blocks_when_lossless_intermediate_codec_is_disabled(
     source = tmp_path / "codec-disabled.avi"
     source.write_bytes(b"codec-disabled")
     _run_id, asset_id = _asset(postgres_repo, project, source)
-    monkeypatch.setattr(postgres_repo.config.image_data_storage, "allowed_encodings", ["jpg"])
+    # Keep CoreConfig internally valid while excluding the preparation
+    # intermediate's required zstd codec. Masks must remain lossless.
+    monkeypatch.setattr(postgres_repo.config.image_data_storage, "allowed_encodings", ["jpg", "png"])
+    monkeypatch.setattr(postgres_repo.config.processing.roi_recording, "mask_encoding", "png")
 
     body = {"asset_ids": [asset_id]}
     preview = client.post("/v2/asset-preparations/preview", headers=manager, json=body)

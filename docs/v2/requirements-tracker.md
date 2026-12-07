@@ -1493,3 +1493,15 @@ native desktop discovery. The live demo health endpoint returns 200, but
 `/pelagia-api/v2/capabilities` returns 404. The local browser reported Unavailable;
 the health response also omitted CORS allowance for the local test origin.
 No remote document, server configuration or deployment was changed.
+
+### v0.2.1 source release — 2026-12-07
+
+[Release notes](../releases/v0.2.1.md) record hosted discovery, HTTP VPN endpoints,
+named demo-account selection and existing deployment limitations. Core runtime,
+package metadata and lockfile are synchronized to 0.2.1. Repository validation
+against disposable PostgreSQL passed **1,727 tests**, with six documented
+codec/opt-in/platform skips. Discovery regressions passed 12 tests; the
+production-build connection browser check, Svelte check and web build passed.
+Three regression fixtures now exercise the durable CPU-to-ML handoff and valid
+codec policies without changing runtime processing. Native installers and live
+remote authentication retain their separately recorded acceptance gates.
