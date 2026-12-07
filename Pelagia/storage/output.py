@@ -43,8 +43,10 @@ def _acquire_file_lock(handle: Any, *, blocking: bool) -> bool:
     """Acquire the journal's exclusive cross-process file lock.
 
     ``fcntl.flock`` is not available on Windows.  ``msvcrt.locking`` instead
-    locks a byte range from the current file position, so lock files retain a
-    one-byte sentinel and every operation explicitly seeks to that byte.  A
+    locks a byte range from the current file position, so every operation
+    explicitly seeks to byte zero. Windows permits that range to extend beyond
+    an empty lock file's EOF; no read or write may precede acquisition because
+    byte-range locks deny those operations through competing handles. A
     blocking append retries only lock-contention errors; storage failures are
     still surfaced to the caller.
     """
@@ -57,11 +59,6 @@ def _acquire_file_lock(handle: Any, *, blocking: bool) -> bool:
             return False
         return True
 
-    handle.seek(0)
-    if not handle.read(1):
-        handle.seek(0)
-        handle.write(b"\0")
-        handle.flush()
     contention_errors = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
     while True:
         handle.seek(0)
@@ -211,7 +208,14 @@ class OutputStore:
             # Sealed segments are immutable.  Compression therefore happens
             # outside the append lock and cannot block running workers.
             with self._locked():
-                compressible = [path for path in self._sealed_paths() if path.suffix == ".jsonl"]
+                # Inspect raw sources directly instead of the canonical read
+                # inventory. On Windows a concurrent snapshot can let the
+                # archive publish while deferring source removal; the next
+                # pass must still see and clean that duplicate source.
+                compressible = sorted(
+                    path for path in self.root.iterdir()
+                    if path.suffix == ".jsonl" and self._sealed_pattern.match(path.name)
+                )
             if not dry_run:
                 for path in compressible:
                     compressed, error = self._compress_sealed(path)
@@ -224,12 +228,23 @@ class OutputStore:
             result["errors"].extend(errors)
             for error in errors:
                 print(error, file=sys.stderr)
-            for path, bucket in victims:
-                result["deleted"][bucket] = result["deleted"].get(bucket, 0) + 1
-            if not dry_run:
+            if dry_run:
+                for _path, bucket in victims:
+                    result["deleted"][bucket] = result["deleted"].get(bucket, 0) + 1
+            else:
                 with self._locked():
-                    for path, _bucket in victims:
-                        path.unlink(missing_ok=True)
+                    for path, bucket in victims:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError as exc:
+                            # Windows does not delete a file opened without
+                            # FILE_SHARE_DELETE. Retain it for the next pass so
+                            # an in-flight snapshot remains readable.
+                            error = f"Unable to delete output segment {path}; retaining it: {exc}"
+                            result["errors"].append(error)
+                            print(error, file=sys.stderr)
+                        else:
+                            result["deleted"][bucket] = result["deleted"].get(bucket, 0) + 1
         return result
 
     def _prune_candidates(self) -> tuple[list[tuple[Path, str]], list[str]]:
