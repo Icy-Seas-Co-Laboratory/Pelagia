@@ -1521,3 +1521,16 @@ refs, credential isolation, pinned source/version/contracts, incomplete or
 tampered artifacts and filename/symlink safety.
 Hosted matrix execution and release asset delivery are verified separately from
 these local checks; signing and clean-host acceptance remain platform gates.
+
+### v0.3.0 minor release — 2026-12-07
+
+Runtime, Python package metadata and lockfile advance to 0.3.0. The tagged
+release includes automatic Client/Server builds for Windows, macOS and Linux,
+including the hidden-artifact upload and final AppImage installer selection
+fixes. All six targets must pass before unsigned installers, manifests and
+checksums attach to the release. Installer versions are derived from the tag.
+
+Validation: 106 focused API-version/release/signing-policy tests passed with
+one Windows-only skip, 12 discovery regressions passed, and workflow linting
+passed. Hosted build completion and macOS ARM runner availability remain
+separate from these local checks. [Release notes](../releases/v0.3.0.md).

@@ -1976,3 +1976,12 @@ existing client browser/interaction and Windows installed-app checks remain in
 the build matrix. No workspace layout or interaction changed. Packaging and
 signing status are described in [desktop release delivery](desktop-beta.md#automatic-release-bundles);
 a hosted build does not replace the remaining scientific or clean-host checks.
+
+### v0.3.0 release delivery — 2026-12-07
+
+The minor release includes the automatic six-target desktop bundle workflow
+and stamps installer versions from the release tag. The existing connection
+and installed-app checks remain in the matrix; no workspace visual behavior
+changes for this version bump. [Release notes](../releases/v0.3.0.md) distinguish
+local validation from pending hosted bundles and retain unsigned-build and
+platform acceptance limits.
