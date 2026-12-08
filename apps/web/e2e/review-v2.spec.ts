@@ -8,6 +8,7 @@ test.skip(!project, 'Requires the isolated managed Review fixture.');
 
 async function signIn(page: Page) {
 	await page.goto('/');
+	await page.getByLabel('Server', { exact: true }).selectOption('/api');
 	await page.getByLabel('Username').fill('review-visual-admin');
 	await page.getByLabel('Password').fill('fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -82,7 +83,8 @@ test('scientific Review v2 global pages, linked filters and finalized analysis l
 	await expect(projectLifecycle).toHaveText('Revert to Processing', { timeout: 45_000 });
 	await page.getByRole('button', { name: 'Plot', exact: true }).click();
 	await expect(page.getByLabel('Stored analysis')).toHaveText('Native measurements');
-	await expect(page.getByText('No query-backed stored analysis is available.')).toBeVisible();
+	await page.getByText('Unavailable UMAP / HDBSCAN analyses (1)', { exact: true }).click();
+	await expect(page.getByText(/No persisted compatible embedding source/)).toBeVisible();
 	await expect(page.getByRole('region', { name: 'ROI gallery', exact: true })).toBeVisible();
 	await capture(page, 'review-v2-finalized');
 	await projectLifecycle.click();
@@ -106,6 +108,86 @@ test('scientific Review v2 global pages, linked filters and finalized analysis l
 	const downloaded = page.waitForEvent('download');
 	await page.getByRole('button', { name: 'Download selected-ROI geometry ZIP', exact: true }).click();
 	expect(await (await downloaded).failure()).toBeNull();
+});
+
+test('Review discovers finalized UMAP and sends cluster and rectangle filters', async ({ page }) => {
+	const finalization = '00000000-0000-4000-8000-000000000111';
+	const product = '00000000-0000-4000-8000-000000000112';
+	let completed = false;
+	await page.route('**/v2/project-finalization', (route) => route.fulfill({ json: {
+		lifecycle: { state: completed ? 'finalized' : 'postprocessing', revision: 9, active_finalization_id: finalization },
+		finalization: { id: finalization, status: completed ? 'ready' : 'postprocessing', observation_count: 240, asset_count: 1, evidence_count: 240 },
+	} }));
+	await page.route(`**/v2/project-finalizations/${finalization}/products`, (route) => route.fulfill({ json: {
+		products: [{ id: product, kind: 'embedding_umap_hdbscan', status: completed ? 'ready' : 'working', point_count: 240,
+			manifest: { model_selector: 'Fixture embeddings', cluster_count: 2, noise_count: 40 } }],
+	} }));
+	await page.route('**/v2/query/observations', async (route) => {
+		const request = route.request().postDataJSON();
+		if (request.analysis_product_id !== product) return route.continue();
+		const response = await route.fetch({ postData: { ...request, analysis_product_id: null, analysis_cluster_labels: [], plot_filters: [] } });
+		await route.fulfill({ response });
+	});
+	await page.route('**/v2/analysis/scatter', async (route) => {
+		const request = route.request().postDataJSON();
+		if (request.scope.analysis_product_id !== product) return route.continue();
+		const response = await route.fetch({ postData: { ...request, x: 'area_px2', y: 'perimeter_px',
+			scope: { ...request.scope, analysis_product_id: null, analysis_cluster_labels: [], plot_filters: [] } } });
+		const result = await response.json();
+		const points = result.points.map((point: { x: number; y: number }, index: number) => ({
+			...point, x: (index % 20) / 2, y: Math.sin(index) + Math.floor(index / 20), cluster: index % 3 - 1,
+		})).filter((point: { cluster: number }) => !request.scope.analysis_cluster_labels.length || request.scope.analysis_cluster_labels.includes(point.cluster));
+		await route.fulfill({ response, json: { ...result, points } });
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	await page.getByRole('button', { name: 'Plot', exact: true }).click();
+	await expect(page.getByText('Preparing finalized analyses…')).toBeVisible();
+	await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+	completed = true;
+	await page.getByRole('button', { name: 'UMAP / HDBSCAN', exact: true }).click();
+	await expect(page.getByLabel('Stored analysis')).toHaveValue(product);
+	await expect(page.getByRole('button', { name: 'Edit X axis' })).toHaveText('X: UMAP 1');
+	const cluster = page.getByRole('combobox', { name: 'HDBSCAN cluster', exact: true });
+	const queried = (predicate: (request: { analysis_product_id?: string; analysis_cluster_labels?: number[]; plot_filters?: unknown[] }) => boolean) =>
+		page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/v2/query/observations')
+			&& request.postDataJSON().analysis_product_id === product && predicate(request.postDataJSON()));
+	const group = queried((request) => request.analysis_cluster_labels?.[0] === 0);
+	await cluster.selectOption({ label: 'Cluster 1' });
+	await group;
+	await expect(page.getByRole('button', { name: 'HDBSCAN cluster 1 ×', exact: true })).toBeVisible();
+	await expect(page.locator('[data-plot-point] title').first()).toContainText('Cluster 1');
+	const noise = queried((request) => request.analysis_cluster_labels?.[0] === -1);
+	await cluster.selectOption({ label: 'Noise' });
+	await noise;
+	await expect(page.locator('[data-plot-point] title').first()).toContainText('Noise');
+	await page.getByText('Set rectangle bounds', { exact: true }).click();
+	const brush = queried((request) => request.analysis_cluster_labels?.[0] === -1 && request.plot_filters?.length === 2);
+	await page.getByRole('button', { name: 'Start with displayed bounds' }).click();
+	await brush;
+	await page.getByText('Rectangle bounds · full dataset filter', { exact: true }).click();
+	await page.getByRole('region', { name: 'Linked plot filters' }).evaluate((panel) => panel.scrollTop = 0);
+	await theme(page, 'light');
+	await capture(page, 'review-umap-light-1440');
+	await theme(page, 'dark');
+	await capture(page, 'review-umap-dark-1440');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await capture(page, 'review-umap-dark-1280');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expect(cluster).toBeInViewport();
+	await expect(page.getByLabel('Stored analysis')).toBeInViewport();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+	const galleryControls = await page.locator('.gallery-footer').boundingBox();
+	const paging = await page.getByLabel('Observation pages').boundingBox();
+	expect(galleryControls!.y + galleryControls!.height).toBeLessThanOrEqual(paging!.y + 1);
+	await capture(page, 'review-umap-dark-390');
+	const scatter = page.getByLabel('Scatter filter plot');
+	await scatter.scrollIntoViewIfNeeded();
+	await expect(scatter).toBeInViewport({ ratio: 0.9 });
+	await capture(page, 'review-umap-dark-390-plot');
+	await page.getByLabel('Stored analysis').selectOption('');
+	await expect(page.getByRole('button', { name: 'HDBSCAN noise ×', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Edit X axis' })).toContainText('Area');
 });
 
 test('scientific Review descriptors queue local comma entries without a published vocabulary', async ({ page }) => {

@@ -1000,7 +1000,11 @@ class RefinementGenerationRepository:
         if method:
             conditions.append("rois.refinement_method = %s")
             params.append(method)
-        analysis_projection = "analysis_point.coordinates AS analysis_coordinates" if analysis_product_id is not None else "NULL::double precision[] AS analysis_coordinates"
+        analysis_projection = (
+            "analysis_point.coordinates AS analysis_coordinates, analysis_point.cluster_label"
+            if analysis_product_id is not None
+            else "NULL::double precision[] AS analysis_coordinates, NULL::integer AS cluster_label"
+        )
         # Keep plotting bounded at large scale: a window count and md5 ordering
         # both require visiting the entire selected cohort.  The generated
         # shuffle key is indexed and the seeded pivot makes the sample stable.

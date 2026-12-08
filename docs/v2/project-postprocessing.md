@@ -1,9 +1,20 @@
 # Project postprocessing policy
 
 Project Freeze creates two analysis artifacts per immutable model source, using
-that model's latest completed evidence for each ROI across its runs. It does
-not create new geometry or refit UMAP/HDBSCAN. Existing products remain readable
-and retry-compatible; thaw archives all active products.
+that model's latest completed evidence for each ROI across its runs. It also
+creates a UMAP/HDBSCAN product for each frozen inference run with embeddings,
+using the run's own cohort and the recorded numerical policy. Each cohort needs
+at least five compatible embeddings and is limited to 5,000 input embeddings.
+The product records why an analysis is unavailable when a cohort cannot be
+analyzed. Thaw archives all active products.
+
+In Review, open **UMAP / HDBSCAN** or choose a stored analysis in **Plot**.
+Select an HDBSCAN cluster or noise, draw a rectangle on the UMAP plot, or
+combine both with the other Review filters. The server evaluates filters over
+the whole selected cohort, including ROIs outside the displayed scatter sample
+and gallery page. Existing frozen revisions retain their published products.
+Revert to Processing and finalize again to generate analyses for a revision
+that has only PCA and neighbor graph artifacts.
 
 PCA uses Oracle's bundled basis when available: centered, unscaled,
 unwhitened, with 32 components. A fit requires at least 33 rows and embedding

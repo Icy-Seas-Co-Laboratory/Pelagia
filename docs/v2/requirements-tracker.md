@@ -1213,6 +1213,13 @@ repair, evidence and isolation checks: 25 passed; adjacent root API/client check
 | Neighbors and scale boundary | tested foundation | Exact Euclidean through 10,000; larger cohorts disk FAISS IVF approximation; seeded 12,000-ROI recall check; 100M untested |
 | Internal-only selection snapshots and project settings | tested foundation | Two browser flows, light/dark/narrow postprocessing form checks; no manual selection-freezing controls |
 
+### Finalized UMAP and HDBSCAN filters — December 7, 2026
+
+| Requirement | State | Evidence / remaining gate |
+|---|---|---|
+| Generate query-backed UMAP/HDBSCAN with finalization | tested foundation | Default finalization publishes one product per eligible frozen inference run alongside the model PCA and neighbor graph. Worker tests exercise real fits and unavailable cohorts. Exact limit remains 5,000 embeddings per run. |
+| Link stored coordinates and labels to Review | tested foundation | PostgreSQL-backed tests verify cluster membership and rectangular ranges together, across page boundaries and with project and thaw fencing. Existing frozen revisions without these products require refinalization. |
+
 ### Review controls — December 5, 2026
 
 | Requirement | State | Evidence / remaining gate |

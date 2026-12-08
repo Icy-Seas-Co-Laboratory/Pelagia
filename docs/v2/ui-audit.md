@@ -1702,6 +1702,19 @@ artifacts are available through the v2 API; query-backed plot choices continue
 to use compatible historical point products. Plot rendering of the new batched
 projections is not implemented by this milestone. No 100M-scale benchmark ran.
 
+## Finalized UMAP and HDBSCAN filters — 2026-12-07
+
+Review now opens ready UMAP products from its toolbar or the stored-analysis
+selector. The stored HDBSCAN cluster and noise labels filter the same ROI
+population as plot rectangles and the gallery. This follows PelagiaView's
+cluster-to-gallery workflow using frozen inference-run cohorts. PostgreSQL-backed
+tests verify real worker outputs, scoped filtering and fencing after thaw.
+Browser flows cover finalization without embeddings and discovery of a fixture
+UMAP product with linked filters over microscopy ROI crops. Light and dark
+1440×900 and dark 1280×800 and 390×820 layouts were inspected. Production-scale
+performance and full PelagiaView parity remain unverified. The existing exact
+fit limit remains 5,000 embeddings per run.
+
 ## Automatic model label catalogs — 2026-12-05
 
 Used model catalogs now populate project classification choices before ROI

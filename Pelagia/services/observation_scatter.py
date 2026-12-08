@@ -150,11 +150,13 @@ def scatter(
             valid.append({
                 "observation_id": row["id"], "asset_id": row["asset_id"],
                 "asset_filename": row["asset_filename"], "x": x_value, "y": y_value,
+                "cluster": row.get("cluster_label"),
             })
     missing = evaluated_observations - len(valid)
     assignments, actual_clusters, iterations = _cluster(valid, count=cluster_count, seed=seed)
-    for point, cluster in zip(valid, assignments, strict=True):
-        point["cluster"] = cluster
+    if cluster_count >= 2:
+        for point, cluster in zip(valid, assignments, strict=True):
+            point["cluster"] = cluster
     return {
         "x": {"key": AXES[x].key, "label": AXES[x].label, "unit": AXES[x].unit},
         "y": {"key": AXES[y].key, "label": AXES[y].label, "unit": AXES[y].unit},

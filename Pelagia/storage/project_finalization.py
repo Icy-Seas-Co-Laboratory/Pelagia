@@ -715,7 +715,7 @@ class ProjectFinalizationRepository:
                             (finalization, project, f"{kind}:{source_id}", kind,
                              json.dumps(json_ready(product_manifest))),
                         )
-            elif recipes.get("embedding_umap_hdbscan", True):
+            if recipes.get("embedding_umap_hdbscan", True):
                 embedding_sources = [
                     source for source in evidence_sources
                     if int(source.get("embedding_count") or 0) > 0

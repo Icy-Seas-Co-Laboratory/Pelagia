@@ -1,4 +1,4 @@
-"""Real finalization worker publishes two batched products per model source."""
+"""Real finalization worker publishes model artifacts and linked Review analyses."""
 
 import hashlib
 import io
@@ -95,16 +95,18 @@ def test_finalization_builds_projection_and_id_only_graph_per_model_source(postg
                 connection, postgres_repo.schema, project, run, observations,
             )
         for source, run, dimension in sources:
-            for observation in observations:
-                values = rng.normal(size=dimension).astype(np.float32)
+            for index, observation in enumerate(observations):
+                values = rng.normal(scale=0.05, size=dimension).astype(np.float32)
+                values[0] += -1 if index < len(observations) // 2 else 1
                 payload_ref, digest = _npy(store, values)
                 connection.execute(
                     f"""INSERT INTO {postgres_repo.schema}.classification_evidence
                     (project_id,versioned_observation_id,inference_run_id,
-                     embedding_payload_ref,embedding_dtype,embedding_shape,embedding_sha256)
-                    VALUES (%s,%s,%s,%s,'float32',%s::jsonb,%s)""",
+                     embedding_payload_ref,embedding_dtype,embedding_shape,embedding_sha256,evidence_packet)
+                    VALUES (%s,%s,%s,%s,'float32',%s::jsonb,%s,
+                            jsonb_build_object('recipe_product_sha256', %s::text))""",
                     (project, observation["id"], run, payload_ref,
-                     f"[{dimension}]", digest),
+                     f"[{dimension}]", digest, digest),
                 )
         # A later execution of the same 32-D artifact overlaps one ROI. It must
         # replace that ROI's older evidence without creating a third source.
@@ -121,9 +123,10 @@ def test_finalization_builds_projection_and_id_only_graph_per_model_source(postg
         connection.execute(
             f"""INSERT INTO {postgres_repo.schema}.classification_evidence
             (project_id,versioned_observation_id,inference_run_id,
-             embedding_payload_ref,embedding_dtype,embedding_shape,embedding_sha256)
-            VALUES (%s,%s,%s,%s,'float32','[32]'::jsonb,%s)""",
-            (project, observations[0]["id"], later_run, payload_ref, digest),
+             embedding_payload_ref,embedding_dtype,embedding_shape,embedding_sha256,evidence_packet)
+            VALUES (%s,%s,%s,%s,'float32','[32]'::jsonb,%s,
+                    jsonb_build_object('recipe_product_sha256', %s::text))""",
+            (project, observations[0]["id"], later_run, payload_ref, digest, digest),
         )
         _record_succeeded_items(
             connection, postgres_repo.schema, project, later_run, observations[:1],
@@ -140,7 +143,6 @@ def test_finalization_builds_projection_and_id_only_graph_per_model_source(postg
     submitted = client.post("/v2/project-finalizations", headers=manager, json={
         "request_id": str(uuid4()),
         "expected_lifecycle_revision": preview["lifecycle"]["revision"],
-        "include_embedding_analysis": True,
     })
     assert submitted.status_code == 202, submitted.text
     finalization = submitted.json()["finalization"]
@@ -151,12 +153,52 @@ def test_finalization_builds_projection_and_id_only_graph_per_model_source(postg
     products = client.get(
         f"/v2/project-finalizations/{finalization['id']}/products", headers=viewer,
     ).json()["products"]
-    assert len(products) == 4
-    assert {row["kind"] for row in products} == {"model_embedding_pca", "model_neighbor_graph"}
-    assert {row["point_count"] for row in products} == {34}
-    assert {row["manifest"]["model_source_id"] for row in products} == {
+    model_products = [row for row in products if row["kind"] != "embedding_umap_hdbscan"]
+    assert len(model_products) == 4
+    assert {row["kind"] for row in model_products} == {"model_embedding_pca", "model_neighbor_graph"}
+    assert {row["point_count"] for row in model_products} == {34}
+    assert {row["manifest"]["model_source_id"] for row in model_products} == {
         str(sources[0][0]), str(sources[1][0]),
     }
+    umap_products = {
+        row["manifest"]["inference_run_id"]: row for row in products
+        if row["kind"] == "embedding_umap_hdbscan"
+    }
+    assert set(umap_products) == {str(sources[0][1]), str(sources[1][1]), str(later_run)}
+    assert umap_products[str(later_run)]["status"] == "unavailable"
+    for _, run, _ in sources:
+        assert umap_products[str(run)]["status"] == "ready", umap_products[str(run)]["manifest"]
+        assert umap_products[str(run)]["point_count"] == 34
+
+    umap = umap_products[str(sources[0][1])]
+    scatter_request = {
+        "scope": {"analysis_product_id": umap["id"]},
+        "x": "analysis_component_1", "y": "analysis_component_2",
+    }
+    scatter = client.post("/v2/analysis/scatter", headers=viewer, json=scatter_request)
+    assert scatter.status_code == 200, scatter.text
+    points = scatter.json()["points"]
+    assert len(points) == 34
+    assert all(point["cluster"] is not None for point in points)
+    chosen = next(point for point in points if point["cluster"] == 0)
+    scoped_query = {
+        **scatter_request["scope"],
+        "analysis_cluster_labels": [chosen["cluster"]],
+        "limit": 1,
+    }
+    clustered = client.post("/v2/query/observations", headers=viewer, json=scoped_query)
+    assert clustered.status_code == 200, clustered.text
+    assert clustered.json()["matching_count"] == sum(point["cluster"] == chosen["cluster"] for point in points)
+
+    rectangle = [
+        {"axis": axis, "minimum": chosen[coordinate] - 1e-8, "maximum": chosen[coordinate] + 1e-8}
+        for axis, coordinate in ((scatter_request["x"], "x"), (scatter_request["y"], "y"))
+    ]
+    brushed = client.post(
+        "/v2/query/observations", headers=viewer, json={**scoped_query, "plot_filters": rectangle},
+    )
+    assert brushed.status_code == 200, brushed.text
+    assert [row["id"] for row in brushed.json()["observations"]] == [chosen["observation_id"]]
 
     repository = ProjectFinalizationRepository(postgres_repo)
     projection = next(row for row in products if row["kind"] == "model_embedding_pca")
@@ -184,6 +226,9 @@ def test_finalization_builds_projection_and_id_only_graph_per_model_source(postg
         f"/v2/analysis-products/{projection['id']}/artifact-batches/0/content",
         headers=other_viewer,
     ).status_code == 404
+    assert client.post(
+        "/v2/analysis/scatter", headers=other_viewer, json=scatter_request,
+    ).status_code == 404
 
     lifecycle = current["lifecycle"]
     thawed = client.post(
@@ -191,6 +236,9 @@ def test_finalization_builds_projection_and_id_only_graph_per_model_source(postg
         json={"request_id": str(uuid4()), "expected_lifecycle_revision": lifecycle["revision"]},
     )
     assert thawed.status_code == 200, thawed.text
+    assert client.post(
+        "/v2/query/observations", headers=viewer, json=scoped_query,
+    ).status_code == 404
     with pytest.raises(ProjectFinalizationConflict, match="fenced"):
         repository.publish_analysis_artifact(
             projection["id"], project_id=project, finalization_id=finalization["id"],

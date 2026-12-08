@@ -92,6 +92,7 @@
 	let classificationAutoAdvance = $state(true);
 	let finalizationControl = $state<{ showProjectAction: () => Promise<void> } | null>(null);
 	let lifecycleState = $state('');
+	let finalizationStatus = $state<string>();
 	let exporting = $state(false);
 	let exportError = $state('');
 	const vocabularyHref = $derived(appPath(`/projects/${encodeURIComponent(page.params.project ?? '')}/review?project_settings=vocabulary`));
@@ -137,6 +138,8 @@
 	let analysisProducts = $state<import('../../../../lib/review/ProjectFinalization.svelte').AnalysisProduct[]>([]);
 	let analysisProductId = $state('');
 	let clusterFilter = $state<number | undefined>(undefined);
+	const readyUmap = $derived(analysisProducts.find((product) => product.kind === 'embedding_umap_hdbscan' && product.status === 'ready'));
+	const activeAnalysis = $derived(analysisProducts.find((product) => product.id === analysisProductId && product.status === 'ready'));
 	let annotationState = $state<NonNullable<Schema['ObservationScope']['annotation_state']>>('any');
 	let labelFilter = $state('');
 	let collectionFilterId = $state(''), collectionFilterName = $state(''), collectionDraft = $state('');
@@ -172,7 +175,7 @@
 	// resolved automatically for each ROI by the server.
 	const effectiveInferenceRunId = $derived(inferenceRunId);
 	const selectionKey = $derived(`${population}:${generationId ?? (runId ? `run:${runId}` : 'project')}`);
-	const scope = $derived<ReviewScope>({ ...inferenceScope, model_source_id: modelSourceId, evidence_source_run_id: effectiveInferenceRunId, plot_filters: rangesForPlots(plots), review_state: reviewState, evidence_state: evidenceState, confidence_min: confidenceMin ?? null, confidence_max: confidenceMax ?? null, prototype_similarity_min: prototypeMin ?? null, prototype_similarity_max: prototypeMax ?? null, evidence_disagreement: evidenceDisagreement, tag_ids_any: tagFilterMode === 'any' ? tagFilterIds : [], tag_ids_all: tagFilterMode === 'all' ? tagFilterIds : [], tag_ids_none: tagFilterMode === 'none' ? tagFilterIds : [], analysis_product_id: analysisProductId || null, analysis_cluster_labels: clusterFilter === undefined ? [] : [clusterFilter] } as ReviewScope);
+	const scope = $derived<ReviewScope>({ ...inferenceScope, model_source_id: modelSourceId, evidence_source_run_id: effectiveInferenceRunId, plot_filters: analysisProductId && !activeAnalysis ? [] : rangesForPlots(plots), review_state: reviewState, evidence_state: evidenceState, confidence_min: confidenceMin ?? null, confidence_max: confidenceMax ?? null, prototype_similarity_min: prototypeMin ?? null, prototype_similarity_max: prototypeMax ?? null, evidence_disagreement: evidenceDisagreement, tag_ids_any: tagFilterMode === 'any' ? tagFilterIds : [], tag_ids_all: tagFilterMode === 'all' ? tagFilterIds : [], tag_ids_none: tagFilterMode === 'none' ? tagFilterIds : [], analysis_product_id: activeAnalysis?.id ?? null, analysis_cluster_labels: activeAnalysis && clusterFilter !== undefined ? [clusterFilter] : [] } as ReviewScope);
 	const query = $derived<Schema['ObservationQuery']>({ ...scope, sort: sortOrder, direction: sortDirection, random_seed: randomSeed, limit: pageSize });
 
 	const displayObservations = $derived(observations);
@@ -281,6 +284,23 @@
 		sidebarTab = mode === 'registry' ? 'labels' : 'filters';
 		if (mode === 'plot') plotVisited = true;
 		try { localStorage.setItem(viewPreferencesKey, mode); } catch { /* Keep the in-session preference. */ }
+	}
+
+	function chooseAnalysis(id: string): void {
+		if (id === analysisProductId) return;
+		analysisProductId = id;
+		clusterFilter = undefined;
+		plots = plots.map((plot) => ({
+			...plot, bounds: null,
+			x: id ? 'analysis_component_1' : 'area_px2',
+			y: id ? 'analysis_component_2' : 'perimeter_px',
+			xTransform: 'linear', yTransform: 'linear'
+		}));
+	}
+
+	function openUmap(): void {
+		if (readyUmap && activeAnalysis?.kind !== 'embedding_umap_hdbscan') chooseAnalysis(readyUmap.id);
+		setViewMode('plot');
 	}
 
 	function registryTileHasKeyboardFocus(): boolean {
@@ -777,7 +797,7 @@
 		const client = workspace.client;
 		selectedIds = client ? reviewSelection(client, selectionKey) ?? new Set() : new Set();
 	});
-	$effect(() => { workspace.client; matchingSelectionRequest?.abort(); matchingSelectionRequest = null; frozenSelection = null; matchingSelectionBusy = false; matchingSelectionError = ''; lifecycleState = ''; collectionActionsOpen = false; collectionActionsDialog?.close(); });
+	$effect(() => { workspace.client; matchingSelectionRequest?.abort(); matchingSelectionRequest = null; frozenSelection = null; matchingSelectionBusy = false; matchingSelectionError = ''; lifecycleState = ''; analysisProducts = []; collectionActionsOpen = false; collectionActionsDialog?.close(); });
 
 	$effect(() => {
 		const value = search.trim();
@@ -855,8 +875,8 @@
 			{#if prototypeMax !== undefined}<button type="button" onclick={() => prototypeMax = undefined}>Similarity ≤ {prototypeMax} ×</button>{/if}
 			{#if evidenceDisagreement}<button type="button" onclick={() => evidenceDisagreement = false}>Classifier differs ×</button>{/if}
 			{#if methodTerm}<button type="button" onclick={() => { methodFilter = ''; methodTerm = ''; }}>Method: {methodTerm} ×</button>{/if}
-			{#if analysisProductId}<button type="button" onclick={() => analysisProductId = ''}>Analysis product ×</button>{/if}
-			{#if clusterFilter !== undefined}<button type="button" onclick={() => clusterFilter = undefined}>Cluster: {clusterFilter} ×</button>{/if}
+			{#if activeAnalysis}<button type="button" onclick={() => chooseAnalysis('')}>{activeAnalysis.kind === 'embedding_umap_hdbscan' ? 'UMAP / HDBSCAN' : 'Geometry PCA'} ×</button>{/if}
+			{#if activeAnalysis && clusterFilter !== undefined}<button type="button" onclick={() => clusterFilter = undefined}>{clusterFilter === -1 ? 'HDBSCAN noise' : `HDBSCAN cluster ${clusterFilter + 1}`} ×</button>{/if}
 			{#if plots.some((plot) => plot.bounds)}<button type="button" onclick={() => plots = plots.map((plot) => ({ ...plot, bounds: null }))}>Plot bounds ×</button>{/if}
 		</div>
 		<button class="reset-filters" type="button" onclick={resetFilters}>Reset</button>
@@ -931,13 +951,14 @@
 			{filters} {inspector} lower={viewMode === 'registry' && mayAnnotate ? classification : undefined}
 			initialLowerHeight={110} minimumLowerHeight={76}>
 
-			<div class="gallery-region" aria-label="Observation results">
+			<div class="gallery-region" class:plot-view={viewMode === 'plot'} aria-label="Observation results">
 				<div class="gallery-toolbar">
 					<div class="results-summary"><h2>{sourceName ?? (generationId ? 'Generation ROIs' : runId ? 'Run ROIs' : population === 'production' ? 'Production ROIs' : 'ROIs')}</h2><span class:preferred={generationKind === 'Preferred generation'} class="status">{generationKind}</span> <span role="status">· {matchingCount === null ? 'Count pending' : `${matchingCount.toLocaleString()}${countStatus === 'exact' ? '' : '+'} matching ROIs`}</span></div>
 					<div class="toolbar-group toolbar-layout"><div class="view-toggle" aria-label="Review view">{#each views as [mode, label] (mode)}<button type="button" aria-pressed={viewMode === mode} onclick={() => setViewMode(mode)}>{label}</button>{/each}</div>{#if viewMode !== 'table'}<OrderControl options={orderOptions} sort={sortOrder} direction={sortDirection} onchange={changeSort} />{/if}<button type="button" aria-label="Shuffle matching ROIs" title="Random order across all matching ROIs" onclick={() => { randomSeed = Math.floor(Math.random() * 2147483647); changeSort('random', 'asc'); }}>⤨</button>{#if sortOrder === 'random'}<label class="random-seed">Seed<input aria-label="Random seed" type="number" min="0" max="2147483647" step="1" bind:value={randomSeed} /></label>{/if}</div>
 					<div class="toolbar-group toolbar-actions">
 						<button type="button" disabled={loading || matchingSelectionBusy || Boolean(error) || !querySettled} title="Create an exact server-side selection from every current match." onclick={() => void selectAllMatching()}>{matchingSelectionBusy ? 'Selecting…' : 'Select all matching'}{matchingCount === null ? '' : ` (${matchingCount.toLocaleString()}${countStatus === 'exact' ? '' : '+'})`}</button>
 						{#if mayAnnotate}<button type="button" onclick={() => void openCollectionActions()}>Collection actions</button>{/if}
+						{#if readyUmap && viewMode !== 'plot'}<button type="button" onclick={openUmap}>UMAP / HDBSCAN</button>{/if}
 						{#if mayVerify && lifecycleState}<button type="button" aria-label="Project lifecycle actions" onclick={() => void projectAssetAction()}>{lifecycleState === 'open' ? 'Finalize project' : 'Revert to Processing'}</button>{/if}
 						{#if selectedIds.size || frozenSelection}<button type="button" aria-label="Clear observation selection" onclick={() => { saveSelection(new Set()); frozenSelection = null; selectionAnchor = null; }}>{selectedIds.size || frozenSelection?.member_count.toLocaleString()} selected ×</button><button type="button" disabled={loading || exporting || Boolean(error) || !querySettled} onclick={() => void exportPopulation()}>{exporting ? 'Preparing export…' : `Export ${(selectedIds.size || (frozenSelection?.member_count ?? 0)).toLocaleString()} selected`}</button>{/if}
 						{#if !filterOpen}<button type="button" onclick={() => toggleRail('filters')}>Open filters</button>{/if}{#if !inspectorOpen}<button type="button" onclick={() => toggleRail('inspector')}>Open inspector</button>{/if}{#if viewMode === 'registry' && mayAnnotate && !classificationOpen}<button type="button" onclick={() => classificationOpen = true}>Open batch tools</button>{/if}
@@ -946,14 +967,14 @@
 				</div>
 				{@render activeFilterChips()}
 				{#if plotVisited}
-					<div hidden={viewMode !== 'plot'} class="plot-strip"><PlotFilters modelSources={modelSources} {analysisProducts} bind:analysisProductId bind:clusterFilter client={workspace.client} signal={workspace.signal} {scope} active={viewMode === 'plot'} refresh={plotRevision} bind:plots onfocus={focusObservation} /></div>
+					<div hidden={viewMode !== 'plot'} class="plot-strip"><PlotFilters {modelSources} {analysisProducts} {analysisProductId} {lifecycleState} {finalizationStatus} onanalysis={chooseAnalysis} bind:clusterFilter client={workspace.client} signal={workspace.signal} {scope} active={viewMode === 'plot'} refresh={plotRevision} bind:plots onfocus={focusObservation} /></div>
 				{/if}
 				{#if error}
 					<p class="notice error" role="alert">{error}</p>
 				{:else if loading}
 					<p class="notice" role="status">Loading observations…</p>
 				{:else if observations.length === 0}
-					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : population === 'production' ? 'No production-preferred observations in this scope. Choose All completed retained results to inspect completed historical generations.' : 'No completed retained observations in this scope.'}</p>
+					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' || activeAnalysis || plots.some((plot) => plot.bounds) ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : population === 'production' ? 'No production-preferred observations in this scope. Choose All completed retained results to inspect completed historical generations.' : 'No completed retained observations in this scope.'}</p>
 				{:else if viewMode === 'gallery' || viewMode === 'plot'}
 					<div class="renderer">
 						<ObservationGallery observations={displayObservations} client={workspace.client} signal={workspace.signal} showSources={!generationId && !assetId}
@@ -1081,7 +1102,7 @@
 	</div>
 {/snippet}
 
-<ProjectFinalization showSummary={false} projectName={workspace.project?.project_name} bind:this={finalizationControl} onstate={(state) => lifecycleState = state} client={workspace.client} signal={workspace.signal} mayManage={mayVerify} onproducts={(products) => { analysisProducts = products; if (analysisProductId && !products.some((product) => product.id === analysisProductId)) { analysisProductId = ''; clusterFilter = undefined; plots = plots.map((plot) => ({ ...plot, bounds: null, x: plot.x.startsWith('analysis_component_') ? 'area_px2' : plot.x, y: plot.y.startsWith('analysis_component_') ? 'perimeter_px' : plot.y, xTransform: 'linear', yTransform: 'linear' })); } }} onchanged={() => { plotRevision++; void reload(); }} />
+<ProjectFinalization showSummary={false} projectName={workspace.project?.project_name} bind:this={finalizationControl} onstate={(state, status) => { lifecycleState = state; finalizationStatus = status; }} client={workspace.client} signal={workspace.signal} mayManage={mayVerify} onproducts={(products) => { analysisProducts = products; if (analysisProductId && !activeAnalysis) chooseAnalysis(''); }} onchanged={() => { plotRevision++; void reload(); }} />
 
 {#if viewerObservation}
 	<ScientificImageViewer observationId={viewerObservation.id} roiIndex={viewerObservation.roi_index} loadImage={loadViewerImage} onclose={() => viewerId = null}
@@ -1150,7 +1171,10 @@
 	.renderer { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 	.gallery-region > .empty { margin: .65rem; }
 	.plot-strip[hidden] { display: none; }
-	.plot-strip { flex: 0 0 auto; min-width: 0; }
+	.plot-strip { display: contents; }
+	.plot-view > .renderer { min-height: min(140px, 19vh); }
+	.plot-view > .paging, .plot-view > .page-filter-chips { flex: 0 0 auto; }
+	.plot-view > .page-filter-chips .filter-chips { max-height: 4.8rem; }
 	.paging { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .35rem; padding: .45rem; border-top: 1px solid var(--wb-divider); }
 	.inspector-actions { flex-wrap: wrap; justify-content: space-between; }
 	.selection-summary { font-size: var(--wb-font-small); margin-top: .6rem; }

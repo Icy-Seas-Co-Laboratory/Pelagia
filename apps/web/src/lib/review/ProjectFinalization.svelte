@@ -7,7 +7,7 @@
 	type Finalization = { id: string; status: string; observation_count: number; asset_count: number; evidence_count: number; failure_message?: string | null };
 	type Current = { lifecycle: Lifecycle; finalization: Finalization | null };
 	type Preview = { lifecycle: Lifecycle; eligible_asset_count: number; ready_asset_count: number; missing_preferred_assets: { asset_id: string; filename: string }[]; active_job_count: number; observation_count: number; evidence_count: number; ml_evidence_status: 'none' | 'complete' | 'incomplete'; ml_evidence_ready: boolean; ml_evidence_covered_observation_count: number; ml_evidence_reason: string; ready_to_finalize: boolean; unsupported_asset_kinds: string[] };
-	let { client, signal, mayManage, onchanged, onproducts, onstate, onerror, projectName = 'This project', showSummary = true }: { client: PelagiaClient | null; signal: AbortSignal; mayManage: boolean; onchanged: () => void; onproducts?: (products: AnalysisProduct[]) => void; onstate?: (state: string) => void; onerror?: (message: string) => void; projectName?: string; showSummary?: boolean } = $props();
+	let { client, signal, mayManage, onchanged, onproducts, onstate, onerror, projectName = 'This project', showSummary = true }: { client: PelagiaClient | null; signal: AbortSignal; mayManage: boolean; onchanged: () => void; onproducts?: (products: AnalysisProduct[]) => void; onstate?: (state: string, finalizationStatus?: string) => void; onerror?: (message: string) => void; projectName?: string; showSummary?: boolean } = $props();
 	let current = $state<Current | null>(null), products = $state<AnalysisProduct[]>([]), preview = $state<Preview | null>(null);
 	let busy = $state(false), error = $state(''), refresh = $state(0);
 	let dialog = $state<HTMLDialogElement>(), action = $state<'finalize' | 'thaw'>('finalize');
@@ -31,8 +31,8 @@
 			if (combined.aborted) return;
 			const changed = previousState !== undefined && previousState !== result.lifecycle.state;
 			previousState = result.lifecycle.state; current = result; products = resultProducts.products;
-			onstate?.(result.lifecycle.state);
-			onproducts?.(result.lifecycle.state === 'finalized' ? products.filter((product) => product.status === 'ready') : []);
+			onstate?.(result.lifecycle.state, result.finalization?.status);
+			onproducts?.(result.lifecycle.state === 'finalized' ? products : []);
 			if (changed) onchanged();
 		}).catch((reason: unknown) => { if (!combined.aborted) { error = reason instanceof Error ? reason.message : 'Project finalization unavailable.'; onerror?.(error); } });
 		return () => abort.abort();
@@ -95,8 +95,8 @@
 		<dl><dt>Ready assets</dt><dd>{preview.ready_asset_count} / {preview.eligible_asset_count}</dd><dt>ROIs</dt><dd>{preview.observation_count.toLocaleString()}</dd><dt>ML evidence</dt><dd>{preview.ml_evidence_status === 'none' ? 'None' : `${preview.ml_evidence_covered_observation_count.toLocaleString()} / ${preview.observation_count.toLocaleString()} ROIs`}</dd><dt>Active processing jobs</dt><dd>{preview.active_job_count}</dd></dl>
 		{#if preview.missing_preferred_assets.length}<p>These assets need a completed preferred generation:</p><ul>{#each preview.missing_preferred_assets as asset}<li>{asset.filename}</li>{/each}</ul>{/if}
 		{#if !preview.ml_evidence_ready}<p role="status">{preview.ml_evidence_reason}</p>{:else if !preview.ready_to_finalize}<p role="status">Complete the outstanding imagery processing before finalizing the project.</p>{/if}
-		<p>Finalizing builds the projection and neighbor graph. Imagery and ML evidence become fixed; human annotation stays available.</p>
-	{:else}<p>Reverting reopens processing and archives the current projection and neighbor graph. Source imagery, retained ROIs, evidence and annotations remain available.</p><p>Finalize again after processing to build fresh postprocessing artifacts.</p>{/if}
+		<p>Finalizing builds embedding projections, neighbor graphs and UMAP/HDBSCAN analyses where eligible. Imagery and ML evidence become fixed; human annotation stays available.</p>
+	{:else}<p>Reverting reopens processing and archives the current analysis products. Source imagery, retained ROIs, evidence and annotations remain available.</p><p>Finalize again after processing to build fresh postprocessing artifacts.</p>{/if}
 	{#if error}<p role="alert">{error}</p>{/if}
 	<footer><button type="button" disabled={busy} onclick={() => dialog?.close()}>Cancel</button><button type="button" class="primary" disabled={busy || (action === 'finalize' && !preview?.ready_to_finalize)} onclick={() => void submit()}>{busy ? 'Submitting…' : action === 'finalize' ? 'Finalize project and queue postprocessing' : 'Revert to Processing'}</button></footer>
 </dialog>

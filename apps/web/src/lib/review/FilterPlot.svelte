@@ -1,10 +1,11 @@
 <script lang="ts">
 	import type { PelagiaClient, Schema } from '@pelagia/api-client';
 	import { transformed, type PlotDefinition, type PlotBounds, type PlotTransform } from './plotFilters';
-	let { client, signal, scope, plot, active, refresh, onupdate, onfocus }: {
+	let { client, signal, scope, plot, active, refresh, onupdate, onfocus, umap }: {
 		client: PelagiaClient | null; signal: AbortSignal; scope: Schema['ObservationScope']; plot: PlotDefinition;
-		active: boolean; refresh: number; onupdate: (next: PlotDefinition) => void; onfocus: (id: string) => void;
+		active: boolean; refresh: number; onupdate: (next: PlotDefinition) => void; onfocus: (id: string) => void; umap: boolean;
 	} = $props();
+	const clusterColors = ['#3688c7', '#d47c34', '#329678', '#af71c3', '#c95877', '#7b8c3c'];
 	let analysis = $state<Schema['ScatterAnalysis'] | null>(null);
 	let axes = $state<Schema['AxisDescriptor'][]>([]);
 	let busy = $state(false), error = $state('');
@@ -27,9 +28,10 @@
 	const bounds = $derived(draft ?? plot.bounds);
 	const px = (x: number) => 58 + (x - domain.minX) / (domain.maxX - domain.minX) * 520;
 	const py = (y: number) => 170 - (y - domain.minY) / (domain.maxY - domain.minY) * 150;
+	const axisLabel = (key: string, fallback: string) => umap && key.startsWith('analysis_component_') ? `UMAP ${key.split('_').at(-1)}` : fallback;
 	const title = (key: string, transform: PlotTransform) => {
 		const axis = axes.find((axis) => axis.key === key);
-		const name = `${axis?.label ?? key}${axis?.unit ? ` (${axis.unit})` : ''}`;
+		const name = axisLabel(key, `${axis?.label ?? key}${axis?.unit ? ` (${axis.unit})` : ''}`);
 		return transform === 'linear' ? name : `${transform === 'reciprocal' ? '1/x' : transform} · ${name}`;
 	};
 	$effect(() => {
@@ -47,7 +49,7 @@
 		const abort = new AbortController(), combined = AbortSignal.any([signal, abort.signal]);
 		busy = true; error = '';
 		void client.scatter(request, combined).then((result) => { if (!combined.aborted) { analysis = result; loaded = { client: source, key }; } })
-			.catch((reason: unknown) => { if (!combined.aborted) error = reason instanceof Error ? reason.message : 'Plot unavailable.'; })
+			.catch((reason: unknown) => { if (!combined.aborted) { analysis = null; loaded = null; error = reason instanceof Error ? reason.message : 'Plot unavailable.'; } })
 			.finally(() => { if (!combined.aborted) busy = false; });
 		return () => abort.abort();
 	});
@@ -102,7 +104,7 @@
 			{@const axis = side as 'x' | 'y'}
 			<button type="button" popovertarget={`axis-${plot.id}-${axis}`} aria-label={`Edit ${axis.toUpperCase()} axis`}>{axis.toUpperCase()}: {title(plot[axis], axis === 'x' ? plot.xTransform : plot.yTransform)}</button>
 			<div class="axis-menu" id={`axis-${plot.id}-${axis}`} popover="auto">
-				<label>{axis.toUpperCase()} parameter<select aria-label={`${axis.toUpperCase()} axis`} value={plot[axis]} onchange={(event) => axisChange(axis, event.currentTarget.value, axis === 'x' ? plot.xTransform : plot.yTransform)}>{#each axes.filter((field) => scope.analysis_product_id || !field.key.startsWith('analysis_component_')) as field}<option value={field.key}>{field.label} {field.unit ? `(${field.unit})` : ''}</option>{/each}</select></label>
+				<label>{axis.toUpperCase()} parameter<select aria-label={`${axis.toUpperCase()} axis`} value={plot[axis]} onchange={(event) => axisChange(axis, event.currentTarget.value, axis === 'x' ? plot.xTransform : plot.yTransform)}>{#each axes.filter((field) => scope.analysis_product_id || !field.key.startsWith('analysis_component_')) as field}<option value={field.key}>{axisLabel(field.key, `${field.label}${field.unit ? ` (${field.unit})` : ''}`)}</option>{/each}</select></label>
 				<label>Transform<select aria-label={`${axis.toUpperCase()} transform`} value={axis === 'x' ? plot.xTransform : plot.yTransform} onchange={(event) => axisChange(axis, plot[axis], event.currentTarget.value as PlotTransform)}><option value="linear">Linear</option><option value="log10">Log10 · positive values</option><option value="sqrt">Square root · nonnegative</option><option value="reciprocal">Reciprocal (1/x) · nonzero</option></select></label>
 			</div>
 		{/each}
@@ -119,7 +121,13 @@
 			<text x="52" y={174 - tick * 150} text-anchor="end">{(domain.minY + tick * (domain.maxY - domain.minY)).toPrecision(3)}</text>
 		{/each}
 		<g clip-path={`url(#clip-${plot.id})`}>
-			{#each points as point (point.observation_id)}<circle data-plot-point={point.observation_id} cx={px(point.x)} cy={py(point.y)} r="2.3"><title>{point.asset_filename} · {point.observation_id}</title></circle>{/each}
+			{#each points as point (point.observation_id)}
+				{@const cluster = umap ? point.cluster : null}
+				<circle data-plot-point={point.observation_id} cx={px(point.x)} cy={py(point.y)} r="2.3"
+					style:fill={cluster == null ? undefined : cluster < 0 ? 'var(--wb-text-secondary)' : clusterColors[cluster % clusterColors.length]}>
+					<title>{point.asset_filename} · {point.observation_id}{cluster == null ? '' : cluster < 0 ? ' · Noise' : ` · Cluster ${cluster + 1}`}</title>
+				</circle>
+			{/each}
 			{#if bounds}<rect class="inclusion" x={px(bounds.minX)} y={py(bounds.maxY)} width={px(bounds.maxX) - px(bounds.minX)} height={py(bounds.minY) - py(bounds.maxY)} onpointerdown={(event) => start(event, 'move')} />
 				{#each ['start', 'end'] as mode}<rect class="handle" x={px(mode === 'start' ? bounds.minX : bounds.maxX) - 4} y={py(mode === 'start' ? bounds.maxY : bounds.minY) - 4} width="8" height="8" onpointerdown={(event) => start(event, mode as 'start' | 'end')} />{/each}
 			{/if}
@@ -128,11 +136,11 @@
 	<footer><span role="status">{busy ? 'Updating…' : `${points.length.toLocaleString()} displayed${analysis?.sampling && analysis.sampling !== 'full_scope' ? ' · sampled' : ''}`}</span><span>{(analysis?.points.length ?? 0) - points.length} displayed values outside transform domain</span></footer>
 	<details><summary>{plot.bounds ? 'Rectangle bounds · full dataset filter' : 'Set rectangle bounds'}</summary>
 		{#if bounds}<div class="bounds">{#each ['minX', 'maxX', 'minY', 'maxY'] as key}<label>{key}<input aria-label={`Rectangle ${key}`} type="number" step="any" value={bounds[key as keyof PlotBounds]} onchange={(event) => numericBounds(key as keyof PlotBounds, event.currentTarget.value)} /></label>{/each}</div>
-		{:else}<button type="button" onclick={() => onupdate({ ...plot, bounds: { ...domain } })}>Start with displayed bounds</button>{/if}
+		{:else}<button type="button" disabled={busy || !points.length} onclick={() => onupdate({ ...plot, bounds: { ...domain } })}>Start with displayed bounds</button>{/if}
 		<p>Each rectangle includes matching ROIs across every page. Plots combine with AND; this plot shows the other plots' filters.</p>
 	</details>
 </section>
 
 <style>
-	.filter-plot { min-width: 0; background: var(--wb-surface); color: var(--wb-text); }.filter-plot header, footer { display: flex; flex-wrap: wrap; gap: .25rem .5rem; align-items: center; padding: .3rem .5rem; font-size: var(--wb-font-caption); }header button { min-height: var(--wb-control-compact); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }svg { display: block; width: 100%; max-height: 200px; touch-action: none; cursor: crosshair; }text { fill: var(--wb-text-secondary); font-size: 10px; }.frame { fill: var(--wb-surface-subtle); stroke: var(--wb-divider); }circle { fill: var(--wb-accent); opacity: .6; pointer-events: none; }.inclusion { fill: var(--wb-accent); fill-opacity: .14; stroke: var(--wb-accent-strong); cursor: move; }.handle { fill: var(--wb-accent-strong); cursor: nwse-resize; }.axis-menu { max-width: min(24rem, 90vw); padding: .6rem; border: 1px solid var(--wb-divider-strong); color: var(--wb-text); background: var(--wb-surface); }label { display: grid; gap: .2rem; font-size: var(--wb-font-caption); }select, input { min-width: 0; width: 100%; }details { padding: .2rem .5rem; font-size: var(--wb-font-caption); color: var(--wb-text-secondary); }summary { cursor: pointer; }.bounds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }p { margin: .3rem 0; }
+	.filter-plot { min-width: 0; background: var(--wb-surface); color: var(--wb-text); }.filter-plot header, footer { display: flex; flex-wrap: wrap; gap: .25rem .5rem; align-items: center; padding: .3rem .5rem; font-size: var(--wb-font-caption); }header button { min-height: var(--wb-control-compact); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }svg { display: block; width: 100%; max-height: 200px; touch-action: none; cursor: crosshair; }text { fill: var(--wb-text-secondary); font-size: 10px; }.frame { fill: var(--wb-surface-subtle); stroke: var(--wb-divider); }circle { fill: var(--wb-accent); opacity: .6; }.inclusion { fill: var(--wb-accent); fill-opacity: .14; stroke: var(--wb-accent-strong); cursor: move; }.handle { fill: var(--wb-accent-strong); cursor: nwse-resize; }.axis-menu { max-width: min(24rem, 90vw); padding: .6rem; border: 1px solid var(--wb-divider-strong); color: var(--wb-text); background: var(--wb-surface); }label { display: grid; gap: .2rem; font-size: var(--wb-font-caption); }select, input { min-width: 0; width: 100%; }details { padding: .2rem .5rem; font-size: var(--wb-font-caption); color: var(--wb-text-secondary); }summary { cursor: pointer; }.bounds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }p { margin: .3rem 0; }
 </style>

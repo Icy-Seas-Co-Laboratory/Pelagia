@@ -18,7 +18,7 @@ exact selection snapshot is prepared. Production-preferred is an explicit scope.
 | --- | --- |
 | Gallery | Compare ROI images visually. Use Fit tiles or 1:1 pixels and the scale control in the persistent gallery footer. |
 | Table | Scan ROI thumbnails alongside measurements. Use the thumbnail scale slider to change preview size and row height. |
-| Plot | Add compact plots above the gallery, choose axes/transforms, and draw one inclusion rectangle per plot. Rectangles combine with AND across the whole dataset. Choose a finalized analysis to explore stored PCA/UMAP coordinates and clusters. |
+| Plot | Add compact plots above the gallery, choose axes/transforms, and draw one inclusion rectangle per plot. Open **UMAP / HDBSCAN** from Review or choose a stored analysis in Plot. Filter by a cluster or noise and combine with rectangles and other Review filters across the selected cohort. |
 | Registry | Annotate from image tiles, filter by taxonomy, and inspect automatic model evidence. Use the separate Table view for rows. |
 
 ## Inspect and select

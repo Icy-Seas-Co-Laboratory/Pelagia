@@ -54,25 +54,20 @@ unchanged for compatibility and reproducibility.
 
 ## How postprocessing settings are determined
 
-The freeze dialog currently exposes one analysis choice: **Include available
-embedding UMAP and clustering**, enabled initially. These are built-in analysis
-policies, rather than editable per-project numerical settings:
+Finalization includes embedding analyses by default. The **Postprocessing**
+configuration controls the model PCA and neighbor graph. UMAP and HDBSCAN use
+the following fixed numerical policy:
 
 | Analysis | Current policy | Implementation |
 |---|---|---|
-| Geometry PCA | Always requested; full eligible geometry population; up to three components from recorded bounding-box dimensions, area, perimeter, axes and mean intensity | `Pelagia/services/project_finalization.py`, `Pelagia/processing/project_analysis.py:_geometry_pca` |
 | Embedding source | Separate product per captured completed inference run; no mixing model/evidence cohorts | `Pelagia/storage/project_finalization.py` |
 | UMAP | At least five compatible finite embeddings; 10 dimensions; cosine distance; up to 15 neighbors; `min_dist=0.1`; random initialization; seed `20260826` | `Pelagia/services/feature_space.py`, `Pelagia/processing/project_analysis.py:_embedding_umap_hdbscan` |
 | HDBSCAN | Euclidean distance on UMAP coordinates; `min_cluster_size=max(5,min(50,n//20))`; default minimum samples; epsilon 0; `eom` selection | Same embedding analysis implementation |
 | Exact embedding limit | 5,000 vectors per inference cohort; larger cohorts produce an explicitly unavailable analysis, without silently substituting a sample | `MAX_UMAP_VECTOR_SCAN` in `Pelagia/services/feature_space.py` |
 
-PCA records its included fields, actual means/scales, constant fields, fitted
-components and explained variance. Missing scientific geometry is not invented;
-imported rows without geometry are excluded from geometry fitting. A population
-with no usable geometry records an unavailable product. Products record exact
-cohort coverage, model identities, algorithm settings and failures/unavailability
-in their manifests. The 5,000-vector embedding bound is a current implementation
-limit, not acceptance for 100-million-ROI projects.
+Products record cohort coverage, model identities, algorithm settings and
+unavailability in their manifests. See the [postprocessing policy](project-postprocessing.md)
+for model PCA and neighbor graph parameters.
 
 The lifecycle and readiness rules are implemented in
 `Pelagia/storage/project_finalization.py`, with durable write guards in migration

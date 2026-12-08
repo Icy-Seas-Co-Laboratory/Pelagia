@@ -813,6 +813,13 @@ by inference run/model cohort. Missing dependencies, unsuitable input and exact
 cohorts above 5,000 rows produce explicit unavailable products/reasons, never an
 undisclosed representative fit.
 
+Review scopes use `analysis_product_id` to select a ready point product from
+the active finalization. Add `analysis_cluster_labels` to filter HDBSCAN
+membership (label `-1` is noise), and `analysis_component_*` plot ranges to
+filter coordinates. Scatter points return the stored label as `cluster` when
+the caller is not requesting K-means. Display sampling does not limit the ROI
+query or a saved selection.
+
 Manager `/retry` and `/thaw` actions require idempotency request IDs and expected
 lifecycle revision. Thaw cancels the revision's running PostgreSQL work, fences
 late publication, archives/deactivates products, and reopens science processing.

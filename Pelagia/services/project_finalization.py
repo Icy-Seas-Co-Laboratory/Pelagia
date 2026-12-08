@@ -28,9 +28,7 @@ class ProjectFinalizationService:
             requested_by_username=requested_by_username,
             recipes={
                 "geometry_pca": False,
-                # Existing finalized per-run products remain readable, but new
-                # work is grouped by immutable model artifact.
-                "embedding_umap_hdbscan": False,
+                "embedding_umap_hdbscan": include_embedding_analysis,
                 "model_embedding_artifacts": {
                     "enabled": include_embedding_analysis,
                     "config": dict(postprocessing_config or {}),

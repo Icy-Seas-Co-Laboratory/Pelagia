@@ -118,7 +118,10 @@ def test_finalize_without_model_sources_records_unavailable_and_thaws(postgres_r
         f"/v2/project-finalizations/{finalization['id']}/products", headers=viewer,
     )
     assert products.status_code == 200, products.text
-    assert products.json()["products"] == []
+    [umap] = products.json()["products"]
+    assert umap["kind"] == "embedding_umap_hdbscan"
+    assert umap["status"] == "unavailable"
+    assert "No persisted compatible embedding source" in umap["manifest"]["reason"]
     finalized_manifest = status.json()["finalization"]["manifest"]
     assert finalized_manifest["model_embedding_artifacts"] == {
         "enabled": True,
@@ -173,7 +176,7 @@ def test_finalize_without_model_sources_records_unavailable_and_thaws(postgres_r
     archived_products = client.get(
         f"/v2/project-finalizations/{finalization['id']}/products", headers=viewer,
     ).json()["products"]
-    assert archived_products == []
+    assert [(row["id"], row["status"]) for row in archived_products] == [(umap["id"], "archived")]
     assert client.get(
         f"/v2/selections/{frozen.json()['id']}", headers=manager,
     ).json()["member_count"] == 2
