@@ -89,6 +89,34 @@ def test_matching_preview_unions_sticky_includes_and_applies_excludes(postgres_r
     assert excluded["matching_count"] == 0
 
 
+def test_population_preview_pages_members_and_reports_unavailable_requested_ids(postgres_repo):
+    project_id, asset_ids = _project_with_asset_rows(postgres_repo, 3)
+    unavailable = str(uuid.uuid4())
+    service = ProcessingPopulationService(postgres_repo)
+    request = {
+        "operation": "refine", "policy": "complete",
+        "selection": {"mode": "explicit", "asset_ids": [asset_ids[2], unavailable, asset_ids[0], asset_ids[1]]},
+    }
+    first = service.preview(project_id=project_id, request=request, sample_limit=2)
+    assert first["matching_count"] == 3
+    assert first["unavailable_asset_ids"] == [unavailable]
+    assert len(first["sample"]) == 2
+    assert first["next_after_id"] is not None
+    second = service.preview(project_id=project_id, request=request, sample_limit=2, after_id=first["next_after_id"])
+    assert [str(row["asset_id"]) for row in first["sample"] + second["sample"]] == sorted(asset_ids)
+    assert second["next_after_id"] is None
+
+    matching = service.preview(project_id=project_id, request={
+        "operation": "refine", "policy": "complete",
+        "selection": {
+            "mode": "matching", "query": {"search": "does-not-match", "preferred_only": False},
+            "include_ids": [asset_ids[0], unavailable], "exclude_ids": [],
+        },
+    })
+    assert matching["matching_count"] == 1
+    assert matching["unavailable_asset_ids"] == [unavailable]
+
+
 def test_large_explicit_population_has_no_small_prototype_cap():
     asset_ids = [uuid.uuid4() for _ in range(1_001)]
     normalized = ProcessingPopulationService.normalize_request({

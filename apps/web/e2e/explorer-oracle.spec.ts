@@ -113,6 +113,8 @@ test('Explorer Oracle Builder evidence runs only on demand and withholds stale r
 	const catalogResponse = page.waitForResponse((response) => response.url().endsWith('/api/v2/explorer/oracle-models'));
 	await page.getByRole('button', { name: /^ML evidence/ }).click();
 	await expect(page.getByRole('heading', { name: 'ML evidence', exact: true })).toBeVisible();
+	await expect(page.getByRole('combobox', { name: 'Asset', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Next frame', exact: true })).toHaveCount(0);
 	const catalog = await catalogResponse;
 	expect(catalog.ok(), await catalog.text()).toBeTruthy();
 	expect((await catalog.json()).models.map((model: { artifact_id: string }) => model.artifact_id)).toEqual([
@@ -131,10 +133,22 @@ test('Explorer Oracle Builder evidence runs only on demand and withholds stale r
 	const framesBefore = await page.request.get(`/api/assets/${assetId}/frames?limit=1`, { headers });
 	expect(framesBefore.ok(), await framesBefore.text()).toBeTruthy();
 	expect((await framesBefore.json()).frames).toHaveLength(0);
+	// Keep the response in flight long enough to assert that a minute-scale
+	// Oracle request has visible, live feedback rather than a silent disabled UI.
+	let releaseEvidenceResponse: (() => void) | undefined;
+	await page.route('**/api/v2/explorer/oracle-evidence', async (route) => {
+		await new Promise<void>((resolve) => { releaseEvidenceResponse = resolve; });
+		await route.continue();
+	});
 	const evidenceResponse = page.waitForResponse((response) => response.url().endsWith('/api/v2/explorer/oracle-evidence'));
 	await page.getByRole('button', { name: 'Run model', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'ML evidence: pending', exact: true })).toBeVisible();
+	const runningEvidence = page.getByRole('region', { name: 'Oracle Builder ROI evidence', exact: true });
+	await expect(runningEvidence.locator('.running')).toContainText('Running evidence for the selected model');
+	await expect(runningEvidence.getByRole('button', { name: /Running · \d+s/ })).toBeDisabled();
+	releaseEvidenceResponse?.();
 	const evidence = await evidenceResponse;
+	await page.unroute('**/api/v2/explorer/oracle-evidence');
 	expect(evidence.ok(), await evidence.text()).toBeTruthy();
 	const evidencePayload = await evidence.json();
 	expect(evidencePayload.status).toBe('complete');

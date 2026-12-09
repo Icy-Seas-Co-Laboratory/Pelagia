@@ -9,6 +9,46 @@ export type ServerEntry = {
   credentials?: AdvertisedCredential[];
 };
 
+export type ServerDirectoryGroup = {
+  label: string;
+  servers: ServerEntry[];
+};
+
+const SERVER_ACCESS_GROUPS: ReadonlyArray<{ key: string; label: string; access: string[] }> = [
+  { key: 'local', label: 'Local', access: ['localhost'] },
+  { key: 'lan', label: 'LAN', access: ['lan'] },
+  { key: 'vpn', label: 'VPN', access: ['vpn'] },
+  { key: 'public', label: 'Public', access: ['public'] },
+];
+
+function serverAccessGroup(entry: ServerEntry): string {
+  if (entry.url === DEFAULT_API_SERVER) return 'local';
+  try {
+    const hostname = new URL(entry.url).hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]') return 'local';
+  } catch { /* Entries have already been validated before reaching the picker. */ }
+  for (const group of SERVER_ACCESS_GROUPS) {
+    if (entry.access?.some((access) => group.access.includes(access))) return group.key;
+  }
+  return 'other';
+}
+
+/** Present local connections first, then group remote endpoints by their access path. */
+export function groupServersByAccess(servers: ServerEntry[]): ServerDirectoryGroup[] {
+  const groups = new Map<string, ServerEntry[]>();
+  for (const entry of servers) {
+    const key = serverAccessGroup(entry);
+    const entries = groups.get(key) ?? [];
+    if (entry.url === DEFAULT_API_SERVER) entries.unshift(entry);
+    else entries.push(entry);
+    groups.set(key, entries);
+  }
+  return [
+    ...SERVER_ACCESS_GROUPS.map(({ key, label }) => ({ label, servers: groups.get(key) ?? [] })),
+    { label: 'Other', servers: groups.get('other') ?? [] },
+  ].filter((group) => group.servers.length > 0);
+}
+
 export function normalizeServerBase(value: string): string | null {
   const candidate = value.trim().replace(/\/+$/, '');
   if (candidate === DEFAULT_API_SERVER) return candidate;

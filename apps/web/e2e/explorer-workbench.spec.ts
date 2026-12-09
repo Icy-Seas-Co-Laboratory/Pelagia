@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page, type Request, type Route } from '@playwright/test';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 const project = process.env.PELAGIA_REVIEW_PROJECT_KEY;
@@ -143,6 +143,74 @@ test('Explorer loads source imagery and Review adds a plot without native random
 	expect(pageErrors).toEqual([]);
 });
 
+test('Explorer keeps earlier previews current and recovers a failed later stage', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	const { asset_id } = await importAsset(page, 'preparation-video.avi');
+	const previewUrl = '**/api/v2/explorer/processing-preview';
+	const stageReply = (stage: string) => page.waitForResponse((response) =>
+		response.url().endsWith('/v2/explorer/processing-preview') && response.request().postDataJSON()?.target_stage === stage);
+	const stageNav = page.getByRole('navigation', { name: 'Processing stage', exact: true });
+	const stageButton = (stage: string) => stageNav.getByRole('button', { name: new RegExp(`^${stage}:`) });
+	await page.goto(`/projects/${project}/explorer?asset_id=${asset_id}`);
+	await expect(page.getByRole('img', { name: /source frame/i })).toBeVisible();
+	await expect(page.getByRole('combobox', { name: 'Asset', exact: true })).toBeVisible();
+
+	const requests: string[] = [];
+	page.on('request', (request) => {
+		if (request.url().endsWith('/v2/explorer/processing-preview')) requests.push(request.postDataJSON().target_stage);
+	});
+	await stageButton('Preprocessing').click();
+	await expect(page.getByRole('combobox', { name: 'Asset', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('spinbutton', { name: 'Source frame', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Next frame', exact: true })).toHaveCount(0);
+	const preprocessing = stageReply('preprocessing');
+	await page.getByLabel('Correction mode', { exact: true }).selectOption('none');
+	const preprocessingReply = await preprocessing;
+	expect(preprocessingReply.ok(), await preprocessingReply.text()).toBeTruthy();
+	expect(Object.keys(preprocessingReply.request().postDataJSON().settings_draft)).toEqual(['preprocessing']);
+	await expect(stageNav.getByRole('button', { name: 'Preprocessing: ready', exact: true })).toBeVisible();
+
+	const segmentation = stageReply('segmentation');
+	await stageButton('Segmentation').click();
+	const segmentationReply = await segmentation;
+	expect(segmentationReply.ok(), await segmentationReply.text()).toBeTruthy();
+	expect(Object.keys(segmentationReply.request().postDataJSON().settings_draft)).toEqual(['preprocessing', 'segmentation']);
+	await expect(stageNav.getByRole('button', { name: 'Segmentation: ready', exact: true })).toBeVisible();
+
+	let failNextRefinement = true;
+	await page.route(previewUrl, async (route) => {
+		if (failNextRefinement && route.request().postDataJSON()?.target_stage === 'roi_refinement') {
+			failNextRefinement = false;
+			return route.fulfill({ status: 503, json: { detail: 'Fixture preview temporarily unavailable.' } });
+		}
+		await route.continue();
+	});
+	await stageButton('ROI refinement').click();
+	await expect(page.getByRole('alert').filter({ hasText: 'Fixture preview temporarily unavailable.' })).toBeVisible();
+	const retry = stageReply('roi_refinement');
+	await page.getByRole('button', { name: 'Retry preview', exact: true }).click();
+	expect((await retry).ok()).toBeTruthy();
+	await expect(stageNav.getByRole('button', { name: 'ROI refinement: ready', exact: true })).toBeVisible();
+
+	const changedRefinement = stageReply('roi_refinement');
+	await page.getByRole('combobox', { name: 'Refinement Method', exact: true }).selectOption({ label: 'Keep candidate mask' });
+	expect((await changedRefinement).ok()).toBeTruthy();
+	await expect(stageNav.getByRole('button', { name: 'Preprocessing: ready', exact: true })).toBeVisible();
+	await expect(stageNav.getByRole('button', { name: 'Segmentation: ready', exact: true })).toBeVisible();
+	await stageButton('Preprocessing').click();
+	await expect(page.getByRole('img', { name: /preprocessed/i })).toBeVisible();
+	await stageButton('Segmentation').click();
+	await expect(stageNav.getByRole('button', { name: 'Segmentation: ready', exact: true })).toBeVisible();
+	expect(requests.filter((stage) => stage === 'preprocessing' || stage === 'segmentation')).toEqual(['preprocessing', 'segmentation']);
+	await expect(page.getByRole('combobox', { name: 'Asset', exact: true })).toHaveCount(0);
+	await capture(page, 'explorer-stage-cache-light-1440');
+	await setTheme(page, 'dark');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'explorer-stage-cache-dark-390');
+});
+
 test('scientific Review workbench Explorer v2 saves exact source/configuration state without durable previews', async ({ page }) => {
 	test.setTimeout(90_000);
 	await page.setViewportSize({ width: 1440, height: 900 });
@@ -165,6 +233,7 @@ test('scientific Review workbench Explorer v2 saves exact source/configuration s
 	expect(stillPath).toBeTruthy();
 	const copiedStill = join(dirname(stillPath!), `explorer-v2-${Date.now()}.png`);
 	await copyFile(stillPath!, copiedStill);
+	await appendFile(copiedStill, 'pelagia-explorer-v2-still');
 	const still = await importAsset(page, 'standalone.png', copiedStill);
 	const preset = await createExplorerPreset(page, headers);
 
@@ -196,7 +265,7 @@ test('scientific Review workbench Explorer v2 saves exact source/configuration s
 	await expect(page.getByRole('img', { name: /source frame/i })).toBeVisible();
 	await page.getByLabel('Source frame', { exact: true }).fill('2');
 	const sourceTwo = page.waitForRequest((request) => (request.url().endsWith('/api/v2/explorer/source-preview') || (request.url().endsWith('/api/v2/explorer/processing-preview') && request.postDataJSON()?.target_stage === 'source')) && request.postDataJSON()?.frame_index === 1);
-	await page.getByRole('button', { name: 'Load source frame', exact: true }).click();
+	await page.getByRole('button', { name: 'Load frame', exact: true }).click();
 	expect(JSON.parse((await sourceTwo).postData() ?? '{}')).toMatchObject({ registered_asset_id: video.asset_id, frame_index: 1 });
 	await expect(page.getByRole('img', { name: /source frame/i })).toHaveJSProperty('naturalWidth', 32);
 	const framesAfter = await page.request.get(`/api/assets/${video.asset_id}/frames?limit=2`, { headers });
@@ -282,8 +351,8 @@ test('scientific Review workbench Explorer v2 saves exact source/configuration s
 
 	await expect(page.getByRole('button', { name: 'Preview now', exact: true })).toHaveCount(0);
 	await page.getByRole('button', { name: /^ROI refinement/ }).click();
-	page.once('dialog', (dialog) => void dialog.accept());
 	await page.getByRole('button', { name: 'Disable stage', exact: true }).click();
+	await page.getByRole('dialog', { name: 'Confirm action' }).getByRole('button', { name: 'Continue', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'Enable stage', exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Preview now', exact: true })).toHaveCount(0);
 	const disabledStageRequest = await page.waitForRequest((request) => request.url().endsWith('/api/v2/explorer/processing-preview'), { timeout: 600 }).then(() => true, () => false);
@@ -344,6 +413,8 @@ test('scientific Review workbench preprocesses 2048 video frames using centered 
 	await expect(page.getByRole('img', { name: /source frame/i })).toHaveJSProperty('naturalWidth', 2048);
 	await page.getByRole('button', { name: /^Preprocessing/ }).click();
 	await page.getByLabel('Correction mode', { exact: true }).selectOption('mean_background');
+	await expect(page.getByLabel('Minimum Field Value', { exact: true })).toHaveValue('0');
+	await expect(page.getByLabel('Maximum Field Value', { exact: true })).toHaveValue('255');
 	await page.getByLabel('Minimum Field Value', { exact: true }).fill('20');
 	const responseFor = (method: string, frame: number, window: number) => page.waitForResponse((response) => {
 		if (!response.url().endsWith('/api/v2/explorer/processing-preview')) return false;
@@ -363,7 +434,9 @@ test('scientific Review workbench preprocesses 2048 video frames using centered 
 	await expect(page.getByLabel('Flatfield direction', { exact: true })).toHaveCount(0);
 
 	const centeredResponse = responseFor('mean_background', 1, 3);
+	await page.getByRole('button', { name: /^Source:/ }).click();
 	await page.getByRole('button', { name: 'Next frame', exact: true }).click();
+	await page.getByRole('button', { name: /^Preprocessing:/ }).click();
 	const centered = await centeredResponse;
 	expect(centered.ok(), await centered.text()).toBeTruthy();
 	expect((await centered.json()).provenance.correction_input.support_frames.map((item: { frame_index: number }) => item.frame_index)).toEqual([0, 1, 2]);
@@ -445,10 +518,11 @@ test('scientific Review workbench switches segmentation views and edits an order
 	const viewer = page.locator('.scientific-viewer.embedded');
 	await expect(viewer.getByRole('img', { name: 'Segmentation · bounding boxes', exact: true })).toHaveJSProperty('naturalWidth', 420);
 	await expect(viewer.locator('svg.overlay rect')).toHaveCount(accepted.preview.candidates.length * 2);
-	const firstBox = accepted.preview.candidates[0].bbox;
-	const firstCrop = accepted.preview.candidates[0].crop_bbox;
-	const cropOutline = viewer.locator('svg.overlay rect').nth(0);
-	const detectionOutline = viewer.locator('svg.overlay rect').nth(accepted.preview.candidates.length);
+	const paddedIndex = accepted.preview.candidates.findIndex(({ bbox, crop_bbox }: { bbox: { w: number; h: number }; crop_bbox: { w: number; h: number } }) => crop_bbox.w > bbox.w && crop_bbox.h > bbox.h);
+	expect(paddedIndex).toBeGreaterThanOrEqual(0);
+	const { bbox: firstBox, crop_bbox: firstCrop } = accepted.preview.candidates[paddedIndex];
+	const cropOutline = viewer.locator('svg.overlay rect').nth(paddedIndex);
+	const detectionOutline = viewer.locator('svg.overlay rect').nth(accepted.preview.candidates.length + paddedIndex);
 	for (const [outline, box, color] of [[cropOutline, firstCrop, 'rgb(179, 143, 0)'], [detectionOutline, firstBox, 'rgb(255, 0, 0)']] as const) {
 		await expect(outline).toHaveAttribute('x', String(box.x - 12));
 		await expect(outline).toHaveAttribute('y', String(box.y - 8));
@@ -457,8 +531,6 @@ test('scientific Review workbench switches segmentation views and edits an order
 		await expect(outline).toHaveCSS('stroke', color);
 		await expect(outline).toHaveCSS('stroke-dasharray', 'none');
 	}
-	expect(firstCrop.w).toBeGreaterThan(firstBox.w);
-	expect(firstCrop.h).toBeGreaterThan(firstBox.h);
 	await expect(page.getByLabel('Segmentation outlines', { exact: true })).toHaveText('DetectionCrop including padding');
 	await capture(page, 'explorer-segmentation-outlines-light-1440');
 	const augmentation = page.getByRole('region', { name: 'Mask augmentation stack', exact: true });
@@ -523,14 +595,14 @@ test('scientific Review workbench switches segmentation views and edits an order
 	const added = layerResponse((layers) => layers.length === 1 && layers[0].operation === 'dilate');
 	await augmentation.getByRole('button', { name: 'Add layer', exact: true }).click();
 	expect((await added).ok()).toBeTruthy();
-	await augmentation.getByRole('button', { name: '1. Dilate', exact: true }).click();
-	const popover = page.getByLabel('Augmentation layer parameters', { exact: true });
-	await expect(popover).toBeVisible();
+	await augmentation.getByRole('button', { name: 'Edit dilate layer parameters', exact: true }).first().click();
+	const layerDialog = page.getByRole('dialog', { name: 'Augmentation layer parameters', exact: true });
+	await expect(layerDialog).toBeVisible();
 	const changed = layerResponse((layers) => layers.length === 1 && layers[0].parameters.iterations === 2);
-	await popover.getByRole('spinbutton', { name: 'Iterations', exact: true }).fill('2');
+	await layerDialog.getByRole('spinbutton', { name: 'Iterations', exact: true }).fill('2');
 	expect((await changed).ok()).toBeTruthy();
 	await page.keyboard.press('Escape');
-	await expect(popover).not.toBeVisible();
+	await expect(layerDialog).not.toBeVisible();
 	const repeated = layerResponse((layers) => layers.length === 2);
 	await augmentation.getByRole('button', { name: 'Add layer', exact: true }).click();
 	expect((await repeated).ok()).toBeTruthy();
@@ -539,7 +611,7 @@ test('scientific Review workbench switches segmentation views and edits an order
 	await rows.nth(0).getByRole('checkbox').uncheck();
 	expect((await disabled).ok()).toBeTruthy();
 	const reordered = layerResponse((layers) => layers.length === 2 && layers[0].enabled === true && layers[1].parameters.iterations === 2);
-	await rows.nth(1).getByRole('button', { name: 'Move dilate layer earlier', exact: true }).click();
+	await rows.nth(1).getByRole('button', { name: /^Reorder dilate layer/ }).dragTo(rows.nth(0));
 	expect((await reordered).ok()).toBeTruthy();
 	const removed = layerResponse((layers) => layers.length === 1 && layers[0].parameters.iterations === 1);
 	await rows.nth(1).getByRole('button', { name: 'Remove dilate layer', exact: true }).click();
@@ -557,7 +629,7 @@ test('scientific Review workbench switches segmentation views and edits an order
 	const binaryPixels = await binaryImage.getAttribute('src');
 	await page.getByRole('button', { name: 'User menu', exact: true }).click();
 	await page.getByRole('button', { name: 'Preferences', exact: true }).click();
-	await page.getByRole('dialog', { name: 'Preferences' }).getByRole('checkbox', { name: /^Invert images/ }).check();
+	await expect(page.getByRole('dialog', { name: 'Preferences' }).getByRole('checkbox', { name: /^Invert images/ })).toBeChecked();
 	await page.getByRole('button', { name: 'Close preferences', exact: true }).click();
 	await expect(binaryImage).toHaveCSS('filter', 'none');
 	await expect(binaryImage).toHaveAttribute('src', binaryPixels!);
@@ -595,8 +667,8 @@ test('scientific Review workbench switches segmentation views and edits an order
 	await page.setViewportSize({ width: 1280, height: 800 }); await setTheme(page, 'dark');
 	await product.selectOption('segmentation');
 	await capture(page, 'explorer-segmentation-boxes-dark-1280');
-	await augmentation.getByRole('button', { name: '1. Dilate', exact: true }).click();
-	await expect(popover).toBeVisible();
+	await augmentation.getByRole('button', { name: 'Edit dilate layer parameters', exact: true }).first().click();
+	await expect(layerDialog).toBeVisible();
 	await capture(page, 'explorer-augmentation-layer-dark-1280');
 	await page.keyboard.press('Escape');
 	await page.setViewportSize({ width: 390, height: 820 });
@@ -623,6 +695,7 @@ test('scientific Review workbench switches segmentation views and edits an order
 	await page.reload();
 	const restored = await restoredPreview; expect(restored.ok(), await restored.text()).toBeTruthy();
 	const restoredSettings = restored.request().postDataJSON().settings_draft.segmentation;
+	await expect(viewer.getByRole('img', { name: 'Segmentation · bounding boxes', exact: true })).toHaveCSS('filter', 'none');
 	for (const key of legacyKeys) expect(restoredSettings).not.toHaveProperty(key);
 	expect(restoredSettings.mask_augmentation_layers).toEqual(savedLayers);
 	await expect(rows).toHaveCount(1);
@@ -635,7 +708,7 @@ test('scientific Review workbench switches segmentation views and edits an order
 		sessionStorage.setItem(key, JSON.stringify(state)); return state.definition.focused_input;
 	}, sessionKey);
 	await page.reload();
-	const recovery = page.getByRole('alert', { name: 'Saved source binding requires attention' });
+	const recovery = page.getByRole('alert', { name: 'Source preview requires attention' });
 	await expect(recovery).toContainText('registered source revision differs');
 	await expect(page.getByRole('button', { name: 'Preview now', exact: true })).toHaveCount(0);
 	await capture(page, 'explorer-source-binding-recovery-light-1440');
@@ -787,7 +860,10 @@ test('Explorer ROI refinement overlays retain a single scientific image and reco
 	const refined = page.waitForResponse((response) => response.url().endsWith('/api/v2/explorer/processing-preview') && response.request().postDataJSON()?.target_stage === 'roi_refinement' && response.request().postDataJSON()?.target_product === 'refined_mask');
 	await page.getByRole('combobox', { name: 'Preview product', exact: true }).selectOption('refined_mask');
 	expect((await refined).ok()).toBeTruthy();
+	await page.reload();
+	const lineageResponse = page.waitForResponse((response) => response.url().endsWith('/api/v2/explorer/processing-preview') && response.request().postDataJSON()?.target_product === 'refinements');
 	await page.getByRole('combobox', { name: 'Preview product', exact: true }).selectOption('refinements');
+	expect((await lineageResponse).ok()).toBeTruthy();
 
 	const overlay = page.getByLabel('ROI overlay', { exact: true });
 	await expect(overlay).toHaveValue('changes');
@@ -1008,8 +1084,10 @@ test('Explorer saves a named preset copy and locks only after the server accepts
 
 test('Explorer comparison reruns stale locked configurations against the current source independently', async ({ page }) => {
 	test.setTimeout(90_000);
-	async function chooseSource(id: string) {
+	async function chooseSource(id: string, resumeSegmentation = false) {
+		await page.getByRole('navigation', { name: 'Processing stage' }).getByRole('button', { name: /^Source:/ }).click();
 		await page.getByRole('combobox', { name: 'Asset', exact: true }).selectOption(id);
+		if (resumeSegmentation) await page.getByRole('button', { name: /^Segmentation:/ }).click();
 	}
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
@@ -1021,6 +1099,8 @@ test('Explorer comparison reruns stale locked configurations against the current
 	const firstPath = join(dirname(fixturePath!), `explorer-compare-a-${Date.now()}.png`);
 	const secondPath = join(dirname(fixturePath!), `explorer-compare-b-${Date.now()}.png`);
 	await copyFile(fixturePath!, firstPath); await copyFile(fixturePath!, secondPath);
+	await appendFile(firstPath, 'pelagia-browser-compare-a');
+	await appendFile(secondPath, 'pelagia-browser-compare-b');
 	const first = await importAsset(page, 'standalone.png', firstPath);
 	const second = await importAsset(page, 'standalone.png', secondPath);
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: /^Process$/i }).click();
@@ -1108,7 +1188,7 @@ test('Explorer comparison reruns stale locked configurations against the current
 		const body = request.postDataJSON();
 		if (body.target_stage === 'segmentation' && body.registered_asset_id === second.asset_id) rerunBodies.push({ registered_asset_id: body.registered_asset_id, threshold: body.settings_draft?.segmentation?.manual_threshold });
 	});
-	await chooseSource(second.asset_id);
+	await chooseSource(second.asset_id, true);
 	await expect.poll(() => rerunBodies.map((item) => item.threshold).sort()).toEqual([103, 113]);
 	await expect(baselinePanel.getByRole('status')).toHaveText('Current result');
 	await expect(copyPanel.getByRole('status')).toHaveText('Current result');
@@ -1128,7 +1208,7 @@ test('Explorer comparison reruns stale locked configurations against the current
 		await route.continue();
 	};
 	await page.route('**/api/v2/explorer/processing-preview', failBaseline);
-	await chooseSource(first.asset_id);
+	await chooseSource(first.asset_id, true);
 	await expect(baselinePanel.getByRole('alert')).toContainText('Comparison baseline temporarily unavailable');
 	await expect(copyPanel.getByRole('status')).toHaveText('Current result');
 	await page.waitForTimeout(800);
@@ -1153,7 +1233,7 @@ test('Explorer comparison reruns stale locked configurations against the current
 		await route.continue().catch(() => undefined);
 	};
 	await page.route('**/api/v2/explorer/processing-preview', holdBaseline);
-	await chooseSource(second.asset_id);
+	await chooseSource(second.asset_id, true);
 	await entered;
 	await baselinePanel.getByRole('button', { name: 'Cancel preview for Configuration A', exact: true }).click();
 	releaseHeld();

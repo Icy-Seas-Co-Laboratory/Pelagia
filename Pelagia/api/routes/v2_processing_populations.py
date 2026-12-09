@@ -66,11 +66,17 @@ def _payload(body: PopulationRequest) -> dict[str, Any]:
 
 
 @router.post("/preview")
-def preview_population(request: Request, body: PopulationRequest) -> dict[str, Any]:
+def preview_population(
+    request: Request,
+    body: PopulationRequest,
+    after_id: UUID | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=50),
+) -> dict[str, Any]:
     auth = require_project_read(request)
     try:
         return ProcessingPopulationService(get_repository(request)).preview(
             project_id=auth.project_id, request=_payload(body),
+            after_id=str(after_id) if after_id is not None else None, sample_limit=limit,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

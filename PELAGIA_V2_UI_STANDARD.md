@@ -50,7 +50,7 @@ Header: compact Pelagia brand, a Status landing link, Import / Process / Review 
 
 Mode and contextual-tool contracts:
 - Import: browse registered sources, telemetry, datasets; ingestion via task wizard; preview source discovery and context.
-- Process: assets/collections/acquisition runs/processing runs; tile/table/tree as appropriate; explicit persistent asset basket in a compact lower toolbar; Build Run primary action; show pipeline status and run provenance without separate per-stage pages.
+- Process: assets/collections/acquisition runs/processing runs; tile/table/tree as appropriate; persistent asset basket in a compact status bar with a Preview Run action; show pipeline status and run provenance without separate per-stage pages.
 - Explorer: Develop and Compare share one preset list, stage/product selection and registered-asset/frame input; stage-specific parameters, automatic RAM previews, linked full-frame comparison viewports and a source filmstrip. Edit names inline and save presets from the same list. No Overview, saved-experiment workflow, separate inspector or preview-state panel. Explorer remains a contextual tool within Process/Presets, not a fifth header mode.
 - Review: assets, frames, ROIs, datasets, telemetry as supported; gallery, table, filmstrip, plot, hierarchy based on entity capabilities; shared filters and selection; unified annotation and evidence; all completed retained results by default, explicit Production-preferred and historical generation/run scopes; comparison tool; warn against double-counting alternative generations.
 - Export: browse and select scientific products, persistent selection, configure transformation then serialization, validate and preview, submit durable export, inspect artifacts/provenance.
@@ -73,7 +73,7 @@ Record tables use whole-row focus by default: clicking cell text or empty row sp
 
 Gallery, table, filmstrip, plot and hierarchy are renderers of shared query/selection state, not separate applications. Table: dense rows, sortable headers whose order is applied server-side before pagination, persistent column visibility/order gear, units, stable selection, virtualize as needed. Filmstrip: dominant focused preview above ordered asset thumbnails, one thumbnail per source asset. An explicit frame slider, frame number and previous/next controls scrub within the focused asset; changing assets resets to its first frame. Show the asset/collection and original frame position, preserve aspect and metadata, and fit the preview to available pane height. Collection filmstrips page through member assets rather than expanding frames into thumbnails; ROI-only collections do not imply source frames. Plot: selectable axes, units, color/group, tooltip, zoom/pan and brush selection, linked inspector, explicit aggregation/sampling indicators; handle nulls, time and depth axis conventions correctly. Server provides scalable query results; plots must not present sampled counts as authoritative totals. Non-table renderers expose a compact Order control and retain Random/Shuffle where supported. Hierarchy: expandable collection/acquisition/asset or taxonomy groupings as appropriate, with counts and explicit scope. Do not force every renderer on every entity.
 
-Explorer is an addressable preset workbench launched from Process and Presets, without a top-level navigation item. Its minimal header reads **Pelagia Explorer**, with a return to presets and the user badge. Omit the normal mode navigation, project selector and bottom application status bar; keep actual sources and saved records authorized within their project. Develop and Compare share a single preset list with inline name editing and row-level save/lock/clone/remove actions. Put the asset/frame picker in one persistent, noncollapsible section; omit asset search for now and avoid repeated Source input controls inside processing stages. Remove Overview, the experiment/sample workflow, the separate inspector and preview-state sections. Source-frame filmstrip/navigation and detailed image inspection remain available. Focused-frame previews update automatically with debounce, bounded execution and latest-wins handling; no manual preview or auto-update settings. Preserve truthful queued/stale/error indicators close to results. Full frames support wheel/button zoom and drag pan. Compared frame views share the exact same source-coordinate rectangle, including after crop changes or panel resizing, using letterboxing without stretching or inventing missing pixels. ROI populations remain independent unless scientific correspondence is explicitly established. Original source frames ignore the global display-inversion preference; derived intensity views may use it, while binary/change masks keep their scientific orientation and colors. Previews stay in RAM and do not mutate preferred products. Preset revisions remain immutable scientific records; old experiment records/APIs are retained for compatibility, without exposing that duplicate workflow in Explorer. Larger evaluations and production submission remain separate explicit operations. The historical [Explorer goal](docs/v2/explorer-goal.md) and [implementation plan](docs/v2/explorer-implementation-plan.md) are superseded where they conflict with this accepted simplification.
+Explorer is an addressable preset workbench launched from Process and Presets, without a top-level navigation item. Its minimal header reads **Pelagia Explorer**, with a return to presets and the user badge. Omit the normal mode navigation, project selector and bottom application status bar; keep actual sources and saved records authorized within their project. Develop and Compare share a single preset list with inline name editing and row-level save/lock/clone/remove actions. Keep asset and frame selection, including the filmstrip, in Source. Later stages keep the chosen frame and expose their own settings. Remove Overview, the experiment/sample workflow, the separate inspector and preview-state sections. Detailed image inspection remains available. Focused-frame previews update automatically with debounce, bounded execution and latest-wins handling; no manual preview or auto-update settings. Preserve queued, stale, and error indicators close to results. A later-stage edit preserves earlier previews. A failed preview provides an actionable retry or source-binding recovery. Full frames support wheel/button zoom and drag pan. Compared frame views share the exact same source-coordinate rectangle, including after crop changes or panel resizing, using letterboxing without stretching or inventing missing pixels. ROI populations remain independent unless scientific correspondence is explicitly established. Original source frames ignore the global display-inversion preference; derived intensity views may use it, while binary/change masks keep their scientific orientation and colors. Previews stay in RAM and do not mutate preferred products. Preset revisions remain immutable scientific records; old experiment records/APIs are retained for compatibility, without exposing that duplicate workflow in Explorer. Larger evaluations and production submission remain separate explicit operations. The historical [Explorer goal](docs/v2/explorer-goal.md) and [implementation plan](docs/v2/explorer-implementation-plan.md) are superseded where they conflict with this accepted simplification.
 
 Build Run and ingestion use task wizards; concise summaries, progressive disclosure, preview validation and durable submission. Export wizard follows selection -> transformation -> format. Dialogs should be task-sized, not generic form pages. Use compact dialogs for short confirmations.
 
@@ -142,9 +142,9 @@ two meanings explicit in a compact legend; derive both from the accepted result,
 never from newly edited settings while older pixels remain visible.
 
 Augmentation uses a compact ordered layer stack, empty for new configurations.
-Only configured layers appear. Add, remove, reorder and enable/disable layers;
-click a layer to open an anchored, keyboard-accessible parameter popover specific
-to its operation. Repeated operations retain independent settings. Preserve
+Only configured layers appear. Add, remove, and enable or disable layers.
+Drag layers to reorder them, with a keyboard equivalent. The edit icon opens
+a parameter dialog for the layer’s operation. Repeated operations retain independent settings. Preserve
 existing saved recipes and do not inherit hidden deployment morphology into a
 new preset. The reusable editor and parameter definitions serve both Presets
 and Explorer.
@@ -185,7 +185,7 @@ Selection does not add outlines or inset selection borders. Keep keyboard
 focus-visible rings as a separate accessibility cue and never tint image pixels. Inspectors show the first frame, exact available media/
 acquisition metadata, collections and checksum; metadata also supplies meaningful
 configurable table columns. Lists retain sorting and shared Shift selection.
-The center header is compact and contains the Gallery/List/Filmstrip selector. Results and inspector content have their own vertical scroll owners. The lower run pane aligns with the center pane and uses a compact, independently scrolling Run basket: selection count, collapsible membership, preset/revision selectors and Apply action. Omit Presets/Explorer links and repeated setup guidance from this tray. Process defaults to a 100 px tray, resizable from 76–140 px; the preview receives the remaining height. Other workspaces retain their own tray sizing.
+The center header is compact and contains the Gallery/List/Filmstrip selector. Results and inspector content have their own vertical scroll owners. The Run basket is a single status bar aligned to the bottom of the center pane. Show the selected asset count and **Preview run**. The dialog lists selected assets, allows individual removal or clearing the basket, and contains the preset and revision selectors and **Queue run**.
 
 Process also includes **Job Queue** beside Assets and Presets in the Browse rail.
 It uses the shared operational queue, job inspector, event history and controls
@@ -207,7 +207,7 @@ outcomes.
 
 Explorer presents **ML evidence** as a distinct step after **ROI refinement**,
 with its own full results pane, model selector and Run model action on exact
-refined ROI populations. Keep model controls and evidence results out of the ROI
+refined ROI populations. Show running status and elapsed time until results return. Keep model controls and evidence results out of the ROI
 refinement step. Keep classical previews automatic; ML runs only
 on user action. Resolve displayed class names from Oracle’s label fields without
 guessing missing taxonomy names. Lead result tiles with the image and predicted
@@ -315,9 +315,12 @@ exact processing-result identifiers are secondary controls.
 Import separates **Browser: Assets / Collections** from adding tasks **Add Raw
 Sources / Import Image Archive**. Assets and Collections share list, gallery and
 filmstrip conventions with Process, retain query/focus/selection, and provide
-context-specific inspectors. Collection names have an inline pencil editor
-(Enter/blur commits, Escape cancels), without a rename modal or separate Save
-action. Asset filenames remain read-only. Browsing existing data remains
+context-specific inspectors. The Collection inspector shows total registered
+source size and recorded duration, with coverage when only some assets have
+duration metadata. Writers can edit the name inline (Enter or blur commits,
+Escape cancels) and delete the tag after confirming its name. Deleting a tag
+clears its membership while retaining source assets and ROI records. Asset
+filenames remain read-only. Browsing existing data remains
 available when the project is finalized; new ingestion respects the lifecycle
 guard. SQLite ROI archives import as explicitly named collections.
 
@@ -329,11 +332,10 @@ type and acquisition polarity, plus an axis for line scan, before adding a path.
 Never invent missing historical facts in imported ROI metadata.
 
 Process Tools sit at the bottom of the left task sidebar. Job Queue transitions
-use client navigation and preserve the shared project shell. The desktop Run
-basket is one line: focusable count, preset/revision choices, apply, clear and
-close. Contents appear on hover or keyboard focus of the count in an accessible,
-bounded tooltip; do not expand another list in the basket. Narrow layouts may
-wrap controls to preserve usable targets rather than overflow the viewport.
+use client navigation and preserve the shared project shell. The Collection
+inspector can add the focused collection’s active source assets to the Run basket.
+Overlapping selections count each asset once. Preview run pages through the basket
+independently of the current browser view and opens run status after queueing.
 
 A project can choose a **Production preset target** from the preset workspace.
 Pin an immutable revision; when a newer revision of the same preset is saved,

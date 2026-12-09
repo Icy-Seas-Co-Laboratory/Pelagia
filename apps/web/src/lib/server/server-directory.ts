@@ -19,7 +19,14 @@ export function serverDirectory(personal: ServerEntry[]): ServerEntry[] {
     const url = normalizeServerBase(value);
     return url ? [serverFromAddress(url)] : [];
   });
-  return mergeServers(configured.length ? configured : [DEFAULT_SERVER], personal);
+  // Keep the same-origin API available first even when a deployment also
+  // publishes remote servers. Keep the configured first entry as the default.
+  const local = configured.find((entry) => entry.url === DEFAULT_SERVER.url) ?? DEFAULT_SERVER;
+  const servers = mergeServers([local], configured.filter((entry) => entry.url !== DEFAULT_SERVER.url), personal);
+  const configuredDefault = configured[0];
+  return configuredDefault && configuredDefault.url !== DEFAULT_SERVER.url
+    ? servers.map((entry) => ({ ...entry, default: entry.url === configuredDefault.url }))
+    : servers;
 }
 
 export async function discoveredServerDirectory(personal: ServerEntry[], loader = loadDiscovery) {
@@ -43,10 +50,11 @@ export async function discoveredServerDirectory(personal: ServerEntry[], loader 
   }
   const configured = serverDirectory([]);
   const hasConfig = Boolean(process.env.PELAGIA_SERVER_DIRECTORY?.trim());
-  let servers = hasConfig
-    ? mergeServers(configured, discovered, personal)
-    : mergeServers(discovered, configured, personal);
+  const servers = mergeServers(configured, discovered, personal);
   // Explicit deployment configuration owns the initial selection when present.
-  if (hasConfig) servers = servers.map((entry, index) => ({ ...entry, default: index === 0 }));
-  return { servers, discovery };
+  const configuredDefault = configured.find((entry) => entry.default) ?? configured[0];
+  return {
+    servers: hasConfig ? servers.map((entry) => ({ ...entry, default: entry.url === configuredDefault.url })) : servers,
+    discovery
+  };
 }

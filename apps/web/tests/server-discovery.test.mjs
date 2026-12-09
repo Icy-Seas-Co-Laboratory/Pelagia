@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseDiscovery, createDiscoveryLoader } from '../src/lib/server/discovery.ts';
 import { readServerEntries, discoveredServerDirectory } from '../src/lib/server/server-directory.ts';
+import { groupServersByAccess } from '../src/lib/connection-directory.ts';
 
 const valid = (overrides = {}) => ({
   schema_version: 1,
@@ -31,6 +32,24 @@ test('parseDiscovery validates schema and filters unsafe metadata', () => {
 test('readServerEntries strips discovery-only credentials and metadata', () => {
   const [entry] = readServerEntries(JSON.stringify([{ name: 'Demo', url: 'https://demo.example', credentials: { username: 'u', password: 'p' }, default: true }]));
   assert.deepEqual(entry, { name: 'Demo', url: 'https://demo.example' });
+});
+
+test('server picker groups the local API before VPN and public endpoints', () => {
+  const groups = groupServersByAccess([
+    { name: 'Demo', url: 'https://demo.example/api', access: ['public'] },
+    { name: 'VPN', url: 'https://vpn.example/api', access: ['vpn'] },
+    { name: 'Lab network', url: 'http://lab.example/api', access: ['lan'] },
+    { name: 'Unclassified', url: 'https://elsewhere.example/api' },
+    { name: 'Workstation', url: 'http://localhost:8000' },
+    { name: 'This Pelagia server', url: '/api' },
+  ]);
+  assert.deepEqual(groups.map(({ label, servers }) => [label, servers.map((entry) => entry.name)]), [
+    ['Local', ['This Pelagia server', 'Workstation']],
+    ['LAN', ['Lab network']],
+    ['VPN', ['VPN']],
+    ['Public', ['Demo']],
+    ['Other', ['Unclassified']],
+  ]);
 });
 
 test('discovery accepts VPN HTTP endpoints and named account arrays', () => {
@@ -108,6 +127,7 @@ test('discovered directory keeps configured precedence and deduplicates personal
     ], rejected: 0 } });
     const result = await discoveredServerDirectory(readServerEntries('[{"name":"Other label","url":"https://other.example/api"}]'), fixture);
     assert.deepEqual(result.servers, [
+      { name: 'This Pelagia server', url: '/api', default: false },
       { name: 'Configured', url: 'https://demo.example/api', default: true },
       { name: 'Other', url: 'https://other.example/api', default: false }
     ]);
@@ -129,15 +149,15 @@ test('empty discovery source skips loading for a browser deployment', async () =
   }
 });
 
-test('successful discovery preserves its default and adds /api fallback plus personal servers', async () => {
+test('successful discovery keeps the local API first and preserves its default selection', async () => {
   const old = { secret: process.env.PELAGIA_DESKTOP_SECRET, directory: process.env.PELAGIA_SERVER_DIRECTORY, discovery: process.env.PELAGIA_DISCOVERY_URL };
   try {
     delete process.env.PELAGIA_DESKTOP_SECRET; delete process.env.PELAGIA_SERVER_DIRECTORY; process.env.PELAGIA_DISCOVERY_URL = 'https://directory.example/discovery.json';
     const fixture = async () => ({ source: process.env.PELAGIA_DISCOVERY_URL, status: 'available', directory: { name: 'Network', instances: [{ name: 'Demo', url: 'https://demo.example/api', default: true }], rejected: 0 } });
     const result = await discoveredServerDirectory(readServerEntries('[{"name":"Workstation","url":"http://localhost:8000/"}]'), fixture);
     assert.deepEqual(result.servers, [
-      { name: 'Demo', url: 'https://demo.example/api', default: true },
       { name: 'This Pelagia server', url: '/api' },
+      { name: 'Demo', url: 'https://demo.example/api', default: true },
       { name: 'Workstation', url: 'http://localhost:8000' }
     ]);
   } finally {

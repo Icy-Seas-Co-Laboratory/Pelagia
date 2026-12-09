@@ -368,7 +368,11 @@ export interface paths {
         get: operations["collection_v2_collections__collection_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Collection
+         * @description Delete one collection tag without deleting its scientific source records.
+         */
+        delete: operations["delete_collection_v2_collections__collection_id__delete"];
         options?: never;
         head?: never;
         /** Rename Collection */
@@ -3106,6 +3110,11 @@ export interface components {
              * @enum {string}
              */
             status: "available" | "degraded" | "unavailable" | "unknown" | "starting" | "restricted" | "not_configured" | "unsupported";
+        };
+        /** DeleteCollection */
+        DeleteCollection: {
+            /** Expected Name */
+            expected_name: string;
         };
         /** DescriptiveMetadataChange */
         DescriptiveMetadataChange: {
@@ -7043,6 +7052,41 @@ export interface operations {
             };
         };
     };
+    delete_collection_v2_collections__collection_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteCollection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     rename_collection_v2_collections__collection_id__patch: {
         parameters: {
             query?: never;
@@ -8989,7 +9033,10 @@ export interface operations {
     };
     preview_population_v2_processing_populations_preview_post: {
         parameters: {
-            query?: never;
+            query?: {
+                after_id?: string | null;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;

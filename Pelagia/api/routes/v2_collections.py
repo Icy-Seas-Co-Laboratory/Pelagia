@@ -17,6 +17,9 @@ class RenameCollection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=160)
     expected_name: str = Field(min_length=1, max_length=160)
+class DeleteCollection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_name: str = Field(min_length=1, max_length=160)
 class CollectionOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID; selection_id: UUID; action: str = Field(pattern="^(add|remove|copy|move)$"); source_collection_id: UUID | None = None
@@ -51,6 +54,18 @@ def rename_collection(request: Request, collection_id: UUID, body: RenameCollect
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+@router.delete('/collections/{collection_id}')
+def delete_collection(request: Request, collection_id: UUID, body: DeleteCollection):
+    """Delete one collection tag without deleting its scientific source records."""
+    auth=require_project_write(request)
+    try:
+        return ReviewCollectionRepository(get_repository(request)).delete(
+            project_id=auth.project_id, collection_id=str(collection_id), expected_name=body.expected_name,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, 'Collection unavailable in this project.') from exc
+    except CollectionRenameConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
 @router.post('/collections', status_code=201)
 def create(request: Request, body: CreateCollection):
     auth=require_project_write(request)

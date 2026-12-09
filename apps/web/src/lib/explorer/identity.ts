@@ -1,3 +1,16 @@
+import type { PresetSettings } from '../presets/types';
+import type { ExplorerStage } from './types';
+
+const scientificStages = ['preprocessing', 'segmentation', 'roi_refinement'] as const;
+
+/** Each preview depends only on the scientific stages needed to produce it. */
+export function explorerSettingsThrough(settings: PresetSettings, stage: ExplorerStage): PresetSettings {
+	if (stage === 'source') return {};
+	const last = stage === 'ml_evidence' ? scientificStages.length - 1 : scientificStages.indexOf(stage);
+	return Object.fromEntries(scientificStages.slice(0, last + 1)
+		.flatMap((name) => settings[name] ? [[name, settings[name]]] : []));
+}
+
 /** JSON object ordering is not scientific identity (PostgreSQL jsonb reorders keys). */
 export function canonicalExplorerJson(value: unknown): string {
 	function ordered(item: unknown): unknown {

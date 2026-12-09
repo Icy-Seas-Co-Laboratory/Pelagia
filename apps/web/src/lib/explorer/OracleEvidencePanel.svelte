@@ -28,6 +28,7 @@
 	let catalogLoading = $state(false);
 	let catalogUnavailable = $state(false);
 	let running = $state(false);
+	let elapsedSeconds = $state(0);
 	let error = $state('');
 	let notice = $state('');
 	let noticeIsResult = $state(false);
@@ -38,6 +39,7 @@
 	let runningIdentity = '';
 	let runningModel = '';
 	let catalogClient: PelagiaClient | null = null;
+	let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 
 	const resultCurrent = $derived(Boolean(
 		result && acceptedIdentity === identityKey && result.model.artifact_id === selectedModel,
@@ -71,7 +73,7 @@
 		}
 	});
 
-	onDestroy(() => { catalogController?.abort(); runController?.abort(); });
+	onDestroy(() => { catalogController?.abort(); runController?.abort(); if (elapsedTimer) clearInterval(elapsedTimer); });
 
 	async function loadModels(): Promise<void> {
 		catalogController?.abort();
@@ -115,7 +117,10 @@
 		const expectedModel = selectedModel;
 		runningIdentity = expectedIdentity;
 		runningModel = expectedModel;
-		running = true; error = ''; notice = ''; noticeIsResult = false;
+		running = true; elapsedSeconds = 0; error = ''; notice = ''; noticeIsResult = false;
+		if (elapsedTimer) clearInterval(elapsedTimer);
+		const startedAt = Date.now();
+		elapsedTimer = setInterval(() => { elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000); }, 1_000);
 		try {
 			const response = await client.request<EvidenceResponse>('/v2/explorer/oracle-evidence', {
 				method: 'POST', signal: AbortSignal.any([signal, controller.signal]),
@@ -131,7 +136,10 @@
 		} catch (reason) {
 			if (!controller.signal.aborted && identityKey === expectedIdentity) error = reason instanceof Error ? reason.message : 'Oracle Builder could not run this evidence preview.';
 		} finally {
-			if (runController === controller) { runController = null; runningIdentity = ''; runningModel = ''; running = false; }
+			if (runController === controller) {
+				runController = null; runningIdentity = ''; runningModel = ''; running = false;
+				if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+			}
 		}
 	}
 
@@ -145,7 +153,7 @@
 				<option value="">Choose a sealed model</option>
 				{#each models as option (option.artifact_id)}<option value={option.artifact_id}>{option.name} · {option.task}</option>{/each}
 			</select></label>
-			<button type="button" onclick={runEvidence} disabled={disabled || running || catalogLoading || !selectedModel || !requestBody || pinMismatch}>{running ? 'Running…' : 'Run model'}</button>
+			<button type="button" onclick={runEvidence} disabled={disabled || running || catalogLoading || !selectedModel || !requestBody || pinMismatch}>{running ? `Running · ${elapsedSeconds}s` : 'Run model'}</button>
 			<button class="quiet" type="button" onclick={loadModels} disabled={catalogLoading || running}>{catalogLoading ? 'Checking…' : 'Refresh models'}</button>
 		</div>
 	</header>
@@ -153,6 +161,7 @@
 	{#if model}<details class="model-note"><summary>Model details</summary><p><strong>{model.task}</strong> · sealed artifact <code>{model.artifact_id}</code> · fingerprint <code>{model.fingerprint_sha256}</code>. Explorer evidence stays in this browser session and is not a scientific record.</p></details>{/if}
 	{#if pinMismatch}<p class="error" role="alert">The catalog fingerprint does not match this preset’s sealed artifact pin. Choose an updated model in an editable configuration; this pinned configuration cannot be rerun against a drifted artifact.</p>{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
+	{#if running}<p class="running" role="status">Running evidence for the selected model. Preparing refined ROIs and awaiting Oracle Builder. <span role="timer" aria-live="off">{elapsedSeconds}s elapsed</span></p>{/if}
 	{#if notice && (!noticeIsResult || resultCurrent)}<p class="notice" role="status">{notice}</p>{/if}
 	{#if result && !resultCurrent}<p class="stale" role="status">The last evidence belongs to another input or processing configuration and is withheld.</p>{/if}
 	{#if resultCurrent && result?.items.length}<EvidenceResults items={result.items} refinements={result.refinements} {inverted} />{/if}
@@ -162,13 +171,13 @@
 	.oracle-evidence { display: grid; align-content: start; gap: .45rem; height: 100%; box-sizing: border-box; overflow: auto; padding: .6rem .7rem; border-top: 1px solid var(--wb-divider-strong); background: var(--wb-surface-subtle); color: var(--wb-text); }
 	header { display: flex; align-items: end; justify-content: space-between; gap: .75rem; }
 	h3, p { margin: 0; } h3 { font-size: var(--wb-font-small); }
-	header p, .model-note, .notice, .stale, .error { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }
+	header p, .model-note, .notice, .stale, .error, .running { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }
 	.run-controls { display: flex; align-items: end; flex-wrap: wrap; justify-content: end; gap: .35rem; }
 	.run-controls label { display: grid; gap: .15rem; color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }
 	.run-controls select { min-width: min(22rem, 48vw); min-height: var(--wb-control-compact); }
 	.run-controls button { min-height: var(--wb-control-compact); padding: .25rem .55rem; }
 	.run-controls .quiet { background: var(--wb-surface); color: var(--wb-text-secondary); }
 	.production-setting { display: grid; gap: .2rem; color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.production-setting label { display: flex; align-items: center; gap: .35rem; color: var(--wb-text); }.production-setting code { overflow-wrap: anywhere; }
-	.model-note { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.model-note summary { cursor: pointer; }.model-note code { overflow-wrap: anywhere; }.notice { color: var(--wb-good); }.stale { color: var(--wb-warn); }.error { color: var(--wb-bad); }
+	.model-note { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.model-note summary { cursor: pointer; }.model-note code { overflow-wrap: anywhere; }.running { color: var(--wb-text-secondary); }.notice { color: var(--wb-good); }.stale { color: var(--wb-warn); }.error { color: var(--wb-bad); }
 	@media (max-width: 760px) { header { align-items: stretch; flex-direction: column; }.run-controls { justify-content: stretch; }.run-controls label, .run-controls select { width: 100%; } }
 </style>

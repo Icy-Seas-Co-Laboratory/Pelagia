@@ -113,3 +113,63 @@ def test_source_collection_counts_and_members_exclude_archived_registrations(pos
     assert store.list_source_frames(project_id=project, collection_id=collection_id, offset=0, limit=10) == []
     with postgres_repo.connect() as connection:
         assert connection.execute(f"SELECT count(*) AS count FROM {postgres_repo.schema}.raw_assets WHERE project_id=%s", (project,)).fetchone()["count"] == 2
+
+
+def test_collection_totals_report_recorded_duration_coverage(postgres_repo):
+    from test_incremental_processing_submissions import _project_with_frames
+
+    project, known_asset = _project_with_frames(postgres_repo, count=1)
+    unknown_asset = str(UUID(int=42))
+    postgres_repo.register_planned_run(PlannedRun(
+        manifest=RunManifest(
+            run_id=str(uuid4()), run_key=f"duration-{uuid4().hex}", instrument="pytest",
+            source_path="/tmp/unknown.avi", source_type=AssetKind.VIDEO.value,
+            created_at=datetime.now(timezone.utc),
+            assets=[RawAssetManifest(
+                asset_id=unknown_asset, filename="unknown.avi", path="/tmp/unknown.avi",
+                kind=AssetKind.VIDEO, size_bytes=7, checksum=f"sha256:{uuid4().hex}",
+                collections=["duration-set"], media_count=1,
+            )],
+        ), jobs=[],
+    ), project_id=project)
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.raw_assets SET collections=ARRAY['duration-set'],size_bytes=5,metadata=metadata || '{{\"duration_seconds\":12.5}}'::jsonb WHERE id=%s",
+            (known_asset,),
+        )
+        connection.commit()
+
+    [collection] = ReviewCollectionRepository(postgres_repo).list(project_id=project)
+    assert collection["source_size_bytes"] == 12
+    assert collection["source_duration_seconds"] == 12.5
+    assert collection["source_duration_asset_count"] == 1
+    assert collection["asset_count"] == 2
+
+
+def test_deleting_collection_removes_tags_and_members_but_retains_sources_and_rois(postgres_repo):
+    project, selection = _selection(postgres_repo)
+    store = ReviewCollectionRepository(postgres_repo)
+    collection = store.create(project_id=project, name="remove-me", actor_user_id=None, actor_username="test")
+    member = _members(postgres_repo, project, selection)[0]
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"UPDATE {postgres_repo.schema}.raw_assets SET collections=ARRAY['keep-me','remove-me'] WHERE id=(SELECT asset_id FROM {postgres_repo.schema}.versioned_refined_rois WHERE id=%s)",
+            (member["observation_id"],),
+        )
+        store.attach_members_in_cursor(cursor, project_id=project, collection_id=str(collection["id"]), observation_ids=[str(member["observation_id"])])
+        connection.commit()
+
+    result = store.delete(project_id=project, collection_id=str(collection["id"]), expected_name="remove-me")
+    assert result == {"removed_source_asset_count": 1, "removed_roi_member_count": 1}
+    assert store.get(project_id=project, collection_id=str(collection["id"])) is None
+    with postgres_repo.connect() as connection:
+        asset = connection.execute(
+            f"SELECT collections FROM {postgres_repo.schema}.raw_assets WHERE project_id=%s", (project,)
+        ).fetchone()
+        assert asset["collections"] == ["keep-me"]
+        assert connection.execute(
+            f"SELECT count(*) AS count FROM {postgres_repo.schema}.versioned_refined_rois WHERE project_id=%s", (project,)
+        ).fetchone()["count"] > 0
+        assert connection.execute(
+            f"SELECT count(*) AS count FROM {postgres_repo.schema}.review_collection_members WHERE project_id=%s", (project,)
+        ).fetchone()["count"] == 0

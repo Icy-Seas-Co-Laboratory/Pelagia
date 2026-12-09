@@ -210,12 +210,15 @@ and the user badge; the project selector and bottom application status bar are
 hidden. Source access and saved records still use the authorized project.
 Choose a complete draft or load an exact preset revision. Use the stage
 navigator and product selector to inspect preprocessing, segmentation and CPU
-refinement outputs. Numeric input changes trigger debounced previews automatically.
+refinement outputs. Change the asset or frame in **Source**. Later stages keep
+the same source and show their own settings. Numeric input changes trigger debounced previews automatically.
 Cancel stops in-flight work; Retry preview appears only after failure/cancellation. Automatic-update
 preferences are not part of the workbench.
 
-Supported stages call the same production functions over arrays. Scoped RAM
-sessions retain source/upstream work; cancellation can evict a worker's cache,
+Supported stages call the same production functions over arrays. Each stage
+validates and previews only its inputs, so changing ROI refinement leaves
+preprocessing and segmentation results current. Scoped RAM sessions retain
+source and upstream previews; cancellation can evict a worker's cache,
 which is reported on recomputation. Last-good evidence keeps its own source,
 settings and geometry while a replacement is pending, cancelled or failed.
 The scientific order is ingestion, raw background/flatfield correction, conditional
@@ -228,8 +231,8 @@ compatibility controls show acquisition terms rather than these ambiguous raw
 values. Binary threshold/augmented/refined masks always show white foreground;
 account display inversion applies to derived intensity images; original source
 frames and binary masks ignore that preference.
-Choose **Correction mode**, enter its numeric limits, then set **Correction
-window**. The window follows the current frame of the selected registered
+Choose **Correction mode**, adjust its limits if needed, then set **Correction
+window**. A new correction starts with a minimum of 0 and a maximum of 255. The window follows the current frame of the selected registered
 source: 1 uses that frame; 3 averages the previous, current and next frames.
 At source boundaries the window shifts to keep the requested frame count.
 For example, width 5 at frame 1 uses frames 1–5; the last frame uses the last
@@ -254,15 +257,15 @@ inspection remains a separate gallery choice.
 
 **Mask augmentation layers** starts empty in new presets/configurations. Choose
 an operation and **Add layer**; layers run in the displayed top-to-bottom order.
-Toggle a layer, move it earlier/later or remove it. Click its name to open only
-that operation's parameters in an anchored popover; Escape closes it. Repeated
-operations have independent parameters. Disabled layers retain settings but do
-not alter the mask. Invalid parameters block preview/save, including when the
-layer is disabled or another stage is visible. Legacy presets are translated
+Drag the layer handle to reorder it, or use the arrow keys on the focused
+handle. Use its edit icon to open a dialog for that operation’s parameters.
+Repeated operations have independent parameters. Disabled layers retain their
+settings. Invalid layers block segmentation and its downstream previews, as
+well as saving the full preset. Legacy presets are translated
 without dropping their recorded operations; historical stored revisions are not
 rewritten. Presets and Explorer share this editor and the production algorithms.
 
-Use the persistent **Source asset** picker to choose an asset and frame. The
+Use the **Source** tab to choose an asset and frame. The
 single **Presets** list selects and names working configurations in place, with
 Save preset, Lock/Unlock, Clone and Remove on the active row. Saving records
 server-side processing settings and locks the matching configuration after
@@ -902,3 +905,18 @@ browser, and local-service acceptance passed. These checks do not establish
 scientific-model quality, realistic-scale throughput, or full feature parity.
 
 Validated acceptance: baseline processing → add ML in Explorer without changing upstream settings → apply with the same ROI IDs and generation → repeat without another inference run. Review can pin an inference run independently of human annotations; focused scopes prefer completed evidence. Source checksums and cached-product hashes are still verified, so reuse avoids analysis and AVI decoding rather than all storage reads. The local Oracle workflow was also checked with one real 2048 × 2048 retained frame and 69 ROIs in an isolated schema.
+
+
+### Process Run basket
+
+In **Process → Collections**, focus a collection and choose **Add to run
+basket** in the inspector. Pelagia adds the collection’s active source assets
+to the current basket and counts assets shared by selections once. The basket
+holds these asset IDs for the current project and tab.
+
+Choose **Preview run** to review the selected assets, remove individual entries,
+or clear the basket. Choose a preset and immutable revision and select **Queue
+run**. Pelagia opens run status after accepting the request. You can return to
+the status from Process. For **Select all matching assets**, the dialog shows a
+paged preview of the query and keeps individual exclusions when the server
+captures membership for the queued run.

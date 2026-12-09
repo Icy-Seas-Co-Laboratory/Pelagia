@@ -57,12 +57,14 @@ HTTPS. URLs are API bases, so
 include `/api` only when the server ingress uses it. Names are limited to 64
 characters, addresses to 400, and descriptions to 1000.
 
-On a fresh session, the first `default: true` instance is selected, otherwise
-the first instance. A configured `PELAGIA_SERVER_DIRECTORY` takes precedence
-and keeps its first entry selected. Duplicate normalized URLs keep the first
-entry: explicit configuration, discovery, then personal entries. Without explicit
-configuration, discovered entries precede the bundled `/api` fallback. Existing
-authenticated sessions stay with their original server.
+The same-origin `/api` connection is always shown first under **Local**. Remote
+connections are grouped as **LAN**, **VPN**, **Public**, or **Other** from their
+access hints. On a fresh session, Pelagia selects the first `default: true`
+discovered instance when available and the local API otherwise. A configured
+`PELAGIA_SERVER_DIRECTORY` keeps its first entry selected.
+Duplicate normalized URLs keep the first entry: local API, explicit configuration,
+discovery, then personal entries. Existing authenticated sessions stay with their
+original server.
 
 The `credentials` field accepts an array of up to 20 accounts, each with
 `username` and `password`, plus optional `name` and advertised `role` (64
@@ -92,8 +94,8 @@ Native preferences retain addresses only, never advertised credentials.
 
 Set `PELAGIA_SERVER_DIRECTORY` in the Node web process or in the v2 Compose
 environment file. Use a JSON array of display names and browser-accessible
-API base addresses. The login picker follows the configured order and selects
-the first entry on a fresh visit.
+API base addresses. The login picker groups the entries by access. It selects
+the first configured entry on a fresh visit.
 
 ```dotenv
 PELAGIA_SERVER_DIRECTORY='[{"name":"Lab workspace","url":"/api"},{"name":"Survey archive","url":"https://192.0.2.25/api"}]'
@@ -102,8 +104,9 @@ PELAGIA_SERVER_DIRECTORY='[{"name":"Lab workspace","url":"/api"},{"name":"Survey
 Replace the documentation IP address with the API address. Use the API base
 path that your ingress serves. A deployment with an empty directory defaults
 to `/api`. Existing comma-separated URL configurations still work, with names
-derived from the hosts. Include `/api` in a custom configuration to offer the
-same-origin proxy alongside remote instances.
+derived from the hosts. The same-origin `/api` connection remains available
+alongside remote instances; include it in custom configuration only to supply
+a custom label.
 
 The shared directory is visible before login. Use names and addresses
 intended for everyone who can reach the UI. Remote servers may use HTTP on

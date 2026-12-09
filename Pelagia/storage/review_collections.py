@@ -22,9 +22,34 @@ class ReviewCollectionRepository:
             VALUES (%s,%s,%s,%s) ON CONFLICT (project_id, lower(name)) DO UPDATE SET name=review_collections.name RETURNING *""", (project_id,name,actor_user_id,actor_username))
         return cursor.fetchone()
 
+    def _catalog_select(self) -> str:
+        return f"""SELECT canonical.id, canonical.name,
+              stats.asset_count, stats.source_frame_count, stats.source_size_bytes,
+              stats.source_duration_seconds, stats.source_duration_asset_count,
+              stats.asset_count > 0 AS source_preview_available,
+              canonical.roi_member_count AS roi_count, canonical.membership_revision
+            FROM {self.repository.schema}.review_collections canonical
+            CROSS JOIN LATERAL (
+              SELECT count(*)::bigint AS asset_count,
+                coalesce(sum(a.media_count), 0)::bigint AS source_frame_count,
+                coalesce(sum(a.size_bytes), 0)::bigint AS source_size_bytes,
+                coalesce(sum(duration.seconds) FILTER (WHERE duration.seconds > 0), 0)::double precision AS source_duration_seconds,
+                count(*) FILTER (WHERE duration.seconds > 0)::bigint AS source_duration_asset_count
+              FROM {self.repository.schema}.raw_assets a
+              CROSS JOIN LATERAL (
+                SELECT CASE WHEN jsonb_typeof(a.metadata->'duration_seconds') = 'number'
+                    THEN (a.metadata->>'duration_seconds')::numeric END AS seconds
+              ) duration
+              WHERE a.project_id=canonical.project_id AND canonical.name = ANY(a.collections)
+                AND NOT (a.metadata ? 'asset_archive')
+            ) stats"""
+
     def get(self, *, project_id: str, collection_id: str) -> dict[str, Any] | None:
         with self.repository.connect() as connection:
-            return connection.execute(f"SELECT id,name,roi_member_count AS roi_count,membership_revision FROM {self.repository.schema}.review_collections WHERE id=%s AND project_id=%s", (collection_id,project_id)).fetchone()
+            return connection.execute(
+                self._catalog_select() + " WHERE canonical.id=%s AND canonical.project_id=%s",
+                (collection_id, project_id),
+            ).fetchone()
 
     def rename(self, *, project_id: str, collection_id: str, expected_name: str, name: str) -> dict[str, Any]:
         """Rename the stable catalog row and its legacy source tags atomically.
@@ -71,30 +96,85 @@ class ReviewCollectionRepository:
                 (expected_name, name, project_id, expected_name),
             )
             cursor.execute(
-                f"UPDATE {self.repository.schema}.review_collections SET name=%s WHERE id=%s AND project_id=%s RETURNING id,name,roi_member_count AS roi_count,membership_revision",
+                f"UPDATE {self.repository.schema}.review_collections SET name=%s WHERE id=%s AND project_id=%s",
                 (name, collection_id, project_id),
             )
-            result = cursor.fetchone()
+            # Read the new projection before releasing the lock on the collection.
+            cursor.execute(
+                self._catalog_select() + " WHERE canonical.id=%s AND canonical.project_id=%s",
+                (collection_id, project_id),
+            )
+            updated = cursor.fetchone()
             connection.commit()
-            return result
+            return updated
+
+    def delete(self, *, project_id: str, collection_id: str, expected_name: str) -> dict[str, int]:
+        """Remove a collection's catalog row, ROI membership, and source tag.
+
+        Source assets and ROI records are deliberately retained.  Any asset
+        whose last tag is removed receives the v1-compatible ``none`` tag, so
+        the raw-assets invariant and registration provenance remain intact.
+        """
+        expected_name = expected_name.strip()
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            # Share rename's project-level lock: both operations rewrite the
+            # same legacy tag arrays and catalog rows.
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"review-collection-rename:{project_id}",))
+            cursor.execute(
+                f"SELECT id,name FROM {self.repository.schema}.review_collections WHERE id=%s AND project_id=%s FOR UPDATE",
+                (collection_id, project_id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise KeyError(collection_id)
+            if row["name"] != expected_name:
+                connection.rollback()
+                raise CollectionRenameConflict("Collection changed; refresh before deleting.")
+            cursor.execute(
+                f"""WITH updated AS (
+                    UPDATE {self.repository.schema}.raw_assets AS asset
+                    SET collections = coalesce(
+                        (SELECT array_agg(tag ORDER BY position)
+                         FROM unnest(asset.collections) WITH ORDINALITY AS values(tag, position)
+                         WHERE lower(btrim(tag)) <> lower(%s)),
+                        ARRAY['none']::text[])
+                    WHERE asset.project_id=%s
+                      AND EXISTS (SELECT 1 FROM unnest(asset.collections) tag WHERE lower(btrim(tag))=lower(%s))
+                    RETURNING id
+                ) SELECT count(*)::bigint AS count FROM updated""",
+                (row["name"], project_id, row["name"]),
+            )
+            asset_count = int(cursor.fetchone()["count"])
+            cursor.execute(
+                f"DELETE FROM {self.repository.schema}.review_collection_members WHERE project_id=%s AND collection_id=%s",
+                (project_id, collection_id),
+            )
+            roi_count = cursor.rowcount
+            cursor.execute(
+                f"DELETE FROM {self.repository.schema}.review_collections WHERE id=%s AND project_id=%s",
+                (collection_id, project_id),
+            )
+            connection.commit()
+            return {"removed_source_asset_count": asset_count, "removed_roi_member_count": roi_count}
 
     def list(self, *, project_id: str, query: str | None = None, after_name: str | None = None, after_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         self.sync_asset_catalog(project_id=project_id)
         with self.repository.connect() as connection, connection.cursor() as cursor:
-            cursor.execute(f"""WITH canonical AS (SELECT id, name, roi_member_count, membership_revision FROM {self.repository.schema}.review_collections WHERE project_id=%s)
-            SELECT canonical.id, canonical.name,
-              coalesce((SELECT count(*) FROM {self.repository.schema}.raw_assets a WHERE a.project_id=%s AND canonical.name = ANY(a.collections) AND NOT (a.metadata ? 'asset_archive')),0)::bigint AS asset_count,
-              coalesce((SELECT sum(a.media_count) FROM {self.repository.schema}.raw_assets a WHERE a.project_id=%s AND canonical.name = ANY(a.collections) AND NOT (a.metadata ? 'asset_archive')),0)::bigint AS source_frame_count,
-              (SELECT count(*) > 0 FROM {self.repository.schema}.raw_assets a WHERE a.project_id=%s AND canonical.name = ANY(a.collections) AND NOT (a.metadata ? 'asset_archive')) AS source_preview_available,
-              canonical.roi_member_count AS roi_count, canonical.membership_revision
-            FROM canonical WHERE (%s::text IS NULL OR canonical.name ILIKE %s || '%%')
-              AND (%s::text IS NULL OR (canonical.name, canonical.id) > (%s, %s::uuid))
-            ORDER BY canonical.name, canonical.id LIMIT %s""", (project_id,project_id,project_id,project_id,query,query,after_name,after_name,after_id,limit))
+            cursor.execute(
+                self._catalog_select() + """
+                WHERE canonical.project_id=%s
+                  AND (%s::text IS NULL OR canonical.name ILIKE %s || '%%')
+                  AND (%s::text IS NULL OR (canonical.name, canonical.id) > (%s, %s::uuid))
+                ORDER BY canonical.name, canonical.id LIMIT %s""",
+                (project_id, query, query, after_name, after_name, after_id, limit),
+            )
             return cursor.fetchall()
 
     def sync_asset_catalog(self, *, project_id: str) -> None:
         """Reconcile new v1 source tags into stable catalog IDs; no ROI membership."""
         with self.repository.connect() as connection, connection.cursor() as cursor:
+            # Read tags only after any concurrent rename or delete commits.
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"review-collection-rename:{project_id}",))
             cursor.execute(f"""INSERT INTO {self.repository.schema}.review_collections (project_id,name,created_by_username)
                 SELECT %s,btrim(tag),'legacy asset collection' FROM {self.repository.schema}.raw_assets a CROSS JOIN LATERAL unnest(a.collections) tag
                 WHERE a.project_id=%s AND NOT (a.metadata ? 'asset_archive') AND btrim(tag) <> '' AND btrim(tag) <> 'none'

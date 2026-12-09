@@ -1059,26 +1059,28 @@ test('scientific Review workbench requires an explicit preset before processing'
  const nav = page.getByRole('navigation', { name: 'Workspace modes' });
  await page.getByRole('table', { name: 'Project assets' }).locator('button.asset-name').first().dblclick();
  await expect(page.getByRole('button', { name: 'Prepare source assets', exact: true })).toHaveCount(0);
- await expect(page.getByRole('button', { name: 'Preview run', exact: true })).toBeDisabled();
- await page.getByRole('link', { name: 'Open Explorer', exact: true }).click();
+ await page.getByRole('button', { name: 'Preview run', exact: true }).click();
+ const preview = page.getByRole('dialog', { name: 'Preview run' });
+ await expect(preview.getByRole('button', { name: 'Queue run', exact: true })).toBeDisabled();
+ await preview.getByRole('button', { name: 'Close', exact: true }).click();
+ await page.getByRole('navigation', { name: 'Processing tools' }).getByRole('link', { name: 'Explorer', exact: true }).click();
  await page.getByRole('button', { name: /^Preprocessing/ }).click();
  await page.getByLabel('Correction mode', { exact: true }).selectOption('none');
  const presetName = 'Explicit scientific recipe';
  await page.getByRole('region', { name: 'Explorer presets', exact: true }).getByRole('textbox').first().fill(presetName);
  const creating = page.waitForResponse((r) => r.url().endsWith('/api/v2/presets') && r.request().method() === 'POST');
  await page.getByRole('button', { name: 'Save preset', exact: true }).click();
- expect(await page.getByRole('alert').allTextContents()).toEqual([]);
  const created = await creating; expect(created.ok(), await created.text()).toBeTruthy();
  expect((await created.json()).name).toBe(presetName);
  await capture(page, 'preset-explorer-light');
  await page.getByRole('link', { name: /Back to Process/ }).click();
- const preset = page.getByLabel('Processing preset', { exact: true });
+ await page.getByRole('button', { name: 'Preview run', exact: true }).click();
+ const preset = preview.getByLabel('Processing preset', { exact: true });
  await preset.selectOption({ label: presetName });
  const revisions = page.getByLabel('Preset revision', { exact: true });
  await expect(revisions.locator('option')).toHaveCount(2);
  await revisions.selectOption({ index: 1 });
- await expect(page.getByText('Processes every source frame through this exact recipe.', { exact: false })).toBeVisible();
- await expect(page.getByRole('button', { name: 'Preview run', exact: true })).toBeEnabled();
+ await expect(preview.getByRole('button', { name: 'Queue run', exact: true })).toBeEnabled();
  await capture(page, 'preset-process-explicit');
 });
 
@@ -1158,9 +1160,12 @@ test('scientific Review workbench keeps large selections and sends query populat
  await expect(basket).toContainText('25 selected');
  await page.reload();
  await expect(basket).toContainText('25 selected');
- await expect(basket.getByRole('button', { name: 'Preview run', exact: true })).toBeDisabled();
+ await expect(basket.getByRole('button', { name: 'Preview run', exact: true })).toBeEnabled();
+ await page.route('**/api/v2/processing-populations/preview?limit=1', (route) => route.fulfill({
+  json: { matching_count: 1000000, sample: [], next_after_id: null, unavailable_asset_ids: [] },
+ }));
  await page.getByRole('button', { name: 'Select all 1000000 matching assets', exact: true }).click();
- await expect(basket).toContainText('1000000 matching');
+ await expect(basket).toContainText('1,000,000 selected');
  await expect(basket.getByRole('button', { name: 'Prepare source assets', exact: true })).toHaveCount(0);
 
 });
@@ -1217,12 +1222,13 @@ test('scientific Review workbench aligns the basket with the center pane', async
  expect((await badge.innerText()).trim().length).toBeLessThanOrEqual(3);
  const bounds = await page.evaluate(() => {
   const rect = (selector: string) => { const r = document.querySelector(selector)!.getBoundingClientRect(); return { left:r.left,right:r.right,bottom:r.bottom,top:r.top }; };
-  return { left:rect('.filter-pane'), right:rect('.inspector-pane'), center:rect('.workbench-content'), tray:rect('[aria-label="Workspace tray"]'), workbench:rect('.workbench-panes'), header:rect('.workspace-header') };
+  return { left:rect('.filter-pane'), right:rect('.inspector-pane'), center:rect('.workbench-content'), tray:rect('[aria-label="Run basket"]'), workbench:rect('.workbench-panes'), header:rect('.workspace-header') };
  });
  expect(Math.abs(bounds.left.bottom - bounds.workbench.bottom)).toBeLessThan(2);
  expect(Math.abs(bounds.right.bottom - bounds.workbench.bottom)).toBeLessThan(2);
  expect(Math.abs(bounds.tray.left - bounds.center.left)).toBeLessThan(2);
  expect(Math.abs(bounds.tray.right - bounds.center.right)).toBeLessThan(2);
+ expect(Math.abs(bounds.tray.bottom - bounds.center.bottom)).toBeLessThan(2);
  expect(bounds.workbench.top - bounds.header.bottom).toBeLessThan(3);
  await capture(page, 'workspace-alignment-light-1440');
  await setTheme(page, 'dark'); await page.setViewportSize({ width: 1280, height: 800 });

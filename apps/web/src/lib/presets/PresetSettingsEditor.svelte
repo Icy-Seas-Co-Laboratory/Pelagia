@@ -55,6 +55,11 @@
 		if (value === 'none' || value === '') {
 			delete preprocessing.min_field_value;
 			delete preprocessing.max_field_value;
+		} else {
+			// New correction choices should be immediately runnable. Do not replace
+			// bounds already saved in an existing configuration.
+			if (preprocessing.min_field_value == null) preprocessing.min_field_value = 0;
+			if (preprocessing.max_field_value == null) preprocessing.max_field_value = 255;
 		}
 		settings = { ...settings, preprocessing };
 		onchange?.(settings);

@@ -121,3 +121,9 @@ def test_rename_api_enforces_project_editor_access_and_conflicts(postgres_repo):
     assert response.json()["name"] == "Renamed"
     assert client.patch(path, headers=headers, json=body).status_code == 409
     assert client.patch(path, headers=headers, json={"expected_name": "Renamed", "name": " "}).status_code == 422
+    delete_body = {"expected_name": "Renamed"}
+    assert client.request("DELETE", path, headers=_authorization(repo, project, "viewer"), json=delete_body).status_code == 403
+    assert client.request("DELETE", path, headers=_authorization(repo, other, "editor"), json=delete_body).status_code == 404
+    assert client.request("DELETE", path, headers=headers, json={"expected_name": "stale"}).status_code == 409
+    assert client.request("DELETE", path, headers=headers, json=delete_body).status_code == 200
+    assert client.get(path, headers=headers).status_code == 404

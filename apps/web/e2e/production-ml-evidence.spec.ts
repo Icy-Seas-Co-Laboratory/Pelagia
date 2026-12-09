@@ -58,9 +58,10 @@ async function applyPreset(page: Page, presetName: string, headers: { Authorizat
 	// fixture cohort here so this acceptance test exercises real frozen
 	// population planning rather than a browser-local row implementation.
 	await page.getByRole('button', { name: /Select all \d+ matching assets/ }).click();
-	await page.getByLabel('Processing preset', { exact: true }).selectOption({ label: presetName });
 	await page.getByRole('button', { name: 'Preview run', exact: true }).click();
-	await page.getByRole('button', { name: 'Confirm operation', exact: true }).click();
+	const preview = page.getByRole('dialog', { name: 'Preview run' });
+	await preview.getByLabel('Processing preset', { exact: true }).selectOption({ label: presetName });
+	await preview.getByRole('button', { name: 'Queue run', exact: true }).click();
 	const status = page.getByRole('region', { name: 'Population processing status' });
 	const products = status.getByRole('link', { name: 'Open recorded products', exact: true });
 	await expect(products).toBeVisible({ timeout: 90_000 });
@@ -182,6 +183,7 @@ test('ML-only follow-up reuses recorded ROIs and Review pins its evidence run', 
 	const afterRepeat = await page.request.get(`/api/v2/review/inference-runs?asset_id=${assetId}&population=production`, { headers: preset.headers });
 	expect((await afterRepeat.json() as { inference_runs: { id: string }[] }).inference_runs.map((run) => run.id).sort()).toEqual(beforeRuns.inference_runs.map((run) => run.id).sort());
 
+	await page.getByRole('dialog', { name: 'Run status' }).getByRole('button', { name: 'Close', exact: true }).click();
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review', exact: true }).click();
 	await page.getByRole('tab', { name: 'Source', exact: true }).click();
 	await page.getByRole('radio', { name: 'Production-preferred results', exact: true }).check();

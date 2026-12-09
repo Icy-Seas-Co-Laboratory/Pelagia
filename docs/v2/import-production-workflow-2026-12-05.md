@@ -54,6 +54,14 @@ ROI identities, memberships, image references and archival metadata remain intac
 Conflicting names and concurrent edits return a conflict rather than silently
 merging collections.
 
+The Collections inspector reports aggregate active-source size and recorded
+duration. If duration is available for only some assets, the inspector shows
+how many are included in the total. Editors can rename or delete a collection there.
+Deletion requires typing its displayed name, removes its legacy tag and Review
+membership atomically, and retains the source assets and ROI records. A last
+removed source tag becomes `none` so the compatible asset registration remains
+valid.
+
 ## Verification
 
 - Backend integration: 60 tests passed across project targets, readiness, Status,

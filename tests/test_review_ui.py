@@ -28,6 +28,7 @@ import uvicorn
 from Pelagia.api.routes import assets, live, segmentation, roi_refinement, auth, collections, exports, health, jobs, system, v2
 from Pelagia.domain import AssetKind, DetectionRecord, FrameRecord, JobStatus, PipelineStage, PlannedRun, RawAssetManifest, RunManifest
 from Pelagia.processing.frame_codec import encode_array_payload
+from Pelagia.processing.ingest_analysis import bounded_source_identity
 from Pelagia.services.context import AppContext
 from Pelagia.services.refinement_runs import RefinementRunService
 from Pelagia.services.processing_queue import ProcessingSubmissionService
@@ -306,7 +307,10 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
                 asset_id=str(uuid4()), filename=filename, path=str(path), kind=kind,
                 size_bytes=path.stat().st_size, checksum=f"sha256:{sha256(path.read_bytes()).hexdigest()}",
                 collections=["Filmstrip acceptance"], media_count=frame_count,
-                metadata={"source_scan_mode": "area_scan", "source_foreground_polarity": "dark"},
+                metadata={
+                    "source_scan_mode": "area_scan", "source_foreground_polarity": "dark",
+                    **({"duration_seconds": frame_count / 4} if kind is AssetKind.VIDEO else {}),
+                },
             ) for path, filename, kind, frame_count in filmstrip_assets],
         ), jobs=[],
     ), project_id=str(filmstrip_project["id"]))
@@ -497,7 +501,7 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
                     asset_id=correction_asset_id, filename=correction_path.name,
                     path=str(correction_path), kind=AssetKind.IMAGE,
                     size_bytes=correction_path.stat().st_size,
-                    checksum=f"sha256:{sha256(correction_path.read_bytes()).hexdigest()}",
+                    checksum=bounded_source_identity(correction_path, AssetKind.IMAGE),
                     metadata={"source_scan_mode": "area_scan", "source_foreground_polarity": "bright"},
                 )],
             ), jobs=[],

@@ -2567,6 +2567,22 @@
         "title": "DashboardStorageInstance",
         "type": "object"
       },
+      "DeleteCollection": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Expected Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_name"
+        ],
+        "title": "DeleteCollection",
+        "type": "object"
+      },
       "DescriptiveMetadataChange": {
         "additionalProperties": false,
         "properties": {
@@ -12898,6 +12914,57 @@
       }
     },
     "/v2/collections/{collection_id}": {
+      "delete": {
+        "description": "Delete one collection tag without deleting its scientific source records.",
+        "operationId": "delete_collection_v2_collections__collection_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Collection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteCollection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Collection",
+        "tags": [
+          "v2",
+          "v2 collections"
+        ]
+      },
       "get": {
         "operationId": "collection_v2_collections__collection_id__get",
         "parameters": [
@@ -15992,6 +16059,37 @@
     "/v2/processing-populations/preview": {
       "post": {
         "operationId": "preview_population_v2_processing_populations_preview_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

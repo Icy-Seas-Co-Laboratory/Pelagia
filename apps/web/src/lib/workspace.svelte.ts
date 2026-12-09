@@ -56,7 +56,7 @@ function createWorkspace(directory: ServerEntry[]) {
 	let user = $state<WorkspaceUser | null>(null);
 	let projectRole = $state<string | null>(null);
 	let theme = $state<Theme>('system');
-	let invertImages = $state(false);
+	let invertImages = $state(true);
 	// This is display-only. It deliberately does not participate in any
 	// scientific image, calibration, measurement, or processing state.
 	let textSize = $state<TextSize>('medium');
@@ -205,7 +205,9 @@ function createWorkspace(directory: ServerEntry[]) {
 			try {
 				const value = localStorage.getItem(THEME_KEY);
 				if (value === 'system' || value === 'light' || value === 'dark') theme = value;
-				invertImages = localStorage.getItem(INVERT_KEY) === 'true';
+				// Missing storage means this is a new preference; preserve an explicit
+				// prior "false" choice for existing users.
+				invertImages = localStorage.getItem(INVERT_KEY) !== 'false';
 				const savedTextSize = localStorage.getItem(TEXT_SIZE_KEY);
 				if (savedTextSize === 'small' || savedTextSize === 'medium' || savedTextSize === 'large') textSize = savedTextSize;
 			} catch { /* Start with the defaults if browser storage is unavailable. */ }

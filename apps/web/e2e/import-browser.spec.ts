@@ -69,6 +69,8 @@ test('Import collections browse as virtual assets with one continuous frame time
 	const inspector = page.getByRole('region', { name: 'Collection inspector' });
 	await expect(inspector.getByText('Source assets', { exact: true }).locator('..')).toContainText('3');
 	await expect(inspector.getByText('Source frames', { exact: true }).locator('..')).toContainText('6');
+	await expect(inspector.getByText('Total file size', { exact: true }).locator('..')).not.toContainText('Unavailable');
+	await expect(inspector.getByText('Total duration', { exact: true }).locator('..')).toContainText('1.25s (2 of 3 assets)');
 	await page.getByLabel('Collection view').selectOption('thumbnail');
 	await expectDecodedImages(page.locator('.collection-gallery'), 1);
 	await expect(page.locator('.collection-gallery')).toContainText('3 source assets');
@@ -108,10 +110,20 @@ test('Import collections browse as virtual assets with one continuous frame time
 	await edit.click(); const rename = page.getByLabel('Rename Filmstrip acceptance');
 	await rename.fill('Should not persist'); await rename.press('Escape');
 	await expect(page.getByRole('button', { name: 'Filmstrip acceptance', exact: true })).toBeVisible();
-	await edit.click(); await page.getByLabel('Rename Filmstrip acceptance').fill('Filmstrip renamed'); await page.getByLabel('Rename Filmstrip acceptance').press('Enter');
+	await inspector.getByRole('button', { name: 'Edit name', exact: true }).click();
+	const inspectorName = inspector.getByLabel('Rename Filmstrip acceptance');
+	await inspectorName.fill('Filmstrip renamed');
+	await inspectorName.press('Enter');
 	await expect(page.getByRole('button', { name: 'Filmstrip renamed', exact: true })).toBeVisible();
 	await expect(inspector).toContainText('Filmstrip renamed');
 	await capture(page, 'virtual-collections-list-light-1440');
+	await inspector.getByRole('button', { name: 'Delete collection tag', exact: true }).click();
+	const deleteDialog = page.getByRole('dialog');
+	await expect(deleteDialog.getByRole('heading', { name: 'Delete collection tag', exact: true })).toBeVisible();
+	await deleteDialog.getByLabel('Confirm collection name').fill('Filmstrip renamed');
+	await deleteDialog.getByRole('button', { name: 'Delete collection tag', exact: true }).click();
+	await expect(deleteDialog).toBeHidden();
+	await expect(page.getByRole('button', { name: 'Filmstrip renamed', exact: true })).toHaveCount(0);
 });
 
 test('Empty collections stay browsable without an invented source preview', async ({ page }) => {

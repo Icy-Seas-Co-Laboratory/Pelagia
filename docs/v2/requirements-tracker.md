@@ -1623,3 +1623,21 @@ all configured import roots in the installation.
 Browser and desktop webview code share a UUIDv4 generator. On HTTP origins
 where `crypto.randomUUID()` is unavailable, it uses `crypto.getRandomValues()`
 and preserves existing ID formats and retry behavior.
+
+### Server picker, Import Collections, and Explorer workflow — December 9, 2026
+
+The same-origin API leads the grouped server picker. Display inversion defaults
+to enabled for new preferences. Import Collections shows total source size and
+recorded duration, and supports scoped rename and tag deletion. Explorer keeps
+asset and frame selection in Source, uses stage-specific preview dependencies,
+and offers retry or source-binding refresh on failures. Mask augmentation layers
+have editable dialogs and drag reordering. ML evidence shows running status and
+elapsed time for the Oracle Builder request.
+
+### Process Run basket — December 9, 2026
+
+A focused collection can add its active source assets to the persistent basket.
+Process shows a compact count and Preview run action. The dialog pages the
+selected asset list, supports removal and clearing, and queues the selected
+preset revision. Matching selections continue to freeze on the server after
+queueing. Per-asset exclusions carry through to that operation.

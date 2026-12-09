@@ -50,7 +50,6 @@
 	type SourceCollection = { id: string; name: string; asset_count: number; source_frame_count?: number | null; source_preview_available?: boolean };
 
 	const workspace = getWorkspace();
-	let viewportWidth = $state(1440);
 	const lifetime = new AbortController();
 	const terminalJobStates = new Set(['succeeded', 'failed', 'cancelled', 'canceled', 'dead_lettered']);
 	let assets = $state<Asset[]>([]);
@@ -91,7 +90,7 @@
 	let assetClickToggledId: string | null = null;
 	let filtersOpen = $state(true);
 	let inspectorOpen = $state(true);
-	let lowerOpen = $state(true);
+	let populationStatusOpen = $state(false);
 	let focusedAssetId = $state<string | null>(null);
 	let browserMode = $state<'assets' | 'collections' | 'presets' | 'progress'>('assets');
 	let processLifecycleState = $state('');
@@ -112,12 +111,14 @@
 	let focusedSourceMetadataStatus = $state<'idle' | 'loading' | 'unavailable'>('idle');
 	let collections = $state<SourceCollection[]>([]);
 	let collectionsLoading = $state(false);
+	let nextCollectionPage = $state<{ name: string; id: string } | null>(null);
 	let collectionsError = $state<string | null>(null);
 	let focusedCollectionId = $state<string | null>(null);
 	let collectionView = $state<'list' | 'thumbnail' | 'filmstrip'>('filmstrip');
-	let basketCountButton = $state<HTMLButtonElement>();
-	let basketTooltipElement = $state<HTMLDivElement>();
-	let basketTooltipCloseTimer: ReturnType<typeof setTimeout> | null = null;
+	let collectionAdding = $state(false);
+	let collectionAddMessage = $state('');
+	let collectionAddError = $state('');
+	let matchingBasketCount = $state<number | null>(null);
 	let assetSearch = $state('');
 	let assetKind = $state('all');
 	let assetScope = $state<'project' | 'production'>('project');
@@ -149,14 +150,9 @@
 
 	const project = $derived(workspace.project);
 	const basketAssets = $derived(basket.map((id) => ({ id, name: assetCache[id]?.filename ?? id })));
-	const basketCountLabel = $derived(matchingSelection
-		? `${matchingSelection.count.toLocaleString()} matching assets${matchingSelection.exclude_ids.length ? ` · ${matchingSelection.exclude_ids.length.toLocaleString()} excluded` : ''}`
-		: `${basket.length.toLocaleString()} selected`);
-	const basketTooltip = $derived(matchingSelection
-		? `Exact query selection: ${matchingSelection.count.toLocaleString()} matching assets${matchingSelection.exclude_ids.length ? `; ${matchingSelection.exclude_ids.length.toLocaleString()} excluded` : ''}. Membership is captured when work is applied.`
-		: basketAssets.length
-			? `${basketAssets.slice(0, 20).map((asset) => asset.name).join('\n')}${basketAssets.length > 20 ? `\n+ ${basketAssets.length - 20} more selected assets` : ''}`
-			: 'No assets selected.');
+	const basketCountLabel = $derived(matchingSelection && matchingBasketCount === null
+		? 'Matching assets'
+		: `${(matchingSelection ? matchingBasketCount! : basket.length).toLocaleString()} selected`);
 	const focusedAsset = $derived(focusedAssetId ? assetCache[focusedAssetId] ?? null : null);
 	const focusedPreviewMaxEdge = $derived(assetView === 'filmstrip' ? 1024 : 512);
 	const focusedPreset = $derived(focusedPresetId ? presets.find((preset) => preset.id === focusedPresetId) ?? null : null);
@@ -204,37 +200,6 @@
 	}, { queue: 0, reuse: 0, blocked: 0 }));
 	const decisionLabel = { queue: 'Queue refinement', reuse: 'Reuse generation', blocked: 'Blocked' };
 	const blockedAssetIds = $derived(previewDraft?.plan.targets.filter((target) => target.decision === 'blocked' && target.reason?.includes('has no candidate inputs and no completed legacy segmentation record')).map((target) => target.asset_id) ?? []);
-	function positionBasketTooltip(event?: ToggleEvent): void {
-		if (event?.newState === 'closed' || !basketCountButton || !basketTooltipElement) return;
-		const anchor = basketCountButton.getBoundingClientRect();
-		const width = Math.min(448, window.innerWidth - 24);
-		const height = Math.min(224, basketTooltipElement.getBoundingClientRect().height || basketTooltipElement.scrollHeight + 18);
-		basketTooltipElement.style.left = `${Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12))}px`;
-		basketTooltipElement.style.top = `${Math.max(12, anchor.top - height - 8)}px`;
-		basketTooltipElement.style.width = `${width}px`;
-	}
-	function showBasketTooltip(): void {
-		if (basketTooltipCloseTimer) { clearTimeout(basketTooltipCloseTimer); basketTooltipCloseTimer = null; }
-		if (basketTooltipElement && !basketTooltipElement.matches(':popover-open')) {
-			basketTooltipElement.showPopover();
-			requestAnimationFrame(() => positionBasketTooltip());
-		}
-	}
-	$effect(() => {
-		const count = basketCountButton, tooltip = basketTooltipElement;
-		if (!count || !tooltip) return;
-		const observer = new ResizeObserver(() => {
-			if (tooltip.matches(':popover-open')) requestAnimationFrame(() => positionBasketTooltip());
-		});
-		observer.observe(tooltip);
-		const line = count.closest('.basket-line'), basket = count.closest('.basket');
-		if (line) observer.observe(line);
-		if (basket) observer.observe(basket);
-		return () => observer.disconnect();
-	});
-	function deferHideBasketTooltip(): void {
-		basketTooltipCloseTimer = setTimeout(() => basketTooltipElement?.hidePopover(), 90);
-	}
 	function acceptProductionPresetTarget(client: PelagiaClient, target: ProductionPresetTarget): void {
 		if (client !== workspace.client) return;
 		if (target.revision < (productionPresetTarget?.revision ?? 0)) return;
@@ -280,18 +245,60 @@
 	const focusedCollection = $derived(focusedCollectionId ? collections.find((collection) => collection.id === focusedCollectionId) ?? null : null);
 	const collectionFilmstripAvailable = $derived(Boolean(focusedCollection?.source_frame_count));
 	function chooseBrowser(mode: 'assets' | 'collections' | 'presets' | 'progress'): void { browserMode = mode; if (mode === 'presets') void loadPresets(); if (mode === 'collections') void loadCollections(); }
-	async function loadCollections(): Promise<void> {
+	async function loadCollections(append = false): Promise<void> {
 		const client = workspace.client;
-		if (!client || collectionsLoading) return;
+		if (!client || collectionsLoading || (append && !nextCollectionPage)) return;
+		const query = new URLSearchParams({ limit: '100' });
+		if (append && nextCollectionPage) { query.set('after_name', nextCollectionPage.name); query.set('after_id', nextCollectionPage.id); }
 		const signal = AbortSignal.any([workspace.signal, lifetime.signal]);
 		collectionsLoading = true; collectionsError = null;
 		try {
-			const response = await client.request<{ collections: SourceCollection[] }>('/v2/collections', { signal });
+			const response = await client.request<{ collections: SourceCollection[]; next_after_name: string | null; next_after_id: string | null }>(`/v2/collections?${query}`, { signal });
 			if (signal.aborted || client !== workspace.client) return;
-			collections = Array.isArray(response.collections) ? response.collections : [];
-			if (!focusedCollectionId && collections.length) focusedCollectionId = collections[0].id;
+			collections = append ? [...collections, ...response.collections] : response.collections;
+			nextCollectionPage = response.next_after_name && response.next_after_id
+				? { name: response.next_after_name, id: response.next_after_id } : null;
+			if (!collections.some((item) => item.id === focusedCollectionId)) focusedCollectionId = collections[0]?.id ?? null;
 		} catch (error) { if (!signal.aborted && client === workspace.client) collectionsError = errorMessage(error); }
 		finally { if (!signal.aborted && client === workspace.client) collectionsLoading = false; }
+	}
+
+	async function addFocusedCollection(): Promise<void> {
+		const client = workspace.client, collection = focusedCollection, capturedScope = scope;
+		if (!client || !collection?.asset_count || !capturedScope || !mayWrite || processLifecycleState !== 'open' || collectionAdding) return;
+		const signal = AbortSignal.any([workspace.signal, lifetime.signal]);
+		collectionAdding = true;
+		collectionAddMessage = '';
+		collectionAddError = '';
+		try {
+			const members = new Set<string>();
+			let position: number | null = null;
+			do {
+				const query = new URLSearchParams({ limit: '200' });
+				if (position !== null) query.set('after_position', String(position));
+				const response: { assets: { asset_id: string }[]; next_after_position: number | null } =
+					await client.request(`/v2/collections/${encodeURIComponent(collection.id)}/members/assets?${query}`, { signal });
+				if (signal.aborted || client !== workspace.client || capturedScope !== scope) return;
+				for (const asset of response.assets) members.add(asset.asset_id);
+				position = response.next_after_position;
+			} while (position !== null);
+			if (!mayWrite || processLifecycleState !== 'open') return;
+			if (!members.size) {
+				collectionAddMessage = `${collection.name} has no active source assets.`;
+				return;
+			}
+			basket = addSelection(basket, [...members]);
+			if (matchingSelection) matchingSelection = {
+				...matchingSelection,
+				exclude_ids: matchingSelection.exclude_ids.filter((id) => !members.has(id)),
+			};
+			saveBasket(capturedScope, basket);
+			collectionAddMessage = `Added ${collection.name} to the run basket.`;
+		} catch (reason) {
+			if (!signal.aborted) collectionAddError = errorMessage(reason);
+		} finally {
+			if (!signal.aborted && capturedScope === scope) collectionAdding = false;
+		}
 	}
 
 	function focusSourceAsset(id: string, event: MouseEvent | KeyboardEvent): void {
@@ -327,9 +334,6 @@
 		].filter(Boolean).join(' · ');
 	}
 
-	$effect(() => {
-		if (!mayWrite) lowerOpen = false;
-	});
 	$effect(() => {
 		const requested = page.url.searchParams.get('browse') ?? page.url.searchParams.get('view');
 		const client = workspace.client;
@@ -405,6 +409,29 @@
 	}
 
 	$effect(() => { const selected = matchingSelection; if (scope && activeScope === scope) { if (selected) matchingSelections.set(scope, selected); else matchingSelections.delete(scope); } });
+
+	$effect(() => {
+		const client = workspace.client, selection = populationSelection;
+		matchingBasketCount = null;
+		if (!client || selection.mode !== 'matching') return;
+		const controller = new AbortController();
+		const signal = AbortSignal.any([workspace.signal, controller.signal]);
+		void client.request<{ matching_count: number }>('/v2/processing-populations/preview?limit=1', {
+			method: 'POST', signal, body: JSON.stringify({ operation: 'prepare', selection }),
+		}).then((value) => {
+			if (!signal.aborted) matchingBasketCount = value.matching_count;
+		}).catch(() => { /* Opening Preview run provides recovery if the count is unavailable. */ });
+		return () => controller.abort();
+	});
+
+	function removeBasketAsset(id: string): void {
+		if (!scope || !mayWrite) return;
+		basket = basket.filter((assetId) => assetId !== id);
+		if (matchingSelection && !matchingSelection.exclude_ids.includes(id)) {
+			matchingSelection = { ...matchingSelection, exclude_ids: [...matchingSelection.exclude_ids, id] };
+		}
+		saveBasket(scope, basket);
+	}
 
 	function matchesSelection(assetId: string): boolean {
 		if (!matchingSelection) return false;
@@ -674,7 +701,8 @@
 		scopeVersion += 1;
 		presetRequest?.abort(); presetQueryVersion += 1;
 		presets = []; presetsLoading = false; presetsError = null; focusedPresetId = null; browserMode = 'assets'; assessedPresetRevisionId = ''; processLifecycleState = ''; populationState = '';
-		collections = []; collectionsError = null; collectionsLoading = false; focusedCollectionId = null;
+		collections = []; collectionsError = null; collectionsLoading = false; focusedCollectionId = null; nextCollectionPage = null;
+		collectionAdding = false; collectionAddMessage = ''; collectionAddError = ''; populationStatusOpen = false;
 		stopPolling();
 		assets = [];
 		assetCache = {};
@@ -755,10 +783,9 @@
 		if (runTerminal) stopPolling();
 	});
 
-	onDestroy(() => { if (basketTooltipCloseTimer) clearTimeout(basketTooltipCloseTimer); stopPolling(); lifetime.abort(); });
+	onDestroy(() => { stopPolling(); lifetime.abort(); });
 </script>
 
-<svelte:window bind:innerWidth={viewportWidth} onresize={() => { if (basketTooltipElement?.matches(':popover-open')) requestAnimationFrame(() => positionBasketTooltip()); }} />
 <svelte:head><title>Process assets · Pelagia</title></svelte:head>
 
 <main>
@@ -798,19 +825,21 @@
 			{#if (browserMode === 'assets' || browserMode === 'progress') && focusedAsset}
 				<div class="inspector-image"><AssetSourceThumbnail assetId={focusedAsset.id} client={workspace.client} signal={lifetime.signal} alt={`First frame of ${focusedAsset.filename}`} size={250} maxEdge={focusedPreviewMaxEdge} /></div>
 				<dl class="asset-details"><div><dt>Source asset</dt><dd>{focusedAsset.filename}</dd></div><div><dt>Kind</dt><dd>{focusedAsset.kind}</dd></div><div><dt>Size</dt><dd>{formatBytes(focusedAsset.size_bytes)}</dd></div><div><dt>Collections</dt><dd>{focusedAsset.collections.length ? focusedAsset.collections.join(', ') : '—'}</dd></div><div><dt>Acquisition</dt><dd><code>{focusedAsset.acquisition_run_id ?? '—'}</code></dd></div><div><dt>Preferred refinement</dt><dd>{focusedAsset.preferred_generation_id ? 'Available' : 'None'}</dd></div><div><dt>Frame rate</dt><dd>{formatHertz(focusedAsset.media?.frame_rate_hz)}</dd></div><div><dt>Scan rate</dt><dd>{formatHertz(focusedAsset.media?.scan_rate_hz)}</dd></div><div><dt>Duration</dt><dd>{formatSeconds(focusedAsset.media?.duration_seconds)}</dd></div><div><dt>Color mode</dt><dd>{focusedAsset.media?.color_mode ?? '—'}</dd></div>{#if focusedSourceGeometry}<div><dt>Frame dimensions</dt><dd>{focusedSourceGeometry.width_px} × {focusedSourceGeometry.height_px} px · {focusedSourceGeometry.channels} channel{focusedSourceGeometry.channels === 1 ? '' : 's'} · {focusedSourceGeometry.dtype}</dd></div><div><dt>Frames</dt><dd>{focusedSourceGeometry.frame_count ?? focusedAsset.media?.frame_count ?? 'Unavailable'}</dd></div><div><dt>Scan mode</dt><dd>{focusedSourceGeometry.scan_mode ? `${focusedSourceGeometry.scan_mode.replace('_', ' ')}${focusedSourceGeometry.line_scan_axis ? ` (${focusedSourceGeometry.line_scan_axis}-axis)` : ''}` : focusedAsset.media?.scan_mode?.replace('_', ' ') ?? 'Unavailable'}</dd></div><div><dt>Foreground polarity</dt><dd>{focusedSourceGeometry.source_foreground_polarity ?? focusedAsset.media?.source_foreground_polarity ?? 'Unavailable'}</dd></div><div><dt>Registered source identity</dt><dd><code>{focusedSourceGeometry.checksum}</code></dd></div>{:else}<div><dt>Frame metadata</dt><dd>{focusedSourceMetadataStatus === 'unavailable' ? 'Unavailable: the registered source could not be decoded.' : 'Loading from registered source…'}</dd></div>{/if}</dl>
-			{:else if browserMode === 'collections' && focusedCollection}<dl class="asset-details"><div><dt>Collection</dt><dd>{focusedCollection.name}</dd></div><div><dt>Source assets</dt><dd>{focusedCollection.asset_count}</dd></div><div><dt>Source frames</dt><dd>{focusedCollection.source_frame_count?.toLocaleString() ?? 'Unavailable'}</dd></div><div><dt>Preview</dt><dd>{collectionFilmstripAvailable ? 'Source filmstrip available' : 'ROI-only collection; inspect in Annotate'}</dd></div></dl><p class="inspector-action"><a class="secondary" href={appPath(`/projects/${encodeURIComponent(project.project_key)}/review?collection_id=${encodeURIComponent(focusedCollection.id)}`)}>Open Annotate</a></p>
+			{:else if browserMode === 'collections' && focusedCollection}<dl class="asset-details"><div><dt>Collection</dt><dd>{focusedCollection.name}</dd></div><div><dt>Source assets</dt><dd>{focusedCollection.asset_count}</dd></div><div><dt>Source frames</dt><dd>{focusedCollection.source_frame_count?.toLocaleString() ?? 'Unavailable'}</dd></div><div><dt>Preview</dt><dd>{collectionFilmstripAvailable ? 'Source filmstrip available' : 'ROI-only collection; inspect in Annotate'}</dd></div></dl><p class="inspector-action">
+				{#if mayWrite}
+					<button type="button" disabled={!focusedCollection.asset_count || collectionAdding || processLifecycleState !== 'open'} onclick={() => void addFocusedCollection()}>{collectionAdding ? 'Adding collection…' : 'Add to run basket'}</button>
+				{/if}
+				<a class="secondary" href={appPath(`/projects/${encodeURIComponent(project.project_key)}/review?collection_id=${encodeURIComponent(focusedCollection.id)}`)}>Open Annotate</a></p>
+				{#if collectionAddMessage}<p class="state" role="status">{collectionAddMessage}</p>{/if}
+				{#if collectionAddError}<p class="error" role="alert">{collectionAddError}</p>{/if}
 			{:else if browserMode === 'presets' && focusedPreset}<dl class="asset-details"><div><dt>Preset</dt><dd>{focusedPreset.name}</dd></div><div><dt>Revision</dt><dd>v{focusedPreset.current_revision.revision_number}</dd></div><div><dt>Pipeline</dt><dd>{focusedPreset.current_revision.pipeline_version}</dd></div><div><dt>Stages</dt><dd>{presetSchematic(focusedPreset).join(', ') || 'None'}</dd></div><div><dt>Created</dt><dd>{new Date(focusedPreset.current_revision.created_at).toLocaleString()}</dd></div></dl><p class="inspector-action"><a class="secondary" href={appPath(`/projects/${encodeURIComponent(project.project_key)}/explorer?preset_revision_id=${encodeURIComponent(focusedPreset.current_revision.id)}`)}>Open in Explorer</a></p>
 			{:else}<p class="state">Choose a {browserMode === 'assets' || browserMode === 'progress' ? 'source asset' : browserMode === 'collections' ? 'collection' : 'preset'} to inspect it.</p>{/if}
 			{#if runId}<section class="compact-run-status" aria-live="polite"><h3>Current run</h3><code>{runId}</code>{#if runError}<p class="error-text">{runError}</p>{:else if !activeRun}<p class="state">Loading status…</p>{:else}<p class:success={runComplete} class:warning={!runComplete}>{runComplete ? 'Complete' : runTerminal ? 'Finished with issues' : 'In progress'}</p><p class="state">{activeRun.generations.length} generation{activeRun.generations.length === 1 ? '' : 's'}</p>{/if}<a href={appPath(`/projects/${encodeURIComponent(project?.project_key ?? '')}/review?run=${encodeURIComponent(runId)}`)}>Review run results</a></section>{/if}
 			</div>
 		{/snippet}
-		{#snippet lower()}
-			<section class="basket" aria-label="Run basket">
-				<div class="basket-line"><h2>Run basket</h2><div class="basket-count-wrap"><button bind:this={basketCountButton} type="button" class="basket-count" aria-describedby="basket-members-tooltip" onfocus={showBasketTooltip} onblur={deferHideBasketTooltip} onmouseenter={showBasketTooltip} onmouseleave={deferHideBasketTooltip}>{basketCountLabel}</button><div bind:this={basketTooltipElement} id="basket-members-tooltip" popover="manual" class="basket-tooltip" role="tooltip" onbeforetoggle={positionBasketTooltip} onmouseenter={showBasketTooltip} onmouseleave={deferHideBasketTooltip}>{basketTooltip}</div></div><PresetRunSetup onstatus={(state) => { if (populationState !== state) { populationState = state; readinessRevision++; } }} assetsOpen={processLifecycleState === 'open'} onrevision={(id) => assessedPresetRevisionId = id} {focusedAssetId} selection={populationSelection} preferredPresetId={focusedPreset?.id ?? productionPresetTarget?.preset_id ?? ''} preferredPresetRevisionId={focusedPreset ? '' : productionPresetTarget?.preset_revision_id ?? ''} targetReady={Boolean(focusedPreset) || !productionPresetTargetPending} hasSelection={Boolean(matchingSelection || basket.length)} compact /><div class="basket-actions"><button class="secondary" type="button" aria-label="Collapse run basket" onclick={() => lowerOpen = false}>×</button><button class="secondary" disabled={!matchingSelection && basket.length === 0} onclick={emptyBasket}>Clear</button></div></div>
-			</section>
-		{/snippet}
 		<FinalizedProcessingGuard client={workspace.client} signal={workspace.signal} mayManage={mayPromote} projectName={project.project_name} onstate={(state) => processLifecycleState = state}>
-		<WorkbenchPanes mode="process" initialLowerHeight={62} minimumLowerHeight={viewportWidth <= 700 ? 132 : 54} maximumLowerHeight={viewportWidth <= 700 ? 168 : 76} bind:filtersOpen bind:inspectorOpen bind:lowerOpen {filters} {inspector} {lower}>
+		<WorkbenchPanes mode="process" bind:filtersOpen bind:inspectorOpen {filters} {inspector}>
+			<div class="process-content">
 			{#if recipeJobId}
 				<RecipeProducts jobId={recipeJobId} />
 			{:else}
@@ -831,7 +860,7 @@
 							<button class="secondary" onclick={() => void loadCollections()} disabled={collectionsLoading}>Refresh</button>
 						{/if}
 						{#if !inspectorOpen}<button class="secondary" type="button" onclick={() => inspectorOpen = true}>Open inspector</button>{/if}
-						{#if mayWrite && !lowerOpen}<button class="secondary" type="button" onclick={() => lowerOpen = true}>Open run basket</button>{/if}
+						{#if populationState}<button class="secondary" type="button" onclick={() => populationStatusOpen = true}>Run status</button>{/if}
 					</div>
 				</header>
 				{#if (browserMode === 'assets' || browserMode === 'progress') && (assetSearch || assetKind !== 'all' || assetScope === 'production')}
@@ -842,7 +871,7 @@
 				</div>{/if}
 				<div class="browser-results" class:filmstrip-mode={browserMode === 'assets' ? assetView === 'filmstrip' : browserMode === 'collections' && collectionView === 'filmstrip'}>
 				{#if browserMode === 'progress'}
-					<ProcessingReadiness selectedIds={sortedAssets.filter((asset)=>assetSelected(asset.id)).map((asset)=>asset.id)} onassetfocus={(id,event,order)=>{if(event.shiftKey)selectAssetRange(id,order);else assetSelectionAnchor=id;}} onassettoggle={(id)=>toggleAsset(id)} refreshKey={readinessRevision} polling={['accepted', 'queued', 'planning', 'running'].includes(populationState)} client={workspace.client} signal={workspace.signal} assets={sortedAssets} hasMore={Boolean(nextAfterId)} {loadingMore} onloadmore={() => loadAssets(false)} sort={assetTableSettings.sort} direction={assetTableSettings.direction} onsort={() => assetTableSettings = { ...assetTableSettings, sort: 'filename', direction: assetTableSettings.sort === 'filename' && assetTableSettings.direction === 'asc' ? 'desc' : 'asc' }} presetRevisionId={assessedPresetRevisionId} {mayWrite} mayManage={mayPromote} projectOpen={processLifecycleState === 'open'} onfocus={(id) => { focusedAssetId = id; inspectorOpen = true; }} onselect={(ids) => { matchingSelection = null; basket = ids; lowerOpen = true; }} onpreferred={() => void loadAssets(true)} />
+					<ProcessingReadiness selectedIds={sortedAssets.filter((asset)=>assetSelected(asset.id)).map((asset)=>asset.id)} onassetfocus={(id,event,order)=>{if(event.shiftKey)selectAssetRange(id,order);else assetSelectionAnchor=id;}} onassettoggle={(id)=>toggleAsset(id)} refreshKey={readinessRevision} polling={['accepted', 'queued', 'planning', 'running'].includes(populationState)} client={workspace.client} signal={workspace.signal} assets={sortedAssets} hasMore={Boolean(nextAfterId)} {loadingMore} onloadmore={() => loadAssets(false)} sort={assetTableSettings.sort} direction={assetTableSettings.direction} onsort={() => assetTableSettings = { ...assetTableSettings, sort: 'filename', direction: assetTableSettings.sort === 'filename' && assetTableSettings.direction === 'asc' ? 'desc' : 'asc' }} presetRevisionId={assessedPresetRevisionId} {mayWrite} mayManage={mayPromote} projectOpen={processLifecycleState === 'open'} onfocus={(id) => { focusedAssetId = id; inspectorOpen = true; }} onselect={(ids) => { matchingSelection = null; basket = ids; if (scope) saveBasket(scope, basket); }} onpreferred={() => void loadAssets(true)} />
 					{:else if browserMode === 'presets'}
 					{#if presetsLoading}<p class="state">Loading saved presets…</p>{:else if presetsError}<p class="error" role="alert">{presetsError}</p>{:else}<ProductionTargetPanel client={workspace.client} signal={workspace.signal} {presets} target={productionPresetTarget} mayManage={mayPromote} onchange={(target) => { productionPresetTarget = target; readinessRevision++; }} />{#if !presets.length}<p class="state">No saved presets. Create one in Explorer.</p>{:else if presetView === 'list'}<div class="asset-table"><table aria-label="Processing presets"><thead><tr>{#each presetTableSettings.columns as column (column)}<th scope="col" aria-sort={presetTableSettings.sort === column ? (presetTableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label={presetTableColumns.find((item) => item.id === column)?.label ?? column} {column} sort={presetTableSettings.sort} direction={presetTableSettings.direction} onsort={(id) => presetTableSettings = { ...presetTableSettings, sort: id, direction: presetTableSettings.sort === id && presetTableSettings.direction === 'asc' ? 'desc' : 'asc' }} /></th>{/each}</tr></thead><tbody>{#each sortedPresets as preset (preset.id)}<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (the preset name button provides keyboard activation) --><tr data-focusable-row class:focused={focusedPresetId === preset.id} onclick={() => focusedPresetId = preset.id}>{#each presetTableSettings.columns as column (column)}{#if column === 'name'}<td><button class="asset-name" type="button" onclick={() => focusedPresetId = preset.id}>{preset.name}</button></td>{:else if column === 'revision'}<td>v{preset.current_revision.revision_number}</td>{:else if column === 'pipeline'}<td>{preset.current_revision.pipeline_version}</td>{:else if column === 'stages'}<td>{presetSchematic(preset).join(', ') || '—'}</td>{:else if column === 'compatibility'}<td>{presetCompatibility(preset)}</td>{:else if column === 'created'}<td>{new Date(preset.current_revision.created_at).toLocaleString()}</td>{/if}{/each}</tr>{/each}</tbody></table></div>{:else}<div class:filmstrip={presetView === 'filmstrip'} class="card-browser" aria-label="Preset cards">{#each sortedPresets as preset (preset.id)}<button class:focused={focusedPresetId === preset.id} class="preset-card" type="button" onclick={() => focusedPresetId = preset.id}><div class="preset-schematic" class:name-thumbnail={presetView === 'thumbnail'}><strong>{preset.name}</strong>{#if presetView === 'filmstrip'}{#each presetSchematic(preset) as stage}<span>{stage}</span>{/each}{/if}</div><small>Revision {preset.current_revision.revision_number} · {preset.current_revision.pipeline_version}</small></button>{/each}</div>{/if}{/if}
 				{:else if browserMode === 'collections'}
@@ -851,10 +880,11 @@
 					{:else if !collections.length}<p class="state">No project collections are available.</p>
 					{:else}
 						<div class="collection-browser"><CollectionAssetBrowser {collections} bind:focusedCollectionId view={collectionView} client={workspace.client} signal={workspace.signal} onfocus={() => inspectorOpen = true} /></div>
+						{#if nextCollectionPage}<button type="button" class="secondary" disabled={collectionsLoading} onclick={() => void loadCollections(true)}>{collectionsLoading ? 'Loading…' : 'Load more collections'}</button>{/if}
 					{/if}
 				{:else}
 				{#if selectionNotice}<p class="state" role="status">{selectionNotice}</p>{/if}
-				<SelectionActions {matchingCount} disabled={!mayWrite || loading} onselectall={() => { matchingSelection = { query: { search: assetSearch.trim() || undefined, kind: assetKind === 'all' ? undefined : assetKind, preferred_only: assetScope === 'production' }, count: matchingCount, exclude_ids: [] }; lowerOpen = true; }} onclear={emptyBasket} />
+				<SelectionActions {matchingCount} disabled={!mayWrite || loading} onselectall={() => { matchingSelection = { query: { search: assetSearch.trim() || undefined, kind: assetKind === 'all' ? undefined : assetKind, preferred_only: assetScope === 'production' }, count: matchingCount, exclude_ids: [] }; }} onclear={emptyBasket} />
 				{#if loading}<p class="state">Loading project assets…</p>
 				{:else if assetError}<div class="error" role="alert"><p>{assetError}</p><button onclick={() => void loadAssets(true)}>Retry</button></div>
 				{:else if assets.length === 0}<p class="state">{assetScope === 'project' && !assetSearch.trim() && assetKind === 'all' ? 'This project has no available assets yet.' : 'No assets match this server-side scope and filter query. Selected assets remain in the run basket.'}</p>
@@ -901,6 +931,25 @@
 				</div>
 			</section>
 			{/if}
+				{#if mayWrite && !recipeJobId}
+					<section class="basket" aria-label="Run basket">
+						<h2>Run basket</h2>
+						<span aria-live="polite">{basketCountLabel}</span>
+						<PresetRunSetup
+							onstatus={(state) => { if (populationState !== state) { populationState = state; readinessRevision++; } }}
+							bind:statusOpen={populationStatusOpen}
+							assetsOpen={processLifecycleState === 'open'}
+							onrevision={(id) => assessedPresetRevisionId = id}
+							selection={populationSelection}
+							preferredPresetId={focusedPreset?.id ?? productionPresetTarget?.preset_id ?? ''}
+							preferredPresetRevisionId={focusedPreset ? '' : productionPresetTarget?.preset_revision_id ?? ''}
+							targetReady={Boolean(focusedPreset) || !productionPresetTargetPending}
+							hasSelection={Boolean(matchingSelection || basket.length)}
+							onremove={removeBasketAsset} onclear={emptyBasket}
+						/>
+					</section>
+				{/if}
+			</div>
 		</WorkbenchPanes>
 		</FinalizedProcessingGuard>
 	{/if}
@@ -993,7 +1042,7 @@
 	h2 { margin-bottom: .25rem; font-size: 1rem; }
 	.state { color: var(--wb-text-secondary, #52666d); }
 	:global(.workbench-panes) { flex: 1; }
-	.assets, .basket, .run-status { border: 1px solid var(--wb-divider, #d9e3e6); padding: .75rem; background: var(--wb-surface, #fff); }
+	.assets, .run-status { border: 1px solid var(--wb-divider, #d9e3e6); padding: .75rem; background: var(--wb-surface, #fff); }
 	.assets { height: 100%; min-height: 0; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: .45rem; overflow: hidden; border: 0; padding: .5rem .65rem; }
 	.browser-heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem .75rem; }
 	.browser-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .6rem; min-width: 0; }
@@ -1002,21 +1051,12 @@
 	.browser-heading :global(button), .browser-heading :global(select) { min-height: var(--wb-control-compact); }
 	.browser-results { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: .45rem; overflow: auto; }
 	.browser-results > :global(.selection-actions) { flex-shrink: 0; }
-	.basket { height: 100%; min-height: 0; box-sizing: border-box; overflow: auto; padding: .3rem .65rem; }
-	.basket-line { display: flex; align-items: end; gap: .35rem; min-height: var(--wb-control-compact); }
-	.basket h2 { flex: 0 0 auto; margin: 0; font-size: .85rem; white-space: nowrap; }
-	.basket-count-wrap { position: relative; flex: 0 0 auto; }
-	.basket-count { border: 0; padding: .2rem; color: var(--wb-text-secondary); background: transparent; font: inherit; font-size: var(--wb-font-caption); text-decoration: underline; text-underline-offset: .18em; }
-	.basket-tooltip { position: fixed; inset: auto; margin: 0; max-height: 14rem; overflow: auto; padding: .45rem .55rem; border: 1px solid var(--wb-divider-strong); border-radius: var(--wb-radius); color: var(--wb-text); background: var(--wb-surface-raised); box-shadow: var(--wb-shadow); white-space: pre-line; font-size: var(--wb-font-caption); text-align: left; }
-	.basket :global(.compact) { flex: 1 1 auto; min-width: 0; }
-	.basket :global(.preset-controls), .basket :global(.preset-fields) { flex-wrap: nowrap; min-width: 0; }
-	.basket :global(.preset-fields) { flex: 1 1 auto; }
-	.basket :global(.compact label) { min-width: 0; }
-	.basket :global(.compact select) { width: 100%; min-width: 7.5rem; }
-	.basket-actions { display: flex; flex: 0 0 auto; gap: .3rem; }
-	.basket :global(button), .basket :global(select) { min-height: var(--wb-control-compact); padding-block: .2rem; }
+	.process-content { height: 100%; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+	.basket { display: flex; align-items: center; gap: .6rem; min-width: 0; padding: .25rem .65rem; border-top: 1px solid var(--wb-divider); background: var(--wb-surface); }
+	.basket h2 { margin: 0; font-size: var(--wb-font-body); }
+	.basket > span { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }
+	.basket > :global(button) { margin-inline-start: auto; min-height: var(--wb-control-compact); padding-block: .2rem; }
 	.run-status { margin-top: .65rem; }
-	.basket .state { margin: .55rem 0; }
 	.run-actions { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; }
 	.pane-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 	.rail-label { margin: 0 0 .35rem; color: var(--wb-text-secondary); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; }
@@ -1075,10 +1115,6 @@
 	.warning { color: var(--wb-warn, #9a681c); }
 	.error, .error-text { color: var(--wb-bad, #a4433b); overflow-wrap: anywhere; }
 	@media (max-width: 700px) {
-		.basket { overflow: auto; }
-		.basket-line { align-items: end; flex-wrap: wrap; }
-		.basket :global(.compact) { flex-basis: 100%; order: 2; }
-		.basket :global(.preset-controls), .basket :global(.preset-fields) { flex-wrap: wrap; }
 		article { align-items: start; flex-direction: column; }
 		table { min-width: 28rem; }
 	}

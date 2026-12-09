@@ -124,7 +124,7 @@ test('Process filmstrips show one item per asset and scrub only the focused asse
 	await firstAsset.click();
 	await firstAsset.click();
 	const basket = page.getByRole('region', { name: 'Run basket' });
-	await expect(basket).toContainText('filmstrip-first.avi');
+	await expect(basket).toContainText('1 selected');
 	await page.getByLabel('Asset view').selectOption('filmstrip');
 	const filmstrip = page.getByRole('region', { name: 'Source filmstrip' });
 	const assetStrip = filmstrip.locator('[aria-label="Source assets"]');
@@ -142,8 +142,7 @@ test('Process filmstrips show one item per asset and scrub only the focused asse
 	expect(previewBox.height).toBeGreaterThan(100);
 	expect(previewBox.y + previewBox.height).toBeLessThanOrEqual(thumbnailBox.y + 1);
 	expect(thumbnailBox.y + thumbnailBox.height).toBeLessThanOrEqual(basketBox.y + 1);
-	expect(basketBox.height).toBeLessThanOrEqual(140);
-	expect(await basket.evaluate((element) => getComputedStyle(element).overflowY)).toMatch(/auto|scroll/);
+	expect(basketBox.height).toBeLessThanOrEqual(48);
 	expect(await page.getByRole('region', { name: 'Asset selection' }).locator('.browser-results').evaluate((element) => getComputedStyle(element).overflowY)).toMatch(/auto|scroll/);
 	const desktopHeight = await page.evaluate(() => ({ viewport: innerHeight, document: document.documentElement.scrollHeight }));
 	expect(desktopHeight.document).toBeLessThanOrEqual(desktopHeight.viewport + 1);
@@ -162,7 +161,7 @@ test('Process filmstrips show one item per asset and scrub only the focused asse
 	await expect(filmstrip.getByText('Frame 1 of 2')).toBeVisible();
 	await expect(frameSlider).toHaveAttribute('max', '2');
 	await expect(frameSlider).toHaveValue('1');
-	await expect(basket).toContainText('filmstrip-first.avi');
+	await expect(basket).toContainText('1 selected');
 	await expectDecodedPreview(page, 'Source filmstrip');
 	await expect.poll(() => previewRequests.some((request) => request.frame_index === 0 && (request.max_edge ?? 0) >= 512 && Boolean(request.registered_asset_id))).toBe(true);
 	const secondAssetId = retriedAssetId;

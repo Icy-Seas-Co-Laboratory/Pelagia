@@ -72,6 +72,9 @@ test('hosted discovery sign-in, credentials, themes, viewport and offline fallba
     await page.goto(origin);
     assert.ok(!(await page.content()).includes(source), 'Discovery host configuration stays out of browser layout data');
     await expect(page.getByLabel('Server', { exact: true })).toHaveValue('https://demo.test/api');
+    const serverPicker = page.getByLabel('Server', { exact: true });
+    assert.deepEqual(await serverPicker.locator('optgroup').evaluateAll((groups) => groups.map((group) => group.label)), ['Local', 'LAN', 'VPN', 'Public']);
+    await expect(serverPicker.locator('option').first()).toHaveAttribute('value', '/api');
     await expect(page.locator('.connection-status')).toHaveText('Available');
     await expect(page.getByText('Icy Seas Pelagia Network', { exact: true })).toBeVisible();
     await expect(page.getByText(/1 unsupported server entry/)).toBeVisible();

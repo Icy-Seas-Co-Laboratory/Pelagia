@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import UserMenu from '../lib/account/UserMenu.svelte';
+	import { groupServersByAccess } from '../lib/connection-directory';
 	import ProjectCreateForm, { type ProjectCreationRequest } from '../lib/projects/ProjectCreateForm.svelte';
 	import { getWorkspace, type ConnectionState } from '#lib/workspace.svelte';
 
@@ -22,6 +23,7 @@
 	let probes: AbortController | undefined;
 	let credentialIndex = $state(0);
 	const selectedServer = $derived(workspace.servers.find((entry) => entry.url === workspace.server));
+	const serverGroups = $derived(groupServersByAccess(workspace.servers));
 	const selectedCredentials = $derived(selectedServer?.credentials?.[credentialIndex]);
 	const mixedContent = $derived(page.url.protocol === 'https:' && workspace.server.startsWith('http://') &&
 		!['localhost', '127.0.0.1', '[::1]'].includes(new URL(workspace.server).hostname));
@@ -186,8 +188,12 @@
 				<div class="server-picker">
 					<label for="server">Server</label>
 					<select id="server" value={workspace.server} disabled={busy || addingServer} onchange={(event) => { error = ''; workspace.setServer(event.currentTarget.value); }}>
-						{#each workspace.servers as entry (entry.url)}
-							<option value={entry.url}>{entry.name} · {connectionLabel[workspace.serverStatus(entry.url)]} · {entry.url}</option>
+						{#each serverGroups as group (group.label)}
+							<optgroup label={group.label}>
+								{#each group.servers as entry (entry.url)}
+									<option value={entry.url}>{entry.name} · {connectionLabel[workspace.serverStatus(entry.url)]} · {entry.url}</option>
+								{/each}
+							</optgroup>
 						{/each}
 					</select>
 				</div>

@@ -2091,3 +2091,28 @@ preview session, added a Review plot, and completed the Import flow with native
 `crypto.randomUUID()` disabled. A separate non-secure HTTP origin verified
 the native method was absent and the shared generator produced valid UUIDv4 IDs.
 Explorer captures covered light and dark desktop and a 390-pixel viewport.
+
+### Server picker, Import Collections, and Explorer workflow — December 9, 2026
+
+Chromium exercised Collection inspector totals and tag editing, Explorer
+augmentation dialog and reordering, upstream preview reuse after a refinement
+edit, transient preview retry, and refresh of a changed source binding. Desktop
+and 390-pixel captures covered light and dark themes with registered source
+images. The ML evidence test held a fixture Oracle response open to verify live
+elapsed time while results were pending. Touch drag, live Oracle latency and
+remote server reachability were not verified.
+
+### Process Run basket — December 9, 2026
+
+The count and Preview run action occupy a fixed-height status bar along the
+bottom of the Process center pane. The preview dialog contains the paged asset
+list and preset revision controls. Collection browsing still uses the shared
+virtual asset views. Keyboard focus returns to Preview run when its dialog
+closes.
+
+Chromium exercised collection and preview paging, deduplication with an
+already selected asset, persistence through reload, individual removal,
+queueing the edited set and reopening run status. Desktop and 390-pixel
+captures covered light and dark themes with registered assets. The existing
+Processing tests also exercised the pinned Production revision and navigation
+from the run status dialog to recorded products.

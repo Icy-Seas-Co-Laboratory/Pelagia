@@ -102,26 +102,53 @@ class ProcessingPopulationService:
                 result["_preset_snapshot"] = dict(request["_preset_snapshot"])
         return result
 
-    def preview(self, *, project_id: str, request: Mapping[str, Any], sample_limit: int = 20) -> dict[str, Any]:
+    def preview(
+        self, *, project_id: str, request: Mapping[str, Any], sample_limit: int = 20,
+        after_id: str | None = None,
+    ) -> dict[str, Any]:
         body = self.normalize_request(request)
         if body["operation"] == "preset":
             self._preset_snapshot(project_id, body["preset_revision_id"], body.get("storage_overrides"))
         sql, params = self._population_select(project_id=project_id, selection=body["selection"])
         limit = min(max(1, int(sample_limit)), 50)
+        after = str(UUID(after_id)) if after_id is not None else None
+        selection = body["selection"]
+        requested_ids = (
+            list(selection["asset_ids"])
+            if selection["mode"] == "explicit"
+            else list(selection.get("include_ids") or ())
+        )
         with self.repository.connect() as connection, connection.cursor() as cursor:
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             cursor.execute(f"SELECT COUNT(*)::bigint AS count FROM ({sql}) selected", tuple(params))
             count = int(cursor.fetchone()["count"])
+            unavailable_asset_ids: list[str] = []
+            if requested_ids:
+                # This checks only caller-supplied identifiers and returns no
+                # metadata, so an unavailable ID cannot expose another project's asset.
+                cursor.execute(
+                    f"""SELECT id::text AS asset_id FROM {self.repository.schema}.raw_assets
+                    WHERE project_id=%s AND id = ANY(%s::uuid[])
+                      AND NOT (metadata ? 'asset_archive')""",
+                    (project_id, requested_ids),
+                )
+                available = {row["asset_id"] for row in cursor.fetchall()}
+                unavailable_asset_ids = [asset_id for asset_id in requested_ids if asset_id not in available]
             cursor.execute(
-                f"SELECT asset_id, filename, asset_kind FROM ({sql}) selected ORDER BY asset_id LIMIT %s",
-                (*params, limit),
+                f"""SELECT asset_id, filename, asset_kind FROM ({sql}) selected
+                WHERE (%s::uuid IS NULL OR asset_id > %s::uuid)
+                ORDER BY asset_id LIMIT %s""",
+                (*params, after, after, limit + 1),
             )
-            sample = cursor.fetchall()
+            page = cursor.fetchall()
+        sample = page[:limit]
         return {
             "operation": body["operation"],
             "matching_count": count,
             "count_is_estimate": False,
             "sample": sample,
+            "next_after_id": str(sample[-1]["asset_id"]) if len(page) > limit else None,
+            "unavailable_asset_ids": unavailable_asset_ids,
         }
 
     def submit(
