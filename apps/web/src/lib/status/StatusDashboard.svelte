@@ -23,7 +23,7 @@
 	type ProductionTarget = { preset_revision_id: string; preset_name: string; preset_revision_number: number; revision: number };
 	type ProgressItem = { group_id: string; id?: string; filename?: string; collection?: string; collections?: ({ id?: string; name: string } | string)[]; metadata?: Record<string, string | number | boolean | null>; user_metadata?: Record<string, string | number | boolean | null>; source_metadata?: Record<string, string | number | boolean | null>; metadata_editable?: boolean; metadata_editability_reason?: string | null; lifecycle_state?: string | null; asset_count?: number; preferred_generation_id?: string | null; production_preset_name?: string | null; stages: Stage[]; target_readiness?: TargetReadiness | null };
 	type MlStage = { state: string; handoff_id: string; producer_job_id: string; consumer_job_id?: string | null; producer_closed: boolean; completed_checkpoints: number; checkpoint_count: number; completed_observations: number; observation_count: number; inference_run_id?: string | null; error_message?: string | null };
-	type Job = { id: string; summary?: string; stage?: string; status: string; job_kind?: string | null; producer_job_id?: string | null; ml_stage?: MlStage | null; asset_id?: string | null; asset_filename?: string | null; control_reason?: string | null; progress?: { percent?: number | null; stage?: string; phase?: string | null; unit?: string | null; rate?: { available?: boolean; units_per_second?: number | null }; message?: string | null; attempt_current?: boolean; total?: number | null; completed?: number | null }; error_message?: string | null; failure_category?: string | null; attempt_count?: number; max_attempts?: number; available_at?: string | null; updated_at?: string | null; archived?: boolean; generation_id?: string | null; generation_completed_at?: string | null; processing_warnings?: string[] | null; source_frame_count_reported?: number | null; source_frame_count_decoded?: number | null };
+	type Job = { id: string; summary?: string; stage?: string; status: string; job_kind?: string | null; producer_job_id?: string | null; ml_stage?: MlStage | null; asset_id?: string | null; asset_filename?: string | null; control_reason?: string | null; progress?: { percent?: number | null; stage?: string; phase?: string | null; unit?: string | null; current?: { frame_index?: number }; rate?: { available?: boolean; units_per_second?: number | null }; message?: string | null; attempt_current?: boolean; total?: number | null; completed?: number | null }; error_message?: string | null; failure_category?: string | null; attempt_count?: number; max_attempts?: number; available_at?: string | null; updated_at?: string | null; archived?: boolean; generation_id?: string | null; generation_completed_at?: string | null; processing_warnings?: string[] | null; source_frame_count_reported?: number | null; source_frame_count_decoded?: number | null };
 	type ResultPage<T> = { items: T[]; next_cursor?: string | null; stage_catalog?: string[]; column_catalog?: { id: string; label: string; type: string; field?: string; editable?: boolean; sort_key?: string }[]; comparison_target?: ProductionTarget | null; target_assessment_scope?: 'loaded_assets' | 'asset_pages_only' | null };
 	type Probe = { status: string; checked: boolean; configured?: boolean };
 	type Overview = { as_of: string; health: { status: string; reasons: string[]; api: Probe; database: Probe }; workers: { scope: string; online: number; busy: number }; queue: { total: Record<string, number | unknown>; by_stage: { stage: string; job_count: number }[]; health: Record<string, unknown>; recent_failures: Job[]; retrying_jobs?: Job[]; dependency_waiting_jobs?: Job[] } };
@@ -161,8 +161,13 @@
 		if (job.status === 'succeeded' && job.ml_stage && job.ml_stage.state !== 'complete') return `ROIs complete · ${mlLabel(job)}`;
 		if (isOracleWait(job)) return 'Waiting for Oracle Builder';
 		if (job.status === 'queued' && job.error_message) return 'Retry scheduled';
-		if (['leased', 'working'].includes(job.status) && hasCurrentProgress(job)) return job.progress?.message?.trim() ?? '';
-		return '';
+		const progress = job.progress;
+		if (!['leased', 'working'].includes(job.status) || !progress || progress.attempt_current === false) return '';
+		const message = progress.message?.trim();
+		if (message) return message;
+		const frame = progress.current?.frame_index;
+		return progress.unit === 'frames' && typeof frame === 'number' && Number.isSafeInteger(frame) && frame >= 0
+			? `Frame ${(frame + 1).toLocaleString()}` : '';
 	}
 	function activityLabel(job: Job): string {
 		return job.summary?.trim() || (job.job_kind === 'preset_ml_evidence' ? 'ML evidence' : currentActivity(job) || `Job ${job.id}`);

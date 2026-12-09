@@ -1649,3 +1649,7 @@ message when available. Worker stage codes and the stage filter are absent
 from the queue UI. Frame jobs report estimated throughput when the worker
 has a current rate sample. Progress sorts across the server-paged activity
 list, with unreported percentages last in either direction.
+
+Preset jobs retain the preset and asset in their summary. Source verification
+and the current one-based frame are reported separately. Existing preset job
+titles are recovered from the frozen recipe when the queue reads them.

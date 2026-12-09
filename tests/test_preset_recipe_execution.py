@@ -368,6 +368,18 @@ def test_preset_population_executes_raw_video_with_frozen_settings_and_keeps_pri
     job = postgres_repo.get_job(job_id, project_id=env.project_id)
     assert job["status"] == "succeeded", job.get("error_message")
     assert job["result"]["frame_count"] == 5
+    assert job["summary"] == f"Apply Streaming fixture to {job['payload']['registered_preset_recipe']['asset']['filename']}"
+    progress = [event["payload"]["progress"] for event in postgres_repo.list_job_events(
+        project_id=env.project_id, job_id=job_id, ascending=True,
+    ) if event["event_type"] == "job.progress_updated"]
+    assert progress[0]["message"] == "Verifying registered source for preset processing"
+    assert progress[1]["message"] == "Applying preset Streaming fixture to frame 1"
+    for item in progress[1:-1]:
+        frame_index = item["current"]["frame_index"]
+        assert item["completed"] == frame_index
+        assert item["message"] == f"Applying preset Streaming fixture to frame {frame_index + 1}"
+    assert progress[-1]["completed"] == 5
+    assert progress[-1]["message"] == "Finished applying preset Streaming fixture"
     prior_after = postgres_repo.get_frame(
         str(env.frame["id"]), project_id=env.project_id
     )

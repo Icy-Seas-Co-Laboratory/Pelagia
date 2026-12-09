@@ -639,7 +639,7 @@ def execute_registered_recipe(
         raise ValueError("Recipe storage policy belongs to another project.")
     progress = JobProgressReporter(
         job, context, stage=PipelineStage.SEGMENT.value, unit="frames", total=None,
-        control_poll_interval_s=0.25
+        control_poll_interval_s=0.25, update_summary=False,
     )
     progress.start("Verifying registered source for preset processing")
     source_stat = _verify_source(
@@ -702,7 +702,7 @@ def execute_registered_recipe(
             if (snapshot["settings"].get("preprocessing") or {}).get("correction_mode", "none") != "none" else 1,
             allow_insufficient_population=str(asset["kind"]) == "video",
         )
-    progress.total = count or None
+    progress.total = count
     pre = settings.get("preprocessing") or {}
     mode = pre.get("correction_mode", "none")
     window = int(pre.get("correction_window_size", 1)) if mode != "none" else 1
@@ -746,6 +746,17 @@ def execute_registered_recipe(
                 decoder = _input_decoder(prefix_checkpoint)
                 prior = products_repo.get_for_job_unit(
                     str(job["id"]), f"source-frame:{index}", project_id=project_id
+                )
+                frame_message = (
+                    f"Checking saved results for frame {index + 1}"
+                    if prior is not None else f"Applying preset {snapshot['name']} to frame {index + 1}"
+                )
+                progress.update(
+                    frame_count,
+                    current={"frame_index": index, "last_checkpoint_id": latest_checkpoint},
+                    secondary={"products": product_count},
+                    message=frame_message,
+                    reset_rate=frame_count == 0,
                 )
                 if prior is not None:
                     recorded = prior.get("result_metadata") or {}
@@ -982,14 +993,10 @@ def execute_registered_recipe(
     try:
         produced = produce_checkpoints()
         try:
-            for index, checkpoint_id, published_count in produced:
+            for _, checkpoint_id, published_count in produced:
                 frame_count += 1
                 product_count += published_count
                 latest_checkpoint = checkpoint_id
-                progress.update(
-                    frame_count, current={"frame_index": index, "checkpoint_id": latest_checkpoint},
-                    secondary={"products": product_count},
-                )
         finally:
             close = getattr(produced, "close", None)
             if close:
@@ -1066,7 +1073,10 @@ def execute_registered_recipe(
             outcome["ml_evidence"] = _ml_handoff_outcome(settings["ml_evidence"], handoff)
         else:
             outcome["ml_evidence"] = {"enabled": False, "status": "not_required"}
-        progress.finish(completed=frame_count, secondary={"products": product_count})
+        progress.finish(
+            completed=frame_count, secondary={"products": product_count},
+            message=f"Finished applying preset {snapshot['name']}",
+        )
         return outcome
     finally:
         # The frame iterator is closed in the nested publication loop.  This
@@ -1217,5 +1227,5 @@ def _execute_reused_analysis(job, context, progress, path, source_stat, service)
         outcome["ml_evidence"] = {"enabled": False, "status": "not_required"}
     if source_revision(path, str(body["asset"]["kind"])) != source_stat:
         raise ValueError("Registered source changed while its retained analysis was reused.")
-    progress.finish(completed=int(reuse["frame_count"]))
+    progress.finish(completed=int(reuse["frame_count"]), message="Reused retained ROI results")
     return outcome

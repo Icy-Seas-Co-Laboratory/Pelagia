@@ -2124,3 +2124,8 @@ updated columns. List, Thumbnails, Filmstrip and the job inspector present the
 activity summary and current worker message. Estimated frame throughput comes
 from durable worker samples. Browser coverage checks old column preferences,
 activity text, frame-rate visibility, and both progress sort directions.
+
+Preset jobs preserve their activity title as progress changes from source
+verification to a one-based frame number. The queue reconstructs the title
+from the frozen recipe for older jobs that stored verification text as their
+summary.

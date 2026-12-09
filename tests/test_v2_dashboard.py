@@ -573,6 +573,30 @@ def test_dashboard_inspection_redacts_worker_and_lease_authority(postgres_repo):
     assert "lease_token" not in serialized
 
 
+def test_dashboard_recovers_the_preset_activity_title_from_an_older_job(postgres_repo):
+    project = postgres_repo.create_project(f"dashboard-preset-title-{uuid4()}")
+    project_id = str(project["id"])
+    headers = _authorization(postgres_repo, project_id)
+    client = _client(postgres_repo)
+    job = postgres_repo.create_job(
+        PipelineStage.SEGMENT, project_id=project_id,
+        summary="Verifying registered source for preset processing",
+        payload={"registered_preset_recipe": {
+            "asset": {"filename": "sample.avi"}, "preset": {"name": "Survey preset"},
+        }},
+    )
+    postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id, summary="Export samples")
+
+    response = client.get("/v2/dashboard/activities?sort=summary&direction=asc", headers=headers)
+    assert response.status_code == 200, response.text
+    assert [item["summary"] for item in response.json()["items"]] == [
+        "Apply Survey preset to sample.avi", "Export samples",
+    ]
+    detail = client.get(f"/v2/dashboard/jobs/{job['id']}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["job"]["summary"] == "Apply Survey preset to sample.avi"
+
+
 def test_dashboard_activity_sort_is_global_and_cursor_is_bound_to_order(postgres_repo):
     project = postgres_repo.create_project(f"dashboard-sort-{uuid4()}")
     project_id = str(project["id"])

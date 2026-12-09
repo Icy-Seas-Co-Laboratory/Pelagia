@@ -191,7 +191,9 @@ Process also includes **Job Queue** beside Assets and Presets in the Browse rail
 It uses the shared operational queue, job inspector, event history and controls
 from Status. Keep Process navigation visible; finished and archived jobs are
 optional history filters. Show the activity summary and current worker message
-when available. Omit internal worker stage codes and stage filters. Progress is
+when available. Keep the preset and asset in the activity summary and put the
+current one-based frame number in the worker message. Omit internal worker
+stage codes and stage filters. Progress is
 sortable across the queue, with unreported percentages after measured values.
 Show estimated frames per second for current frame-based worker samples.
 Entity populations in the main pane should offer List,

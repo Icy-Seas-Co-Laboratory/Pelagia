@@ -70,13 +70,13 @@ test('Process Job Queue shares inspection, history and all three selection views
 	if (fixtureJobs.working) {
 		const working = table.locator(`tr[data-job-id="${fixtureJobs.working}"]`);
 		await expect(working).toContainText('≈ 12.5 frames/s');
-		await expect(working).toContainText('Dashboard one-percent fixture');
-		await expect(working).toContainText('Processing source frames');
+		await expect(working).toContainText('Apply Dashboard preset to');
+		await expect(working).toContainText('Applying preset Dashboard preset to frame 2');
 		await working.click();
 		const details = page.getByRole('region', { name: 'Job inspector' });
 		await expect(details).toContainText('≈ 12.5 frames/s');
-		await expect(details).toContainText('Dashboard one-percent fixture');
-		await expect(details).toContainText('Processing source frames');
+		await expect(details).toContainText('Apply Dashboard preset to');
+		await expect(details).toContainText('Applying preset Dashboard preset to frame 2');
 		const durable = details.locator('details').filter({ has: page.getByText('Durable job record', { exact: true }) });
 		await durable.locator('summary').click();
 		await expect(durable.locator('pre')).not.toContainText('"stage"');

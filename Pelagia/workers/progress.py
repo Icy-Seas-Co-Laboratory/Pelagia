@@ -41,6 +41,7 @@ class JobProgressReporter:
         emit_every: int = 25,
         emit_interval_s: float = 1.5,
         control_poll_interval_s: float = 0.0,
+        update_summary: bool = True,
     ) -> None:
         self.job = job
         self.context = context
@@ -51,6 +52,7 @@ class JobProgressReporter:
         self.emit_every = max(1, int(emit_every))
         self.emit_interval_s = max(0.1, float(emit_interval_s))
         self.control_poll_interval_s = max(0.0, float(control_poll_interval_s))
+        self.update_summary = update_summary
         self._last_control_at: float | None = None
         self._last_control: dict[str, Any] | None = None
         self.started_at = monotonic()
@@ -217,7 +219,7 @@ class JobProgressReporter:
             updated = update_job_progress(
                 job_id,
                 progress,
-                summary=message,
+                summary=message if self.update_summary else None,
                 log_message=None,
                 **self.claim_identity,
             )

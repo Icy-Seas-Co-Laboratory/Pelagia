@@ -331,7 +331,7 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
         # these stages and no scientific results are claimed or published.
         with repository.connect() as connection:
             asset = connection.execute(
-                f"SELECT id, run_id FROM {repository.schema}.raw_assets WHERE project_id = %s ORDER BY id LIMIT 1",
+                f"SELECT id, run_id, filename FROM {repository.schema}.raw_assets WHERE project_id = %s ORDER BY id LIMIT 1",
                 (project["id"],),
             ).fetchone()
             connection.execute(
@@ -345,7 +345,10 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
         )["id"]) for index in range(52)]
         working = repository.create_job(
             PipelineStage.PREPROCESS_FRAMES, **shared, status=JobStatus.WORKING,
-            summary="Dashboard one-percent fixture",
+            summary="Verifying registered source for preset processing",
+            payload={"registered_preset_recipe": {
+                "asset": {"filename": asset["filename"]}, "preset": {"name": "Dashboard preset"},
+            }},
         )
         failed = repository.create_job(
             PipelineStage.IO_EXPORT, **shared, status=JobStatus.FAILED,
@@ -358,7 +361,7 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
         with repository.connect() as connection:
             connection.execute(
                 f"UPDATE {repository.schema}.processing_jobs SET progress = %s::jsonb WHERE id = %s",
-                ('{"completed":1,"total":100,"total_known":true,"unit":"frames","stage":"preprocess_frames","phase":"preprocess_frames","message":"Processing source frames","rate_sample":{"completed_delta":1,"elapsed_seconds":0.08}}', working["id"]),
+                ('{"completed":1,"total":100,"total_known":true,"unit":"frames","stage":"preprocess_frames","phase":"processing","current":{"frame_index":1},"message":"Applying preset Dashboard preset to frame 2","rate_sample":{"completed_delta":1,"elapsed_seconds":0.08}}', working["id"]),
             )
             connection.execute(
                 f"UPDATE {repository.schema}.processing_jobs SET result = %s::jsonb WHERE id = %s",

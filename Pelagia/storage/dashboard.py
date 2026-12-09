@@ -34,10 +34,19 @@ class DashboardAssetConflict(ValueError):
     """A requested asset metadata transition is not valid for its durable state."""
 
 
+# Older preset workers overwrote the job summary with transient progress text.
+# Recover the original activity title from the frozen recipe for those rows.
+_JOB_ACTIVITY_SUMMARY = """COALESCE(
+    'Apply ' || NULLIF(payload #>> '{registered_preset_recipe,preset,name}', '') ||
+    ' to ' || NULLIF(payload #>> '{registered_preset_recipe,asset,filename}', ''),
+    summary
+)"""
+
+
 _SAFE_JOB_COLUMNS = """
     id, project_id, run_id, asset_id, stage::text, status::text, priority,
     attempt_count, max_attempts, available_at, failure_category,
-    submitted_by_user_id, submitted_by_username, summary, progress,
+    submitted_by_user_id, submitted_by_username, """ + _JOB_ACTIVITY_SUMMARY + """ AS summary, progress,
     control_reason, error_message, created_at, updated_at, started_at,
     finished_at, lease_expires_at, archived_at, archived_by_user_id,
     archived_by_username, archive_reason,
@@ -86,7 +95,7 @@ class DashboardRepository:
         if not 1 <= int(limit) <= 251:
             raise ValueError("Activity page size must be between 1 and 251.")
         sort_expressions = {
-            "summary": "COALESCE(NULLIF(btrim(job.summary), ''), job.id::text)",
+            "summary": f"COALESCE(NULLIF(btrim({_JOB_ACTIVITY_SUMMARY}), ''), job.id::text)",
             "stage": "job.stage::text",
             "status": "job.status::text",
             "asset": "COALESCE(asset.filename, job.asset_id::text, 'Not attributed')",
