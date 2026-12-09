@@ -231,7 +231,7 @@ def dashboard_activities(
     status: list[JobStatus] | None = Query(default=None),
     stage: list[PipelineStage] | None = Query(default=None),
     asset_id: UUID | None = None,
-    sort: Literal["summary", "stage", "status", "asset", "updated"] = "updated",
+    sort: Literal["summary", "stage", "status", "asset", "progress", "updated"] = "updated",
     direction: Literal["asc", "desc"] = "desc",
 ) -> dict[str, Any]:
     auth = require_project_read(request)

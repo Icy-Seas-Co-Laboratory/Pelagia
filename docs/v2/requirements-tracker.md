@@ -1641,3 +1641,11 @@ Process shows a compact count and Preview run action. The dialog pages the
 selected asset list, supports removal and clearing, and queues the selected
 preset revision. Matching selections continue to freeze on the server after
 queueing. Per-asset exclusions carry through to that operation.
+
+### Job Queue activity and progress — December 9, 2026
+
+Job Queue and Status activity show the job summary and the current worker
+message when available. Worker stage codes and the stage filter are absent
+from the queue UI. Frame jobs report estimated throughput when the worker
+has a current rate sample. Progress sorts across the server-paged activity
+list, with unreported percentages last in either direction.

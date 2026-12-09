@@ -42,6 +42,11 @@ test('Process Job Queue shares inspection, history and all three selection views
 		const key = 'pelagia-e2e-document-loads';
 		sessionStorage.setItem(key, String(Number(sessionStorage.getItem(key) ?? '0') + 1));
 	});
+	await page.addInitScript(() => {
+		localStorage.setItem('pelagia.table.status.activities.v1', JSON.stringify({
+			columns: ['summary', 'stage', 'status', 'asset', 'progress', 'updated'], sort: 'stage', direction: 'desc',
+		}));
+	});
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Process', exact: true }).click();
@@ -55,7 +60,28 @@ test('Process Job Queue shares inspection, history and all three selection views
 	const table = page.getByRole('table', { name: 'Queue activity', exact: true });
 	const rows = table.locator('tr[data-job-id]');
 	await expect(rows.first()).toBeVisible();
-	const fixtureJobs = JSON.parse(process.env.PELAGIA_REVIEW_DASHBOARD_JOBS ?? '{}') as {queued?: string[]};
+	await expect(page.getByLabel('Stage filter', { exact: true })).toHaveCount(0);
+	await expect(table.getByRole('columnheader', { name: 'Stage', exact: true })).toHaveCount(0);
+	await expect(table.getByRole('columnheader')).toHaveCount(5);
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
+	await expect(page.getByRole('checkbox', { name: 'Stage', exact: true })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	const fixtureJobs = JSON.parse(process.env.PELAGIA_REVIEW_DASHBOARD_JOBS ?? '{}') as { queued?: string[]; working?: string };
+	if (fixtureJobs.working) {
+		const working = table.locator(`tr[data-job-id="${fixtureJobs.working}"]`);
+		await expect(working).toContainText('≈ 12.5 frames/s');
+		await expect(working).toContainText('Dashboard one-percent fixture');
+		await expect(working).toContainText('Processing source frames');
+		await working.click();
+		const details = page.getByRole('region', { name: 'Job inspector' });
+		await expect(details).toContainText('≈ 12.5 frames/s');
+		await expect(details).toContainText('Dashboard one-percent fixture');
+		await expect(details).toContainText('Processing source frames');
+		const durable = details.locator('details').filter({ has: page.getByText('Durable job record', { exact: true }) });
+		await durable.locator('summary').click();
+		await expect(durable.locator('pre')).not.toContainText('"stage"');
+		await expect(durable.locator('pre')).not.toContainText('preprocess_frames');
+	}
 	const candidate = fixtureJobs.queued?.at(-1);
 	const id = candidate ?? await rows.first().getAttribute('data-job-id');
 	const row = table.locator(`tr[data-job-id="${id}"]`);
@@ -73,6 +99,8 @@ test('Process Job Queue shares inspection, history and all three selection views
 	await expect(card).toHaveAttribute('aria-pressed', 'true');
 	await card.scrollIntoViewIfNeeded();
 	await expect(card.getByRole('img')).toBeVisible();
+	await expect(card).not.toContainText('frames/s');
+	if (fixtureJobs.working) await expect(cards.locator(`button[data-job-id="${fixtureJobs.working}"]`)).toContainText('≈ 12.5 frames/s');
 	expect((await card.boundingBox())!.height).toBeGreaterThan(220);
 	expect((await card.getByRole('img').boundingBox())!.height).toBeGreaterThan(150);
 	await capture(page, 'process-queue-thumbnails-light-1440x900');
@@ -143,6 +171,42 @@ test('Status asset and collection views retain focus when changing renderer', as
 	await expect(page.getByRole('table', { name: 'Collection stage progress' }).locator('tr.focused')).toHaveCount(1);
 });
 
+test('Job Queue sorts by progress and displays rates only for active frame work', async ({ page }) => {
+	const encoded = process.env.PELAGIA_REVIEW_DASHBOARD_JOBS;
+	test.skip(!encoded, 'Requires the dashboard fixture.');
+	const { working } = JSON.parse(encoded!) as { working: string };
+	await signIn(page);
+	await page.goto(`/projects/${project}/process/queue`);
+	const table = page.getByRole('table', { name: 'Queue activity', exact: true });
+	const rows = table.locator('tbody tr[data-job-id]');
+	const header = table.getByRole('columnheader', { name: /^Progress/ });
+	for (const direction of ['asc', 'desc']) {
+		const sorted = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return url.pathname.endsWith('/v2/dashboard/activities') && url.searchParams.get('sort') === 'progress' && url.searchParams.get('direction') === direction;
+		});
+		await header.getByRole('button').click();
+		expect((await sorted).ok()).toBeTruthy();
+		await expect(header).toHaveAttribute('aria-sort', direction === 'asc' ? 'ascending' : 'descending');
+		await expect(rows.first()).toHaveAttribute('data-job-id', working);
+	}
+	await expect(rows.first()).toContainText('1% · ≈ 12.5 frames/s');
+	await rows.first().click();
+	const inspector = page.getByRole('region', { name: 'Job inspector' });
+	await expect(inspector).toContainText('≈ 12.5 frames/s');
+	await page.route('**/api/v2/dashboard/activities?**', async (route) => {
+		const response = await route.fetch();
+		const result = await response.json();
+		const job = result.items.find((item: { id: string }) => item.id === working);
+		job.progress.unit = 'observations';
+		await route.fulfill({ response, json: result });
+	});
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await expect(rows.first()).toContainText('1%');
+	await expect(rows.first()).not.toContainText('frames/s');
+	await expect(inspector).not.toContainText('Processing rate');
+});
+
 test('Status is the project landing workspace with bounded activity and progress views', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
@@ -165,6 +229,9 @@ test('Status is the project landing workspace with bounded activity and progress
 	const assetTable = page.getByRole('table', { name: 'Asset stage progress' });
 	await expect(assetTable).toBeVisible();
 	await expect(assetTable).toContainText('microscopy');
+	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
+	await page.getByRole('checkbox', { name: 'Assets', exact: true }).check();
+	await page.keyboard.press('Escape');
 	const countSort = page.waitForResponse((response) => {
 		const url = new URL(response.url());
 		return url.pathname.endsWith('/v2/dashboard/progress') && url.searchParams.get('group_by') === 'asset' && url.searchParams.get('sort') === 'count' && url.searchParams.get('direction') === 'asc';
@@ -217,8 +284,8 @@ test('Status controls real queued jobs and preserves archived history', async ({
 	await expect(row(queued)).toContainText('paused');
 	await inspector.getByRole('button', { name: 'Resume', exact: true }).click();
 	await expect(row(queued)).toContainText('Waiting');
-	page.once('dialog', (dialog) => dialog.accept());
 	await inspector.getByRole('button', { name: 'Request stop', exact: true }).click();
+	await page.getByRole('dialog', { name: 'Confirm action' }).getByRole('button', { name: 'Continue', exact: true }).click();
 	await expect(row(queued)).toContainText('cancelled');
 	await inspector.getByRole('button', { name: 'Archive', exact: true }).click();
 	await expect(row(queued)).toHaveCount(0);
@@ -233,12 +300,12 @@ test('Status controls real queued jobs and preserves archived history', async ({
 	await expect(row(queued)).toContainText('Waiting');
 	await expect(inspector).toContainText('job.unarchived');
 
-	// Stage filtering and Queue use actual enum values, not display labels or
-	// pause-request flags. Table sort and sticky ranges do not mutate jobs.
-	await page.getByLabel('Stage filter', { exact: true }).selectOption('classify');
+	// Queue only shows active and waiting jobs. Sticky selection works across pages.
+	await page.getByRole('button', { name: 'Queue', exact: true }).click();
 	await expect(table.locator('tbody tr[data-job-id]')).toHaveCount(50);
-	const first = table.locator('tbody tr[data-job-id]').nth(0);
-	const second = table.locator('tbody tr[data-job-id]').nth(1);
+	await expect(row(fixtures.failed)).toHaveCount(0);
+	const first = row(fixtures.queued.at(-2)!);
+	const second = row(fixtures.queued.at(-3)!);
 	await first.click();
 	await second.click({ modifiers: ['Shift'] });
 	const selected = page.getByLabel('Selected job actions', { exact: true });
@@ -248,7 +315,7 @@ test('Status controls real queued jobs and preserves archived history', async ({
 	await selected.getByRole('button', { name: 'Resume selected', exact: true }).click();
 	await expect(page.getByText('2 jobs resumed.', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Load next activity page', exact: true }).click();
-	await expect(table.locator('tbody tr[data-job-id]')).toHaveCount(52);
+	await expect(table.locator('tbody tr[data-job-id]')).toHaveCount(process.env.PELAGIA_REVIEW_QUEUE_FAILURES === '1' ? 56 : 53);
 	await expect(page.getByText(/Automatic refresh is held while additional pages/)).toBeVisible();
 	await expect(selected).toContainText('2 selected');
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -289,7 +356,7 @@ test('Status marks completed source-count warnings without calling them failures
 	await capture(page, 'status-source-warning-dark-390x820');
 });
 
-test('Status keeps failed and superseded refreshes from inventing empty or wrong-stage results', async ({ page }) => {
+test('Status keeps failed and superseded refreshes from inventing empty or results from the wrong job view', async ({ page }) => {
 	test.skip(!process.env.PELAGIA_REVIEW_DASHBOARD_JOBS, 'Requires the dashboard fixture.');
 	await signIn(page);
 	const rows = page.getByRole('table', { name: 'Queue activity' }).locator('tbody tr[data-job-id]');
@@ -301,23 +368,26 @@ test('Status keeps failed and superseded refreshes from inventing empty or wrong
 	await page.unroute('**/api/v2/dashboard/overview');
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
 	await expect(page.getByRole('alert')).toHaveCount(0);
+	const fixtures = JSON.parse(process.env.PELAGIA_REVIEW_DASHBOARD_JOBS!) as { failed: string };
 	await page.route('**/api/v2/dashboard/activities?**', async (route) => {
-		if (new URL(route.request().url()).searchParams.get('stage') !== 'classify') return route.continue();
+		if (new URL(route.request().url()).searchParams.has('status')) return route.continue();
 		const response = await route.fetch();
-		await new Promise((resolve) => setTimeout(resolve, 250));
+		await new Promise((resolve) => setTimeout(resolve, 350));
 		try { await route.fulfill({ response }); } catch { /* The superseded request may already be aborted. */ }
 	});
-	const oldRequest = page.waitForRequest((request) => request.url().includes('/v2/dashboard/activities?') && new URL(request.url()).searchParams.get('stage') === 'classify');
-	await page.getByLabel('Stage filter', { exact: true }).selectOption('classify');
+	const oldRequest = page.waitForRequest((request) => request.url().includes('/v2/dashboard/activities?') && !new URL(request.url()).searchParams.has('status'));
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
 	await oldRequest;
-	await page.getByLabel('Stage filter', { exact: true }).selectOption('preprocess_frames');
-	const preprocessingRows = process.env.PELAGIA_REVIEW_QUEUE_FAILURES === '1' ? 3 : 1;
-	await expect(rows).toHaveCount(preprocessingRows);
-	await expect(rows.first()).toContainText('preprocess frames');
-	await page.waitForTimeout(350);
-	await expect(rows).toHaveCount(preprocessingRows);
-	await expect(rows.filter({ hasText: 'classify' })).toHaveCount(0);
-	await expect(rows.first()).toContainText('preprocess frames');
+	const next = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return url.pathname.endsWith('/v2/dashboard/activities') && url.searchParams.getAll('status').includes('working') && response.ok();
+	});
+	await page.getByRole('button', { name: 'Queue', exact: true }).click();
+	await next;
+	await page.waitForTimeout(450);
+	await expect(rows).toHaveCount(50);
+	await expect(rows.filter({ has: page.getByText('Dashboard failed fixture', { exact: true }) })).toHaveCount(0);
+	await expect(page.locator(`tr[data-job-id="${fixtures.failed}"]`)).toHaveCount(0);
 });
 
 test('Status is readable by viewers while operational controls remain protected', async ({ page }) => {

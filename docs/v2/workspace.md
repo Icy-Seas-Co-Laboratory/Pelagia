@@ -825,18 +825,23 @@ Only terminal jobs can be archived; restore before retrying. Archive history
 retains authenticated actors and reasons, and never deletes products or jobs.
 Historical failure totals remain recorded after archival.
 
-Tables have configurable columns and sorting scoped to loaded pages. Data pages
-are bounded server-side; Load next page appends records without losing selection.
+Tables have configurable columns. Job activity sorting applies across all
+matching jobs. Data pages are bounded server-side, and Load next page appends
+records while preserving selection.
 
 **Process → Job Queue** opens the same project queue and detailed job inspector
 inside the Process workspace. Assets, Presets and Job Queue share the Browse
 navigation. Include finished jobs to inspect completed/failed history, then Include
 archived jobs when needed. Permissions and job controls are identical to Status.
+Activity shows the job summary and any current worker message. Choose the
+**Progress** column header to sort by completion percentage. Unreported
+percentages appear last in both directions. Active frame-based jobs show an
+estimated processing rate in frames per second when a fresh sample is available.
 
 Activity, queue, asset progress and collection progress offer **List**, **Thumbnails**
 and **Filmstrip**. Sorting, focus, sticky job selection and inspector state remain
 shared when changing views. Cards show original first source frames where available;
-unattributed jobs show stage/progress schematics, and collections show asset counts
+unattributed jobs show reported progress, and collections show asset counts
 and recorded stage coverage. View changes do not queue processing or model inference.
 
 Automatic refresh holds while additional pages are open; Refresh returns to the

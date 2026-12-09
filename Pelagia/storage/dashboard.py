@@ -73,6 +73,7 @@ class DashboardRepository:
         project_id: UUID | str,
         limit: int,
         after_sort_value: Any | None = None,
+        after_sort_is_null: bool = False,
         after_id: UUID | str | None = None,
         include_archived: bool = False,
         statuses: Sequence[str] = (),
@@ -85,10 +86,39 @@ class DashboardRepository:
         if not 1 <= int(limit) <= 251:
             raise ValueError("Activity page size must be between 1 and 251.")
         sort_expressions = {
-            "summary": "COALESCE(job.summary, job.stage::text, job.id::text)",
+            "summary": "COALESCE(NULLIF(btrim(job.summary), ''), job.id::text)",
             "stage": "job.stage::text",
             "status": "job.status::text",
             "asset": "COALESCE(asset.filename, job.asset_id::text, 'Not attributed')",
+            # This deliberately mirrors queue_status.normalize_job(): counters
+            # from a prior attempt and unknown/unreported totals do not claim a
+            # percentage.  A NULL value is sorted after known progress in both
+            # directions, rather than inventing a zero-percent value.
+            "progress": """
+                CASE
+                    WHEN jsonb_typeof(job.progress) = 'object'
+                     -- Queued/retry and dependency-wait states are displayed as
+                     -- waiting, rather than as an in-progress percentage.
+                     AND job.status::text <> 'queued'
+                     AND job.control_reason IS DISTINCT FROM 'dependency_wait:oracle_builder'
+                     AND (job.progress->>'attempt_count' IS NULL
+                          OR (CASE WHEN job.progress->>'attempt_count' ~ '^-?[0-9]+$'
+                                   THEN (job.progress->>'attempt_count')::numeric END
+                              = job.attempt_count::numeric))
+                     AND (CASE WHEN job.progress->>'total' ~ '^-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$'
+                               THEN (job.progress->>'total')::numeric END) > 0
+                     AND (job.progress->'total_known' = 'true'::jsonb
+                          OR (NOT job.progress ? 'total_known'
+                              AND (CASE WHEN job.progress->>'total' ~ '^-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$'
+                                        THEN (job.progress->>'total')::numeric END) > 0))
+                    THEN LEAST(100.0, GREATEST(0.0,
+                        (CASE WHEN job.progress->>'completed' ~ '^-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$'
+                              THEN (job.progress->>'completed')::numeric ELSE 0.0 END)
+                        / (CASE WHEN job.progress->>'total' ~ '^-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$'
+                                  THEN (job.progress->>'total')::numeric END) * 100.0
+                    ))
+                END
+            """,
             "updated": "job.updated_at",
         }
         if sort not in sort_expressions:
@@ -112,10 +142,21 @@ class DashboardRepository:
             clauses.append("job.asset_id = %s")
             params.append(_uuid(asset_id, name="asset_id"))
         if after_sort_value is not None or after_id is not None:
-            if after_sort_value is None or after_id is None:
+            if after_id is None:
                 raise ValueError("Activity cursor value and id must be supplied together.")
-            clauses.append(f"({sort_expression}, job.id) {comparison} (%s, %s)")
-            params.extend([after_sort_value, _uuid(after_id, name="after_id")])
+            after_uuid = _uuid(after_id, name="after_id")
+            if after_sort_is_null:
+                clauses.append(f"{sort_expression} IS NULL AND job.id {comparison} %s")
+                params.append(after_uuid)
+            else:
+                # NULL values always form the final group, independent of sort
+                # direction.  Include that group after all remaining known
+                # values so keyset pagination cannot skip unknown progress.
+                clauses.append(
+                    f"({sort_expression} IS NULL OR "
+                    f"({sort_expression} IS NOT NULL AND ({sort_expression}, job.id) {comparison} (%s, %s)))"
+                )
+                params.extend([after_sort_value, after_uuid])
         params.append(int(limit))
         with self.repository.connect() as connection, connection.cursor() as cursor:
             cursor.execute(
@@ -129,7 +170,8 @@ class DashboardRepository:
                     LIMIT 1
                 ) asset ON TRUE
                 WHERE {' AND '.join(clauses)}
-                ORDER BY {sort_expression} {sql_direction}, job.id {sql_direction} LIMIT %s""",
+                ORDER BY {sort_expression} {sql_direction} NULLS LAST,
+                         job.id {sql_direction} LIMIT %s""",
                 tuple(params),
             )
             return cursor.fetchall()

@@ -13288,6 +13288,7 @@
                 "stage",
                 "status",
                 "asset",
+                "progress",
                 "updated"
               ],
               "title": "Sort",

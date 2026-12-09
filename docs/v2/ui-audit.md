@@ -2116,3 +2116,11 @@ queueing the edited set and reopening run status. Desktop and 390-pixel
 captures covered light and dark themes with registered assets. The existing
 Processing tests also exercised the pinned Production revision and navigation
 from the run status dialog to recorded products.
+
+### Job Queue activity and progress — December 9, 2026
+
+The shared Process and Status queue uses activity, status, asset, progress and
+updated columns. List, Thumbnails, Filmstrip and the job inspector present the
+activity summary and current worker message. Estimated frame throughput comes
+from durable worker samples. Browser coverage checks old column preferences,
+activity text, frame-rate visibility, and both progress sort directions.

@@ -190,7 +190,11 @@ The center header is compact and contains the Gallery/List/Filmstrip selector. R
 Process also includes **Job Queue** beside Assets and Presets in the Browse rail.
 It uses the shared operational queue, job inspector, event history and controls
 from Status. Keep Process navigation visible; finished and archived jobs are
-optional history filters. Entity populations in the main pane should offer List,
+optional history filters. Show the activity summary and current worker message
+when available. Omit internal worker stage codes and stage filters. Progress is
+sortable across the queue, with unreported percentages after measured values.
+Show estimated frames per second for current frame-based worker samples.
+Entity populations in the main pane should offer List,
 Thumbnails and Filmstrip where meaningful. All renderers share the same records,
 sorting, focus, sticky selection and inspector. Job cards show source previews
 when attributable, otherwise a stage/progress schematic; collection cards show

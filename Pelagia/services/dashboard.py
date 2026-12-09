@@ -7,6 +7,7 @@ import json
 import math
 import re
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
 from ..domain import PipelineStage
@@ -79,7 +80,12 @@ def _iso(value: Any) -> str:
 
 
 def _cursor_json_value(value: Any) -> Any:
-    return _iso(value) if isinstance(value, datetime) else value
+    if isinstance(value, datetime):
+        return _iso(value)
+    # PostgreSQL returns the computed progress sort key as Decimal.  Preserve
+    # its value exactly through the opaque cursor; PostgreSQL will coerce the
+    # string parameter back to numeric for the following keyset comparison.
+    return str(value) if isinstance(value, Decimal) else value
 
 
 def _state(row: Mapping[str, Any]) -> str:
@@ -291,13 +297,30 @@ class DashboardService:
         decoded = _decode_cursor(cursor, "activities")
         after_value = None
         after_id = None
+        after_sort_is_null = False
         if decoded:
             try:
                 if decoded.get("sort") != sort or decoded.get("direction") != direction:
                     raise ValueError("Activity cursor sort does not match this request.")
                 after_value = decoded["value"]
+                # Progress is allowed to be unknown.  Keep an explicit marker
+                # so a cursor after the known rows can page through the final
+                # unknown-progress group without treating it as malformed.
+                after_sort_is_null = bool(decoded.get("value_is_null", after_value is None))
+                if after_sort_is_null != (after_value is None):
+                    raise ValueError("Invalid activity cursor.")
                 if sort == "updated":
                     after_value = datetime.fromisoformat(str(after_value).replace("Z", "+00:00"))
+                elif sort == "progress" and not after_sort_is_null:
+                    try:
+                        progress_value = Decimal(str(after_value))
+                    except (InvalidOperation, ValueError) as exc:
+                        raise ValueError("Invalid activity progress cursor.") from exc
+                    if not progress_value.is_finite() or not 0 <= progress_value <= 100:
+                        raise ValueError("Invalid activity progress cursor.")
+                    # Keep a text representation so PostgreSQL receives a
+                    # precise numeric parameter, not a binary float.
+                    after_value = str(progress_value)
                 after_id = decoded["id"]
             except (KeyError, ValueError) as exc:
                 raise ValueError("Invalid activity cursor.") from exc
@@ -305,6 +328,7 @@ class DashboardService:
             project_id=project_id,
             limit=limit + 1,
             after_sort_value=after_value,
+            after_sort_is_null=after_sort_is_null,
             after_id=after_id,
             sort=sort,
             direction=direction,
@@ -332,6 +356,7 @@ class DashboardService:
                     "sort": sort,
                     "direction": direction,
                     "value": _cursor_json_value(items[-1]["dashboard_sort_value"]),
+                    "value_is_null": items[-1]["dashboard_sort_value"] is None,
                     "id": str(items[-1]["id"]),
                 },
             )

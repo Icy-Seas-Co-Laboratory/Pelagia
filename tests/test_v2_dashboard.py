@@ -12,6 +12,7 @@ from Pelagia.api.routes.jobs import router as jobs_router
 from Pelagia.api.routes.v2 import router as v2_router
 from Pelagia.domain import PipelineStage
 from Pelagia.services.context import AppContext
+from Pelagia.services.dashboard import _encode_cursor
 from Pelagia.storage.dashboard import DashboardJobConflict, DashboardRepository
 from test_postgres import postgres_repo  # noqa: F401 -- isolated PostgreSQL schema
 
@@ -623,6 +624,122 @@ def test_dashboard_activity_sort_is_global_and_cursor_is_bound_to_order(postgres
         },
     ).json()
     assert {row["id"] for row in [*tied_first["items"], *tied_second["items"]]} == set(job_ids)
+
+
+def test_dashboard_activity_progress_sort_pages_known_then_unknown(postgres_repo):
+    project = postgres_repo.create_project(f"dashboard-activity-progress-{uuid4()}")
+    project_id = str(project["id"])
+    headers = _authorization(postgres_repo, project_id)
+    client = _client(postgres_repo)
+    jobs = {
+        name: postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id, summary=name)
+        for name in ("five", "half", "complete", "unknown", "stale-attempt")
+    }
+    progress = {
+        "five": {"total": 20, "completed": 1, "total_known": True, "attempt_count": 0},
+        "half": {"total": 20, "completed": 10, "total_known": True, "attempt_count": 0},
+        "complete": {"total": 20, "completed": 99, "total_known": True, "attempt_count": 0},
+        # No total must remain unknown rather than being placed with 0% work.
+        "unknown": {"completed": 0, "attempt_count": 0},
+        # This is durable progress from an earlier attempt and normalize_job()
+        # intentionally hides it from the current job's percentage.
+        "stale-attempt": {"total": 20, "completed": 19, "total_known": True, "attempt_count": 0},
+    }
+    with postgres_repo.connect() as connection:
+        for name, job in jobs.items():
+            connection.execute(
+                f"""UPDATE {postgres_repo.schema}.processing_jobs
+                SET progress=%s::jsonb, attempt_count=%s, status='working', updated_at=NOW()
+                WHERE id=%s""",
+                (json.dumps(progress[name]), 1 if name == "stale-attempt" else 0, job["id"]),
+            )
+        connection.commit()
+
+    first = client.get(
+        "/v2/dashboard/activities",
+        headers=headers,
+        params={"sort": "progress", "direction": "asc", "limit": 2},
+    )
+    assert first.status_code == 200, first.text
+    assert [row["summary"] for row in first.json()["items"]] == ["five", "half"]
+    assert [row["progress"]["percent"] for row in first.json()["items"]] == [5.0, 50.0]
+
+    second = client.get(
+        "/v2/dashboard/activities",
+        headers=headers,
+        params={"sort": "progress", "direction": "asc", "limit": 2,
+                "cursor": first.json()["next_cursor"]},
+    )
+    assert second.json()["items"][0]["summary"] == "complete"
+    assert second.json()["items"][1]["progress"]["percent"] is None
+    third = client.get(
+        "/v2/dashboard/activities",
+        headers=headers,
+        params={"sort": "progress", "direction": "asc", "limit": 2,
+                "cursor": second.json()["next_cursor"]},
+    )
+    assert {row["summary"] for row in [*second.json()["items"][1:], *third.json()["items"]]} == {
+        "unknown", "stale-attempt"
+    }
+    assert third.json()["items"][0]["progress"]["percent"] is None
+    unknown_rows = [*second.json()["items"][1:], *third.json()["items"]]
+    assert next(row for row in unknown_rows if row["summary"] == "stale-attempt")["progress"]["percent"] is None
+
+    descending = client.get(
+        "/v2/dashboard/activities",
+        headers=headers,
+        params={"sort": "progress", "direction": "desc", "limit": 5},
+    )
+    assert [row["summary"] for row in descending.json()["items"][:3]] == ["complete", "half", "five"]
+    assert {row["summary"] for row in descending.json()["items"][3:]} == {"unknown", "stale-attempt"}
+
+
+def test_dashboard_activity_progress_sort_treats_waiting_counters_as_unknown(postgres_repo):
+    project = postgres_repo.create_project(f"dashboard-activity-waiting-{uuid4()}")
+    project_id = str(project["id"])
+    headers = _authorization(postgres_repo, project_id)
+    client = _client(postgres_repo)
+    active = postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id, summary="active")
+    queued = postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id, summary="queued")
+    oracle_wait = postgres_repo.create_job(PipelineStage.SEGMENT, project_id=project_id, summary="oracle")
+    with postgres_repo.connect() as connection:
+        for job, status, reason in (
+            (active, "working", None),
+            (queued, "queued", None),
+            (oracle_wait, "working", "dependency_wait:oracle_builder"),
+        ):
+            connection.execute(
+                f"""UPDATE {postgres_repo.schema}.processing_jobs
+                SET progress=%s::jsonb, status=%s, control_reason=%s, updated_at=NOW()
+                WHERE id=%s""",
+                (json.dumps({"total": 10, "completed": 5, "total_known": True, "attempt_count": 0}),
+                 status, reason, job["id"]),
+            )
+        connection.commit()
+    response = client.get(
+        "/v2/dashboard/activities",
+        headers=headers,
+        params={"sort": "progress", "direction": "asc", "limit": 3},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0]["summary"] == "active"
+    assert {row["summary"] for row in response.json()["items"][1:]} == {"queued", "oracle"}
+
+
+def test_dashboard_activity_progress_cursor_rejects_non_finite_value(postgres_repo):
+    project = postgres_repo.create_project(f"dashboard-activity-cursor-{uuid4()}")
+    headers = _authorization(postgres_repo, project["id"])
+    client = _client(postgres_repo)
+    cursor = _encode_cursor("activities", {
+        "sort": "progress", "direction": "asc", "value": "NaN",
+        "value_is_null": False, "id": str(uuid4()),
+    })
+    response = client.get(
+        "/v2/dashboard/activities",
+        headers=headers,
+        params={"sort": "progress", "direction": "asc", "cursor": cursor},
+    )
+    assert response.status_code == 422
 
 
 def test_dashboard_progress_sort_precedes_limit_and_cursor_binds_sort(postgres_repo):

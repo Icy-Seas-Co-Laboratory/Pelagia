@@ -341,7 +341,7 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
             connection.commit()
         shared = {"project_id": str(project["id"]), "asset_id": str(asset["id"]), "run_id": str(asset["run_id"])}
         queued = [str(repository.create_job(
-            PipelineStage.CLASSIFY, **shared, summary=f"Dashboard queue fixture {index}",
+            PipelineStage.PREPROCESS_FRAMES, **shared, summary=f"Dashboard queue fixture {index}",
         )["id"]) for index in range(52)]
         working = repository.create_job(
             PipelineStage.PREPROCESS_FRAMES, **shared, status=JobStatus.WORKING,
@@ -358,7 +358,7 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
         with repository.connect() as connection:
             connection.execute(
                 f"UPDATE {repository.schema}.processing_jobs SET progress = %s::jsonb WHERE id = %s",
-                ('{"completed":1,"total":100,"total_known":true,"unit":"frames"}', working["id"]),
+                ('{"completed":1,"total":100,"total_known":true,"unit":"frames","stage":"preprocess_frames","phase":"preprocess_frames","message":"Processing source frames","rate_sample":{"completed_delta":1,"elapsed_seconds":0.08}}', working["id"]),
             )
             connection.execute(
                 f"UPDATE {repository.schema}.processing_jobs SET result = %s::jsonb WHERE id = %s",

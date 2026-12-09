@@ -83,9 +83,9 @@ test('register a source and review a completed refinement', async ({ page }) => 
 	const unstaged = page.getByRole('button', { name: 'sequence', exact: true });
 	await unstaged.dblclick();
 	await page.getByRole('button', { name: 'Preview run', exact: true }).click();
-	const preview = page.getByRole('dialog', { name: 'Preview run' });
-	await expect(preview.getByRole('button', { name: 'Queue run', exact: true })).toBeDisabled();
-	await preview.getByRole('button', { name: 'Close', exact: true }).click();
+	const runPreview = page.getByRole('dialog', { name: 'Preview run' });
+	await expect(runPreview.getByRole('button', { name: 'Queue run', exact: true })).toBeDisabled();
+	await runPreview.getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'Prepare source assets', exact: true })).toHaveCount(0);
 	await page.goto(`/projects/${process.env.PELAGIA_BETA_PROJECT_KEY}/process?run=${process.env.PELAGIA_BETA_COMPLETED_RUN_ID}`);
 	await expect(page.getByText('All generation metadata is complete and every job succeeded.')).toBeVisible();

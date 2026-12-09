@@ -7200,7 +7200,7 @@ export interface operations {
                 status?: components["schemas"]["JobStatus"][] | null;
                 stage?: components["schemas"]["PipelineStage"][] | null;
                 asset_id?: string | null;
-                sort?: "summary" | "stage" | "status" | "asset" | "updated";
+                sort?: "summary" | "stage" | "status" | "asset" | "progress" | "updated";
                 direction?: "asc" | "desc";
             };
             header?: never;
