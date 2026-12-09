@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import { PelagiaApiError, type Schema } from '@pelagia/api-client';
-	import { newRequestId } from '../request-id';
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import { importState, saveImportState, pathSignature, completeSourceContext, importLedgerKey, defaultImportConcurrency, runImportWorkers, type QueuedImportPath, type ImportItem, type SourceContext, type ImportPreview, type ImportResult, type SourceDuplicate } from './selection';
 	import { formatSourcePolarity } from '../source-polarity';

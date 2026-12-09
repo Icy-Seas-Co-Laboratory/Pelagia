@@ -3,6 +3,7 @@
  const operations = new WeakMap<object, string>();
 </script>
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
  import { onDestroy, untrack } from 'svelte';
  import { getWorkspace } from '#lib/workspace.svelte';
  export type PopulationSelection = { mode: 'explicit'; asset_ids: string[] } | { mode: 'matching'; query: { search?: string; kind?: string; preferred_only?: boolean }; exclude_ids: string[]; include_ids?: string[] };
@@ -38,7 +39,7 @@
  }
  async function preview(operation: 'prepare' | 'refine' | 'preset') {
   const client = workspace.client; if (!client || !assetsOpen) return;
-  stop(); intent = { operation, selection: JSON.parse(JSON.stringify(selection)), policy, request_id: crypto.randomUUID(), ...(operation === 'preset' && presetRevisionId ? { preset_revision_id: presetRevisionId } : {}) };
+  stop(); intent = { operation, selection: JSON.parse(JSON.stringify(selection)), policy, request_id: newRequestId(), ...(operation === 'preset' && presetRevisionId ? { preset_revision_id: presetRevisionId } : {}) };
   const captured = intent; plan = null; error = ''; busy = true; dialog?.showModal();
   controller = new AbortController(); const signal = AbortSignal.any([workspace.signal, controller.signal]);
   try { const next = await client.request<Plan>('/v2/processing-populations/preview', { method: 'POST', signal, body: JSON.stringify({ operation: captured.operation, selection: captured.selection, policy: captured.policy, ...(captured.preset_revision_id ? { preset_revision_id: captured.preset_revision_id } : {}) }) });

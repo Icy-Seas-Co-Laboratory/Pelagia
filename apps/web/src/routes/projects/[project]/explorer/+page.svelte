@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { appPath } from '#lib/app-path';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { confirmAction } from '../../../../lib/confirmation';
@@ -167,7 +168,7 @@
 
 	function plain<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 	function message(reason: unknown): string { return reason instanceof Error ? reason.message : 'Explorer could not complete that request.'; }
-	function newId(): string { return `configuration-${crypto.randomUUID()}`; }
+	function newId(): string { return `configuration-${newRequestId()}`; }
 	function currentAuthorityIdentity(): ExplorerAuthorityIdentity | null {
 		const userId = workspace.user?.id; const projectId = workspace.project?.id ?? workspace.project?.project_key;
 		return userId && projectId ? { server: workspace.server, userId, projectId } : null;
@@ -648,7 +649,7 @@
 		presetPickerOpen = false;
 		selectConfig(next.id);
 	}
-	onMount(() => { const authority = captureRouteAuthority(); if (!authority) return; routeAuthority = authority; restore(authority); if (!runtimeSessionId) runtimeSessionId = crypto.randomUUID(); void loadFoundation(); });
+	onMount(() => { const authority = captureRouteAuthority(); if (!authority) return; routeAuthority = authority; restore(authority); if (!runtimeSessionId) runtimeSessionId = newRequestId(); void loadFoundation(); });
 	onDestroy(() => { persist(routeAuthority); lifetime.abort(); assetController?.abort(); sourceController?.abort(); previewController?.abort(); if (debounceTimer) clearTimeout(debounceTimer); });
 	$effect(() => {
 		const context = automaticPreviewContext();

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { onDestroy } from 'svelte';
 	import type { PelagiaClient } from '@pelagia/api-client';
 	import EvidenceResults from './EvidenceResults.svelte';
@@ -109,7 +110,7 @@
 		if (!requestBody || !selectedModel || disabled || running) return;
 		runController?.abort();
 		const controller = runController = new AbortController();
-		const requestId = crypto.randomUUID();
+		const requestId = newRequestId();
 		const expectedIdentity = identityKey;
 		const expectedModel = selectedModel;
 		runningIdentity = expectedIdentity;

@@ -1,3 +1,4 @@
+import { newRequestId } from '@pelagia/desktop-ui/request-id';
 import type { Schema } from '@pelagia/api-client';
 
 export type PlotTransform = 'linear' | 'log10' | 'sqrt' | 'reciprocal';
@@ -24,5 +25,5 @@ export function rangesForPlots(plots: PlotDefinition[], excludingId?: string): P
 }
 
 export function newPlot(): PlotDefinition {
-	return { id: crypto.randomUUID(), x: 'area_px2', y: 'perimeter_px', xTransform: 'linear', yTransform: 'linear', bounds: null };
+	return { id: newRequestId(), x: 'area_px2', y: 'perimeter_px', xTransform: 'linear', yTransform: 'linear', bounds: null };
 }

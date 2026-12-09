@@ -1617,3 +1617,9 @@ registration run up to four independent sources concurrently by default, with
 same-fingerprint registrations kept in queue order. PostgreSQL coordinates the
 shared import I/O limit across API and worker processes. This limit applies to
 all configured import roots in the installation.
+
+### Browser UUID compatibility — December 9, 2026
+
+Browser and desktop webview code share a UUIDv4 generator. On HTTP origins
+where `crypto.randomUUID()` is unavailable, it uses `crypto.getRandomValues()`
+and preserves existing ID formats and retry behavior.

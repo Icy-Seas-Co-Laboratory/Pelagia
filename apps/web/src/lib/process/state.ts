@@ -1,10 +1,12 @@
+import { newRequestId } from '@pelagia/desktop-ui/request-id';
+
 const tabKey = 'pelagia.process.tab.v1';
 
 function tabId(): string {
 	const active = session();
 	const saved = active?.getItem(tabKey);
 	if (saved) return saved;
-	const identifier = crypto.randomUUID();
+	const identifier = newRequestId();
 	active?.setItem(tabKey, identifier);
 	return identifier;
 }
@@ -41,7 +43,7 @@ export function requestIdFor(scope: string, policy: string, assetIds: string[], 
 	const key = requestKey(scope, policy, assetIds, planDigest);
 	const saved = session()?.getItem(key);
 	if (saved) return saved;
-	const identifier = crypto.randomUUID();
+	const identifier = newRequestId();
 	session()?.setItem(key, identifier);
 	return identifier;
 }

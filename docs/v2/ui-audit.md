@@ -2083,3 +2083,11 @@ The queue keeps one review and registration flow. Progress counts completed
 sources across the concurrent requests. Duplicate registrations retain queue
 order. PostgreSQL coverage exercises subtree fan-out and the shared API and
 worker limit. No production filesystem throughput benchmark was run.
+
+### Browser UUID compatibility — December 9, 2026
+
+Chromium loaded Explorer source imagery, initialized its configuration and
+preview session, added a Review plot, and completed the Import flow with native
+`crypto.randomUUID()` disabled. A separate non-secure HTTP origin verified
+the native method was absent and the shared generator produced valid UUIDv4 IDs.
+Explorer captures covered light and dark desktop and a 390-pixel viewport.

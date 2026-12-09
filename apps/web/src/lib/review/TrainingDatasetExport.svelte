@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { untrack } from 'svelte';
 	import type { Schema } from '@pelagia/api-client';
 	import { getWorkspace } from '#lib/workspace.svelte';
@@ -53,7 +54,7 @@
 		const client = workspace.client;
 		if (!client || !validated?.ready || busy || !name.trim()) return;
 		const body = { ...specification, name: name.trim() }, key = JSON.stringify({ selectionId, ...body });
-		if (intent?.key !== key) intent = { key, id: crypto.randomUUID() };
+		if (intent?.key !== key) intent = { key, id: newRequestId() };
 		busy = true; error = '';
 		try {
 			const result = await client.request<{ export: Artifact }>(`/v2/roi-interchange/selections/${selectionId}/oracle-exports`, { method: 'POST', signal: workspace.signal, body: JSON.stringify({ ...body, request_id: intent.id }) });

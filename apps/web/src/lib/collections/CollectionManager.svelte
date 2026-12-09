@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { untrack } from 'svelte';
 	import type { PelagiaClient, Schema } from '@pelagia/api-client';
 	import CollectionPicker, { type CollectionChoice } from './CollectionPicker.svelte';
@@ -47,7 +48,7 @@
 		const connection = client, chosen = destination;
 		if (!connection || !chosen || busy || !ready || !editable || (needsSource && (!sourceId || sourceId === chosen.id))) return;
 		const intentKey = JSON.stringify({ destination: chosen.id, sourceId, action, target: effectiveTarget, selectionId, selected: [...selectedIds].sort(), scope });
-		if (retryIntent?.key !== intentKey) retryIntent = { key: intentKey, requestId: crypto.randomUUID(), selectionId: null };
+		if (retryIntent?.key !== intentKey) retryIntent = { key: intentKey, requestId: newRequestId(), selectionId: null };
 		const intent = retryIntent;
 		busy = true; error = ''; status = 'Saving exact ROI selection…';
 		try {
@@ -66,7 +67,7 @@
 	}
 	async function cancel() {
 		if (!client || !operation) return;
-		try { operation = await client.request<Operation>(`/v2/selection-operations/${operation.id}/cancel`, { method: 'POST', signal, body: JSON.stringify({ request_id: crypto.randomUUID() }) }); }
+		try { operation = await client.request<Operation>(`/v2/selection-operations/${operation.id}/cancel`, { method: 'POST', signal, body: JSON.stringify({ request_id: newRequestId() }) }); }
 		catch (reason) { if (!signal.aborted) error = reason instanceof Error ? reason.message : 'Cancellation failed.'; }
 	}
 </script>

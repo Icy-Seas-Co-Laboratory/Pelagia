@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { onDestroy, untrack } from 'svelte';
 	import type { PelagiaClient } from '@pelagia/api-client';
 	import CollectionPicker from '../collections/CollectionPicker.svelte';
@@ -105,7 +106,7 @@
 		const connection = client;
 		if (!connection || !preview || !preview.portable_ready || !collectionName.trim() || busy || !assetsOpen || !editable) return;
 		const body = { source_path: sourcePath.trim(), source_sha256: preview.source_sha256, collection_name: collectionName.trim(), duplicate_policy: duplicatePolicy, mask_policy: maskPolicy, mask_preset_revision_id: maskPolicy === 'derive_missing' ? presetId : null };
-		const key = JSON.stringify(body); if (intent?.key !== key) intent = { key, id: crypto.randomUUID() };
+		const key = JSON.stringify(body); if (intent?.key !== key) intent = { key, id: newRequestId() };
 		busy = true; error = '';
 		try {
 			const result = await connection.request<{ import: Import }>('/v2/roi-interchange/imports', { method: 'POST', signal, body: JSON.stringify({ ...body, request_id: intent.id }) });

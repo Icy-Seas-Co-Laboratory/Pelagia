@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import HelpChip from '../help/HelpChip.svelte';
 	import TableControls from '../workbench/TableControls.svelte';
@@ -14,7 +15,7 @@
 	function sort(column: string) { settings = { ...settings, sort: column, direction: settings.sort === column && settings.direction === 'asc' ? 'desc' : 'asc' }; }
 	$effect(() => { const client = workspace.client, signal = workspace.signal, scope = new AbortController(); refresh; if (!client || !workspace.canAdminSystem) return; loading = true; error = ''; void client.request<Workers>('/v2/administration/workers', { signal: AbortSignal.any([signal, scope.signal]), cache: 'no-store' }).then((value) => { if (!scope.signal.aborted) data = value; }).catch((reason) => { if (!scope.signal.aborted) error = reason instanceof Error ? reason.message : 'Unable to load workers.'; }).finally(() => { if (!scope.signal.aborted) loading = false; }); const timer = window.setInterval(() => refresh++, 8000); return () => { window.clearInterval(timer); scope.abort(); }; });
 	async function action(path: `/${string}`, key: string, body?: unknown) { const client = workspace.client; if (!client) return false; busy = key; error = ''; try { await client.request(path, { method: 'POST', signal: workspace.signal, body: body ? JSON.stringify(body) : undefined }); refresh++; return true; } catch (reason) { error = reason instanceof Error ? reason.message : 'Worker action was not accepted.'; return false; } finally { busy = null; } }
-	async function start() { if (!profile) return; if (!pendingRequestId) pendingRequestId = crypto.randomUUID(); if (await action('/v2/administration/workers/start', `start:${profile}`, { profile, request_id: pendingRequestId })) { profile = ''; pendingRequestId = ''; } }
+	async function start() { if (!profile) return; if (!pendingRequestId) pendingRequestId = newRequestId(); if (await action('/v2/administration/workers/start', `start:${profile}`, { profile, request_id: pendingRequestId })) { profile = ''; pendingRequestId = ''; } }
 	function value(worker: Worker, column: string): string | number { if (column === 'online') return worker.online ? 'Yes' : 'No'; if (column === 'state') return worker.state === 'draining' ? 'Draining…' : worker.state; return worker[column as keyof Worker] as string | number ?? '—'; }
 </script>
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import type { PelagiaClient } from '@pelagia/api-client';
 	import { freezePopulation } from './freezePopulation';
 
@@ -55,12 +56,12 @@
 		const combined = AbortSignal.any([signal, request.signal]);
 		try {
 			const selection = await freezePopulation(source, {
-				request_id: crypto.randomUUID(), observation_ids: [id], exclude_ids: [], population: 'retained',
+				request_id: newRequestId(), observation_ids: [id], exclude_ids: [], population: 'retained',
 				annotation_state: 'any', review_state: 'any', evidence_state: 'any', evidence_disagreement: false,
 			}, combined);
 			if (combined.aborted || source !== client || id !== observationId) return;
 			const accepted = await source.request<Operation>('/v2/selection-operations', {
-				method: 'POST', signal: combined, body: JSON.stringify({ request_id: crypto.randomUUID(), selection_id: selection.id, kind: 'set_review_status', review_status: status }),
+				method: 'POST', signal: combined, body: JSON.stringify({ request_id: newRequestId(), selection_id: selection.id, kind: 'set_review_status', review_status: status }),
 			});
 			if (combined.aborted || source !== client || id !== observationId) return;
 			operation = accepted;

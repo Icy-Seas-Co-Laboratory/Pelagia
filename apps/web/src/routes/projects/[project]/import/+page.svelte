@@ -8,7 +8,7 @@
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { newRequestId } from '#lib/request-id';
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
 	import WorkspaceRail from '../../../../lib/workbench/WorkspaceRail.svelte';

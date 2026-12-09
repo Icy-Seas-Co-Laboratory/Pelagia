@@ -103,6 +103,46 @@ async function createExplorerPreset(page: Page, headers: Record<string, string>)
 	return response.json() as Promise<{ id: string; current_revision: { id: string } }>;
 }
 
+test('Explorer loads source imagery and Review adds a plot without native randomUUID', async ({ page }) => {
+	await page.addInitScript(() => {
+		Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined });
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const pageErrors: Error[] = [];
+	page.on('pageerror', (error) => pageErrors.push(error));
+	await signIn(page);
+	expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe('undefined');
+	const { asset_id } = await importAsset(page, 'preparation-video.avi');
+	const sourceRequest = page.waitForRequest((request) =>
+		request.url().endsWith('/api/v2/explorer/processing-preview') && request.postDataJSON()?.target_stage === 'source');
+	await page.goto(`/projects/${project}/explorer?asset_id=${asset_id}`);
+	const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+	expect((await sourceRequest).postDataJSON().preview_session_id).toMatch(uuidV4);
+	const presets = page.getByRole('region', { name: 'Explorer presets', exact: true });
+	await expect(presets.getByRole('textbox').first()).toHaveValue('Configuration A');
+	const configurationIds = await page.evaluate(() => {
+		const key = Object.keys(sessionStorage).find((item) => item.startsWith('pelagia.explorer.v2:'))!;
+		return JSON.parse(sessionStorage.getItem(key)!).definition.configurations.map((item: { id: string }) => item.id);
+	});
+	expect(configurationIds).toHaveLength(1);
+	expect(configurationIds[0].replace(/^configuration-/, '')).toMatch(uuidV4);
+	await expect(page.getByRole('img', { name: /source frame/i })).toBeVisible();
+	await setTheme(page, 'light');
+	await capture(page, 'explorer-no-random-uuid-light-1440');
+	await setTheme(page, 'dark');
+	await capture(page, 'explorer-no-random-uuid-dark-1440');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'explorer-no-random-uuid-dark-390');
+
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto(`/projects/${project}/review`);
+	await page.getByRole('button', { name: 'Plot', exact: true }).click();
+	await page.getByRole('button', { name: 'Add plot filter' }).click();
+	await expect(page.getByRole('button', { name: 'Remove plot 2' })).toBeVisible();
+	expect(pageErrors).toEqual([]);
+});
+
 test('scientific Review workbench Explorer v2 saves exact source/configuration state without durable previews', async ({ page }) => {
 	test.setTimeout(90_000);
 	await page.setViewportSize({ width: 1440, height: 900 });

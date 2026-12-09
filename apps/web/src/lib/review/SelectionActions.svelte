@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { untrack } from 'svelte';
 	import type { PelagiaClient, Schema } from '@pelagia/api-client';
 	import { conceptName, type VocabularyConcept } from './vocabulary';
@@ -55,7 +56,7 @@
 		try {
 			const ids = target === 'focused' ? focusedId ? [focusedId] : [] : [...selectedIds].sort();
 			const intent = JSON.stringify({ target, scope: explicitSelectionScope(scope), ids, frozen: frozenSelection?.id, kind, labelId, conceptId, reviewStatus });
-			if (retryIntent?.key !== intent) retryIntent = { key: intent, request_id: crypto.randomUUID() };
+			if (retryIntent?.key !== intent) retryIntent = { key: intent, request_id: newRequestId() };
 			let selection = frozenSelection;
 			if (target !== 'frozen') selection = await freezePopulation(source, { request_id: retryIntent.request_id, ...explicitSelectionScope(scope), observation_ids: ids, exclude_ids: [] }, signal);
 			if (!selection || signal.aborted) return;
@@ -72,7 +73,7 @@
 	async function operationAction(action: 'cancel' | 'undo') {
 		if (!client || !operation || busy) return;
 		busy = true; error = '';
-		try { operation = await client.request<Operation>(`/v2/selection-operations/${operation.id}/${action}`, { method: 'POST', signal, body: JSON.stringify({ request_id: crypto.randomUUID() }) }); }
+		try { operation = await client.request<Operation>(`/v2/selection-operations/${operation.id}/${action}`, { method: 'POST', signal, body: JSON.stringify({ request_id: newRequestId() }) }); }
 		catch (reason) { if (!signal.aborted) error = reason instanceof Error ? reason.message : 'Operation unavailable.'; }
 		finally { if (!signal.aborted) busy = false; }
 	}

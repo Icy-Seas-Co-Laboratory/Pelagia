@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import type { AugmentationOperation, OptionField, Scalar } from './types';
 
 	type Layer = { id: string; operation: string; enabled: boolean; parameters: Record<string, unknown> };
@@ -34,9 +35,7 @@
 		return Object.fromEntries(operation.parameters.map((parameter) => [parameter.key, parameter.default ?? (parameter.type === 'boolean' ? false : parameter.type.includes('number') || parameter.type.includes('integer') ? parameter.min ?? 0 : '')]));
 	}
 	function newId(operation: string): string {
-		const suffix = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-			? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-		return `layer-${operation}-${suffix}`;
+		return `layer-${operation}-${newRequestId()}`;
 	}
 	function add(): void {
 		const operation = operations.find((item) => item.operation === operationToAdd);

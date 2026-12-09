@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { untrack } from 'svelte';
 	import HelpChip from '../help/HelpChip.svelte';
 	import type { PelagiaClient } from '@pelagia/api-client';
@@ -56,7 +57,7 @@
 	async function retry() {
 		if (!client || !current?.finalization || busy) return;
 		busy = true; error = '';
-		try { await client.request(`/v2/project-finalizations/${current.finalization.id}/retry`, { method: 'POST', signal, body: JSON.stringify({ request_id: crypto.randomUUID(), expected_lifecycle_revision: current.lifecycle.revision }) }); if (!signal.aborted) refresh++; }
+		try { await client.request(`/v2/project-finalizations/${current.finalization.id}/retry`, { method: 'POST', signal, body: JSON.stringify({ request_id: newRequestId(), expected_lifecycle_revision: current.lifecycle.revision }) }); if (!signal.aborted) refresh++; }
 		catch (reason) { if (!signal.aborted) error = reason instanceof Error ? reason.message : 'Retry unavailable.'; }
 		finally { if (!signal.aborted) busy = false; }
 	}
@@ -64,7 +65,7 @@
 		if (!client || !current || busy) return;
 		busy = true; error = '';
 		const revision = preview?.lifecycle.revision ?? current.lifecycle.revision;
-		if (retryIntent?.action !== action || retryIntent.revision !== revision) retryIntent = { action, revision, requestId: crypto.randomUUID() };
+		if (retryIntent?.action !== action || retryIntent.revision !== revision) retryIntent = { action, revision, requestId: newRequestId() };
 		try {
 			await client.request(action === 'thaw' ? `/v2/project-finalizations/${current.finalization?.id}/thaw` : '/v2/project-finalizations', {
 			method: 'POST', signal, body: JSON.stringify({ request_id: retryIntent.requestId, expected_lifecycle_revision: revision }),

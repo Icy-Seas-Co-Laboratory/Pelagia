@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import type { Schema } from '@pelagia/api-client';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import { downloadArtifact } from './downloadArtifact';
@@ -49,7 +50,7 @@
 	async function queueExport() {
 		const client = workspace.client, signal = workspace.signal;
 		if (!client || !selection || preparing) return;
-		preparing = true; error = ''; requestId ??= crypto.randomUUID();
+		preparing = true; error = ''; requestId ??= newRequestId();
 		try {
 			const result = await client.request<{ export: Artifact }>(`/v2/selections/${selection.id}/geometry-exports`, { method: 'POST', signal, body: JSON.stringify({ request_id: requestId }) });
 			if (!signal.aborted) artifact = result.export;

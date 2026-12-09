@@ -1,3 +1,4 @@
+import { newRequestId } from '@pelagia/desktop-ui/request-id';
 import { invoke } from '@tauri-apps/api/core';
 import { confirmAction } from '@pelagia/desktop-ui';
 import './style.css';
@@ -127,7 +128,7 @@ function apiBase(): string {
 }
 
 function requestId(profile: 'cpu' | 'ml'): string {
-  return pendingWorkerRequestIds[profile] ??= `desktop-${profile}-${crypto.randomUUID()}`;
+  return pendingWorkerRequestIds[profile] ??= `desktop-${profile}-${newRequestId()}`;
 }
 
 async function createRuntimeConfig(): Promise<void> {

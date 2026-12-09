@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { newRequestId } from '@pelagia/desktop-ui/request-id';
 	import { appPath } from '#lib/app-path';
 	import { selectionRange } from '#lib/workbench/selection';
 	import { goto } from '$app/navigation';
@@ -599,7 +600,7 @@
 		if (!client || exporting || (!selectedIds.size && !frozenSelection)) return;
 		exporting = true; exportError = '';
 		try {
-			const target = frozenSelection ?? await freezePopulation(client, { ...explicitSelectionScope(scope), request_id: crypto.randomUUID(), observation_ids: [...selectedIds], exclude_ids: [] }, signal);
+			const target = frozenSelection ?? await freezePopulation(client, { ...explicitSelectionScope(scope), request_id: newRequestId(), observation_ids: [...selectedIds], exclude_ids: [] }, signal);
 			if (!signal.aborted) await goto(appPath(`/projects/${encodeURIComponent(page.params.project ?? '')}/export?selection=${target.id}`));
 		} catch (reason) { if (!signal.aborted) exportError = message(reason); }
 		finally { if (!signal.aborted) exporting = false; }
@@ -619,7 +620,7 @@
 		const signal = AbortSignal.any([workspace.signal, request.signal]);
 		matchingSelectionBusy = true; matchingSelectionError = '';
 		try {
-			const selection = await freezePopulation(client, { ...scope, request_id: crypto.randomUUID(), observation_ids: null, exclude_ids: [] }, signal);
+			const selection = await freezePopulation(client, { ...scope, request_id: newRequestId(), observation_ids: null, exclude_ids: [] }, signal);
 			if (signal.aborted || client !== workspace.client) return;
 			saveSelection(new Set()); frozenSelection = selection; selectionAnchor = null; selectionRevision++; classificationOpen = true;
 		} catch (reason) {
