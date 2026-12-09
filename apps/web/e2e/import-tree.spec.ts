@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { appendFile, copyFile, mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const project = process.env.PELAGIA_REVIEW_PROJECT_KEY;
 const baseline = process.env.PELAGIA_REVIEW_BASELINE === '1';
@@ -43,11 +43,12 @@ async function activeAssetCount(page: Page): Promise<number> {
 	return Number((await response.json()).matching_count);
 }
 
-async function queuePath(page: Page, name: string) {
+async function queuePath(page: Page, name: string, collections?: string) {
 	await page.getByRole('button', { name: `Add ${name}`, exact: true }).click();
 	const dialog = page.getByRole('dialog', { name: 'Add import path' });
 	await dialog.getByLabel('Scan type').selectOption('area_scan');
 	await dialog.getByLabel('Source polarity').selectOption('dark');
+	if (collections) await dialog.getByLabel('Collections').fill(collections);
 	await dialog.getByRole('button', { name: 'Add to import queue' }).click();
 }
 
@@ -210,4 +211,76 @@ test('import preview skips exact source identities and keeps warning dismissal p
 	await summary.getByRole('button', { name: 'Review import queue', exact: true }).click();
 	const nextBatch = page.getByRole('region', { name: 'Import queue', exact: true });
 	await expect(nextBatch.locator('p.warning').filter({ hasText: '2 exact source identity duplicates will be skipped' })).toBeVisible();
+});
+
+
+test('Import verifies and registers four independent sources while ordering duplicates', async ({ page }) => {
+	test.skip(baseline, 'The detached baseline has a separate import implementation.');
+	await signIn(page);
+	await page.getByRole('navigation', { name: 'Workspace modes' }).locator('a[href$="/import"]').click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
+	await page.getByRole('button', { name: 'import', exact: true }).click();
+	const template = await page.getByRole('button', { name: 'Source standalone.png', exact: true }).getAttribute('title');
+	if (!template) throw new Error('Missing standalone fixture path');
+	const prefix = `parallel-${Date.now()}`;
+	const sources = ['z-first', '2', '3', '4', '5'].map((suffix) => `${prefix}-${suffix}.png`);
+	const duplicate = `${prefix}-a-duplicate.png`;
+	for (const source of sources) {
+		const destination = join(dirname(template), source);
+		await copyFile(template, destination);
+		await appendFile(destination, source);
+	}
+	await copyFile(join(dirname(template), sources[0]), join(dirname(template), duplicate));
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	for (const name of [sources[0], duplicate, ...sources.slice(1)]) {
+		await queuePath(page, name, name === duplicate ? 'duplicate version' : 'queue winner');
+	}
+
+	let releasePreview!: () => void;
+	const previewGate = new Promise<void>((resolve) => { releasePreview = resolve; });
+	let activePreviews = 0, peakPreviews = 0;
+	let busyPreviewResponses = 0;
+	await page.route('**/api/v2/imports/preview', async (route) => {
+		activePreviews++;
+		peakPreviews = Math.max(peakPreviews, activePreviews);
+		await previewGate;
+		activePreviews--;
+		if (!busyPreviewResponses++) {
+			await route.fulfill({ status: 503, json: { detail: 'Import workers are busy.' } });
+		} else {
+			await route.continue();
+		}
+	});
+	await page.getByRole('region', { name: 'Import queue summary' }).getByRole('button', { name: 'Review import queue' }).click();
+	const preview = page.getByRole('region', { name: 'Import queue', exact: true });
+	await expect.poll(() => activePreviews).toBe(4);
+	releasePreview();
+	const register = preview.getByRole('button', { name: 'Register 6 ready sources' });
+	await expect(register).toBeEnabled();
+	expect(peakPreviews).toBe(4);
+	expect(busyPreviewResponses).toBe(7);
+
+	let releaseRegistration!: () => void;
+	const registrationGate = new Promise<void>((resolve) => { releaseRegistration = resolve; });
+	let activeRegistrations = 0, peakRegistrations = 0;
+	const results = new Map<string, { status: string; collections: string[] }>();
+	await page.route('**/api/v2/imports', async (route) => {
+		const name = basename(route.request().postDataJSON().source_path);
+		activeRegistrations++;
+		peakRegistrations = Math.max(peakRegistrations, activeRegistrations);
+		if (name === duplicate) expect(results.get(sources[0])?.status).toBe('registered');
+		await registrationGate;
+		const response = await route.fetch();
+		const result = await response.json();
+		results.set(name, { status: result.status, collections: result.preview.collections });
+		activeRegistrations--;
+		await route.fulfill({ response });
+	});
+	await register.click();
+	await expect.poll(() => activeRegistrations).toBe(4);
+	releaseRegistration();
+	await expect(preview.getByText('5 registered · 1 duplicates skipped · 0 ready · 0 errors.')).toBeVisible();
+	expect(peakRegistrations).toBe(4);
+	expect(results.get(sources[0])).toEqual({ status: 'registered', collections: ['queue winner'] });
+	expect(results.get(duplicate)?.status).toBe('skipped_duplicate');
 });

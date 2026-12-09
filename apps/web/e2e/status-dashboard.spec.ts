@@ -394,3 +394,57 @@ test('Status asset metadata editing keeps bulk updates scoped and column choices
 	await fresh.nth(3).getByRole('button').first().click({modifiers:['Shift']}); await expect(page.getByRole('table',{name:'Asset stage progress'}).locator('tr.selected')).toHaveCount(1);
 
 });
+
+test('Status Health shows SkerryKV disk and cache metrics and handles partial outages', async ({ page }) => {
+	let checks = 0;
+	let unavailable = false;
+	await page.route('**/api/v2/dashboard/storage-health', (route) => {
+		checks++;
+		return route.fulfill({ json: unavailable ? {
+			metrics_visible: true, total_disk_used_bytes: null,
+			instances: [
+				{ roles: ['cold'], status: 'degraded', stats_stale: true, disk: { used_bytes: 0 }, cache: { hits: 0, misses: 0 } },
+				{ roles: ['hot'], status: 'unavailable' },
+			],
+		} : {
+			metrics_visible: true, total_disk_used_bytes: 3 * 1024 ** 3,
+			instances: [{
+				roles: ['cold', 'hot'], status: 'available',
+				disk: { used_bytes: 3 * 1024 ** 3, segment_bytes: 2 * 1024 ** 3, index_bytes: 1024 ** 3, live_payload_bytes: 1024 ** 3 },
+				cache: {
+					entries: 240, hits: 75, misses: 25, evictions: 12,
+					retained_bytes: 96 * 1024 ** 2, payload_budget_bytes: 128 * 1024 ** 2,
+					metadata_bytes: 4 * 1024 ** 2, metadata_budget_bytes: 16 * 1024 ** 2,
+				},
+			}],
+		} });
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	await expect(page.getByRole('table', { name: 'Queue activity' })).toBeVisible();
+	expect(checks).toBe(0);
+	await page.getByRole('button', { name: 'Health', exact: true }).click();
+	const storage = page.getByRole('region', { name: 'SkerryKV health' });
+	await expect(storage.getByText('Total reported disk use')).toBeVisible();
+	await expect(storage.getByRole('heading', { name: 'Cold and hot storage' })).toBeVisible();
+	await expect(storage.getByRole('row', { name: 'Disk use 3 GiB' })).toBeVisible();
+	await expect(storage.getByRole('row', { name: 'Cache hit rate 75%' })).toBeVisible();
+	await expect(storage.getByRole('row', { name: 'Payload cache memory 96 MiB / 128 MiB' })).toBeVisible();
+	await theme(page, 'light');
+	await capture(page, 'status-skerry-light-1440x900');
+	await theme(page, 'dark');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await capture(page, 'status-skerry-dark-1280x800');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await capture(page, 'status-skerry-dark-390x820');
+	await expectNoHorizontalOverflow(page);
+	await expect(page.getByRole('row', { name: /Cache evictions/ })).toBeInViewport();
+
+	unavailable = true;
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await expect(storage).toContainText('Incomplete');
+	await expect(storage).toContainText('Disk statistics are stale.');
+	await expect(storage).toContainText('No lookups yet');
+	await expect(storage.getByText('Unavailable', { exact: true })).toBeVisible();
+	await expect(page.getByRole('table', { name: 'API and queue health' })).toBeVisible();
+});

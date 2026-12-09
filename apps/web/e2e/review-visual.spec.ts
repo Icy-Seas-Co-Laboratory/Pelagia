@@ -932,6 +932,7 @@ test('scientific Review workbench imports collection scan and polarity context',
 	await copyFile(template, join(sequence, 'frame-0001.png'));
 	await copyFile(template, join(sequence, 'frame-0002.png'));
 	await copyFile(template, area);
+	await appendFile(area, basename(area));
 
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
 	await page.getByRole('button', { name: `Add ${basename(group)}`, exact: true }).click();

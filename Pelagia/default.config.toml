@@ -62,6 +62,8 @@ timeout_seconds = 30.0
 root_path_kvstore = "./data/kvstores"
 root_path_import_dir = "./data/import"
 allowed_root_paths = []
+# Combined raw-import discovery, verification and registration I/O.
+import_io_workers = 4
 
 [image_data_storage]
 # Default image payload encoding. Options: zstd, png, jpg, jxl, jxs, raw.

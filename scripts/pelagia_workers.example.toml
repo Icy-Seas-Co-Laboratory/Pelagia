@@ -36,6 +36,8 @@ root = "./data/skerry-cold"
 # Relative paths are resolved from the Pelagia repository root.
 root_path_import_dir = "./data/import"
 allowed_root_paths = []
+# Combined raw-import discovery, verification and registration I/O.
+import_io_workers = 4
 
 [processing.video_ingest]
 # Input-frame tiling is retired; retain this compatibility setting at 1.

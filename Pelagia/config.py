@@ -127,6 +127,11 @@ class FileBrowserConfig:
     root_path_kvstore: Path = Path("./data/kvstore")
     root_path_import_dir: Path = Path("./data/import")
     allowed_root_paths: list[Path] = field(default_factory=list)
+    import_io_workers: int = 4
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.import_io_workers <= 32:
+            raise ValueError("file_browser.import_io_workers must be between 1 and 32.")
 
 
 @dataclass(slots=True)
@@ -710,6 +715,7 @@ def _apply_env_overrides(settings: dict[str, Any]) -> None:
     _set_from_env(settings, "file_browser", "root_path_kvstore", "PELAGIA_FILE_BROWSER_ROOT_PATH_KVSTORE", Path)
     _set_from_env(settings, "file_browser", "root_path_import_dir", "PELAGIA_FILE_BROWSER_ROOT_PATH_IMPORT_DIR", Path)
     _set_from_env(settings, "file_browser", "allowed_root_paths", "PELAGIA_FILE_BROWSER_ALLOWED_ROOT_PATHS", _env_path_list)
+    _set_from_env(settings, "file_browser", "import_io_workers", "PELAGIA_FILE_BROWSER_IMPORT_IO_WORKERS", int)
 
     _set_from_env(settings, "image_data_storage", "encoding", "PELAGIA_IMAGE_DATA_STORAGE_ENCODING")
     _set_from_env(settings, "image_data_storage", "quality", "PELAGIA_IMAGE_DATA_STORAGE_QUALITY", int)
@@ -1018,6 +1024,7 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
             timeout_seconds=float(hot_storage.get("timeout_seconds", skerry_defaults.timeout_seconds)),
         ),
         file_browser=FileBrowserConfig(
+            import_io_workers=int(file_browser.get("import_io_workers", FileBrowserConfig().import_io_workers)),
             root_path_kvstore=Path(
                 file_browser.get(
                     "root_path_kvstore",

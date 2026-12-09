@@ -545,6 +545,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/dashboard/storage-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dashboard Storage Health */
+        get: operations["dashboard_storage_health_v2_dashboard_storage_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/descriptors": {
         parameters: {
             query?: never;
@@ -3031,6 +3048,64 @@ export interface components {
             working: number;
         } & {
             [key: string]: unknown;
+        };
+        /** DashboardStorageCache */
+        DashboardStorageCache: {
+            /** Bytes */
+            bytes?: number | null;
+            /** Entries */
+            entries?: number | null;
+            /** Evictions */
+            evictions?: number | null;
+            /** Hits */
+            hits?: number | null;
+            /** Metadata Budget Bytes */
+            metadata_budget_bytes?: number | null;
+            /** Metadata Bytes */
+            metadata_bytes?: number | null;
+            /** Misses */
+            misses?: number | null;
+            /** Payload Budget Bytes */
+            payload_budget_bytes?: number | null;
+            /** Retained Bytes */
+            retained_bytes?: number | null;
+        };
+        /** DashboardStorageDisk */
+        DashboardStorageDisk: {
+            /** Index Bytes */
+            index_bytes?: number | null;
+            /** Live Payload Bytes */
+            live_payload_bytes?: number | null;
+            /** Segment Bytes */
+            segment_bytes?: number | null;
+            /** Used Bytes */
+            used_bytes?: number | null;
+        };
+        /** DashboardStorageHealth */
+        DashboardStorageHealth: {
+            /** Instances */
+            instances: components["schemas"]["DashboardStorageInstance"][];
+            /** Metrics Visible */
+            metrics_visible: boolean;
+            /** Total Disk Used Bytes */
+            total_disk_used_bytes?: number | null;
+        };
+        /** DashboardStorageInstance */
+        DashboardStorageInstance: {
+            cache?: components["schemas"]["DashboardStorageCache"] | null;
+            disk?: components["schemas"]["DashboardStorageDisk"] | null;
+            /** Roles */
+            roles: ("cold" | "hot")[];
+            /**
+             * Stats Stale
+             * @default false
+             */
+            stats_stale: boolean;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "available" | "degraded" | "unavailable" | "unknown" | "starting" | "restricted" | "not_configured" | "unsupported";
         };
         /** DescriptiveMetadataChange */
         DescriptiveMetadataChange: {
@@ -5597,6 +5672,8 @@ export interface components {
         };
         /** SourceDiscoveryJob */
         SourceDiscoveryJob: {
+            /** Concurrency */
+            concurrency: number;
             /** Error */
             error?: string | null;
             /** Groups */
@@ -7338,6 +7415,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dashboard_storage_health_v2_dashboard_storage_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardStorageHealth"];
                 };
             };
         };

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from importlib.resources import files
+from time import monotonic, sleep
 from urllib.parse import urlparse
 from typing import Any, Iterable, Literal, Mapping, Sequence
 
@@ -12168,6 +12169,37 @@ class PostgresRepository:
                     connection.commit()
                 failed += 1
         return {"materialized": materialized, "failed": failed, "pending": len(dispatches) - materialized - failed}
+
+    @contextmanager
+    def import_io_slot(self, *, wait_seconds: float | None = None):
+        """Share import I/O permits across API and worker processes.
+
+        The permit intentionally spans all configured roots: different hosts
+        or paths can refer to the same network volume. A dedicated connection
+        avoids holding a repository pool connection during media inspection.
+        """
+        deadline = None if wait_seconds is None else monotonic() + wait_seconds
+        workers = self.config.file_browser.import_io_workers
+        with psycopg.connect(
+            self.config.database.dsn,
+            connect_timeout=self.config.database.connect_timeout_s,
+            autocommit=True,
+        ) as connection:
+            while True:
+                for index in range(workers):
+                    key = f"{self.schema}:raw-import-io:{index}"
+                    acquired, = connection.execute(
+                        "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (key,),
+                    ).fetchone()
+                    if acquired:
+                        # Closing the dedicated session releases the permit even
+                        # when an import throws or a worker process terminates.
+                        yield True
+                        return
+                if deadline is not None and monotonic() >= deadline:
+                    yield False
+                    return
+                sleep(0.1)
 
     @contextmanager
     def job_supervisor_lock(self, name: str = "job-supervisor"):

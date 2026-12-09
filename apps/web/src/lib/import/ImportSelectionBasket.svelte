@@ -3,7 +3,7 @@
 	import { PelagiaApiError, type Schema } from '@pelagia/api-client';
 	import { newRequestId } from '../request-id';
 	import { getWorkspace } from '#lib/workspace.svelte';
-	import { importState, saveImportState, pathSignature, completeSourceContext, importLedgerKey, type QueuedImportPath, type ImportItem, type SourceContext, type ImportPreview, type ImportResult, type SourceDuplicate } from './selection';
+	import { importState, saveImportState, pathSignature, completeSourceContext, importLedgerKey, defaultImportConcurrency, runImportWorkers, type QueuedImportPath, type ImportItem, type SourceContext, type ImportPreview, type ImportResult, type SourceDuplicate } from './selection';
 	import { formatSourcePolarity } from '../source-polarity';
 	import SourceContextFields from './SourceContextFields.svelte';
 
@@ -15,6 +15,7 @@
 	let items = $state<ImportItem[]>([]);
 	let warnings = $state<string[]>([]);
 	let signature = $state('');
+	let concurrency = $state(defaultImportConcurrency);
 	let phase = $state<'discover' | 'preview' | 'register' | null>(null);
 	let progress = $state('');
 	let error = $state('');
@@ -54,7 +55,7 @@
 			for (const item of changed ? [changed] : items) {
 				state.ledger.set(importLedgerKey(item.kind, item.source_path, item.context), item);
 			}
-			saveImportState(client, { ...state, items, signature, warnings });
+			saveImportState(client, { ...state, items, signature, warnings, concurrency });
 		}
 	}
 
@@ -63,6 +64,7 @@
 		operation?.abort(); phase = null; busy = false; progress = ''; error = '';
 		const state = client ? untrack(() => importState(client)) : null;
 		items = state?.items ?? []; warnings = state?.warnings ?? []; signature = state?.signature ?? '';
+		concurrency = state?.concurrency ?? defaultImportConcurrency;
 		autoStartedFor = '';
 	});
 	$effect(() => {
@@ -80,7 +82,8 @@
 	});
 	onDestroy(cancel);
 
-	async function waitForDiscovery(signal: AbortSignal): Promise<void> {
+	async function waitToPoll(signal: AbortSignal): Promise<void> {
+		if (signal.aborted) return;
 		await new Promise<void>((resolve) => {
 			function done() {
 				window.clearTimeout(timer);
@@ -90,6 +93,21 @@
 			const timer = window.setTimeout(done, 1250);
 			signal.addEventListener('abort', done, { once: true });
 		});
+	}
+
+	async function importRequest<T>(
+		client: NonNullable<typeof workspace.client>, endpoint: '/v2/imports/preview' | '/v2/imports',
+		body: object, signal: AbortSignal,
+	): Promise<T> {
+		while (!signal.aborted) {
+			try {
+				return await client.request<T>(endpoint, { method: 'POST', signal, body: JSON.stringify(body) });
+			} catch (reason) {
+				if (!(reason instanceof PelagiaApiError) || reason.status !== 503 || reason.message !== 'Import workers are busy.') throw reason;
+				await waitToPoll(signal);
+			}
+		}
+		throw signal.reason;
 	}
 
 	async function previewSelected(refresh = false) {
@@ -127,7 +145,7 @@
 				progress = job.status === 'queued' ? 'Discovery is waiting for a server worker…'
 					: job.status === 'paused' ? 'Source discovery is paused on the server.'
 					: 'The server is discovering sources…';
-				await waitForDiscovery(signal);
+				await waitToPoll(signal);
 				if (!current()) return;
 				job = await client.request(`/v2/imports/discovery-jobs/${job.id}`, { signal, cache: 'no-store' });
 			}
@@ -137,9 +155,10 @@
 				throw new Error(job.error || `Source discovery ended with status ${job.status}.`);
 			}
 
+			if (Number.isInteger(job.concurrency) && job.concurrency >= 1 && job.concurrency <= 32) concurrency = job.concurrency;
 			const previous = new Map(importState(client).ledger);
 			for (const item of items) previous.set(importLedgerKey(item.kind, item.source_path, item.context), item);
-			const found = new Map<string, ImportItem>();
+			const found = new Map<string, { queueIndex: number; item: ImportItem }>();
 			warnings = job.groups.flatMap((group) => group.warnings);
 			// Prefer a more specific queued path when a parent also discovers the same source.
 			const groups = [...job.groups].sort((a, b) => queued[b.index].path.length - queued[a.index].path.length);
@@ -152,32 +171,34 @@
 						continue;
 					}
 					const old = previous.get(importLedgerKey(source.kind, source.source_path, entry.context));
-					found.set(key, { ...source, context: entry.context, preview: old?.preview ?? null,
-						request_id: old?.request_id ?? newRequestId(), result: old?.result ?? null, error: '' });
+					found.set(key, { queueIndex: group.index, item: {
+						...source, context: entry.context, preview: old?.preview ?? null,
+						request_id: old?.request_id ?? newRequestId(), result: old?.result ?? null, error: '',
+					} });
 				}
 			}
-			items = [...found.values()];
+			items = [...found.values()].sort((a, b) => a.queueIndex - b.queueIndex).map(({ item }) => item);
 			duplicateWarningDismissed = false;
 			signature = intent; phase = 'preview';
 			if (!items.length) error = 'No supported sources were found in the selected paths.';
-			for (let index = 0; index < items.length; index++) {
-				const item = items[index];
-				if (!current()) break;
-				progress = `Verifying ${index + 1} / ${items.length}: ${item.filename}`;
+			let finished = 0;
+			progress = `Verifying sources · ${finished} / ${items.length} complete`;
+			await runImportWorkers(items, concurrency, signal, async (item) => {
 				try {
-					const preview = await client.request<ImportPreview & Partial<SourceContext>>('/v2/imports/preview', {
-					method: 'POST', signal, body: JSON.stringify({ source_path: item.source_path, kind: item.kind, ...item.context }),
-					});
-					if (!current()) break;
+					const preview = await importRequest<ImportPreview>(client, '/v2/imports/preview', {
+						source_path: item.source_path, kind: item.kind, ...item.context,
+					}, signal);
+					if (!current()) return;
 					const previousChecksum = item.preview?.checksum ?? item.result?.preview.checksum;
 					if (previousChecksum && previousChecksum !== preview.checksum) { item.request_id = newRequestId(); item.result = null; }
 					item.preview = preview; item.error = '';
 				} catch (reason) {
-					if (!current()) break;
+					if (!current()) return;
 					item.preview = null; item.error = message(reason);
 				}
+				progress = `Verifying sources · ${++finished} / ${items.length} complete`;
 				save(client, item);
-			}
+			});
 		} catch (reason) {
 			if (current()) {
 				if (reason instanceof PelagiaApiError && reason.status === 404) {
@@ -197,23 +218,34 @@
 		const current = () => !signal.aborted && workspace.client === client;
 		busy = true; phase = 'register'; error = '';
 		const targets = [...ready];
-		for (let index = 0; index < targets.length; index++) {
-			const item = targets[index];
-			if (!current()) break;
-			progress = `Registering ${index + 1} / ${targets.length}: ${item.filename}`;
-			try {
-				const result = await client.request<ImportResult>('/v2/imports', {
-					method: 'POST', signal,
-					body: JSON.stringify({ source_path: item.source_path, kind: item.kind, checksum: item.preview!.checksum, request_id: item.request_id, ...item.context }),
-				});
-				if (!current()) break;
-				item.result = result; item.error = '';
-			} catch (reason) {
-				if (!current()) break;
-				item.error = message(reason);
-			}
-			save(client, item);
+		const sameIdentity = new Map<string, ImportItem[]>();
+		for (const item of targets) {
+			const checksum = item.preview!.checksum;
+			const group = sameIdentity.get(checksum) ?? [];
+			group.push(item);
+			sameIdentity.set(checksum, group);
 		}
+		let finished = 0;
+		progress = `Registering sources · ${finished} / ${targets.length} complete`;
+		await runImportWorkers([...sameIdentity.values()], concurrency, signal, async (group) => {
+			// Preserve queue order for duplicates even while different identities
+			// register concurrently. The API still fences cross-batch duplicates.
+			for (const item of group) {
+				if (!current()) return;
+				try {
+					const result = await importRequest<ImportResult>(client, '/v2/imports', {
+						source_path: item.source_path, kind: item.kind, checksum: item.preview!.checksum, request_id: item.request_id, ...item.context,
+					}, signal);
+					if (!current()) return;
+					item.result = result; item.error = '';
+				} catch (reason) {
+					if (!current()) return;
+					item.error = message(reason);
+				}
+				progress = `Registering sources · ${++finished} / ${targets.length} complete`;
+				save(client, item);
+			}
+		});
 		if (current()) { phase = null; busy = false; progress = ''; save(client); }
 	}
 	function updateItemContext(index: number, next: SourceContext) {
@@ -237,9 +269,9 @@
 		const current = () => !signal.aborted && workspace.client === client;
 		busy = true; phase = 'preview'; progress = `Verifying ${item.filename}…`; error = '';
 		try {
-			const preview = await client.request<ImportPreview>('/v2/imports/preview', {
-				method: 'POST', signal, body: JSON.stringify({ source_path: item.source_path, kind: item.kind, ...item.context }),
-			});
+			const preview = await importRequest<ImportPreview>(client, '/v2/imports/preview', {
+				source_path: item.source_path, kind: item.kind, ...item.context,
+			}, signal);
 			if (!current()) return;
 			const previousChecksum = item.preview?.checksum ?? item.result?.preview.checksum;
 			if (previousChecksum && previousChecksum !== preview.checksum) { item.request_id = newRequestId(); item.result = null; }

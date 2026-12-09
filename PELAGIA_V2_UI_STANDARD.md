@@ -240,7 +240,9 @@ pause is a cooperative request, not an immediate process kill. Only terminal
 jobs can be archived. Archive/restore is reversible visibility with audit events,
 not scientific deletion; require restore before retry. Viewer roles can inspect
 status but cannot control jobs. Keep server-wide worker aggregates distinct from
-project queue data, and unprobed storage availability explicitly unknown.
+project queue data. Health probes SkerryKV independently and groups shared hot
+and cold roles. Server admins see disk and cache totals with instance-wide
+scope, and missing or stale figures remain explicit.
 
 ### Project configuration and project finalization terminology — accepted 2026-12-05
 

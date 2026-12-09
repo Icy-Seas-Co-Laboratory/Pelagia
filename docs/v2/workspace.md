@@ -105,10 +105,13 @@ discover the same source and kind, the more specific path supplies its settings
 and the preview reports the overlap.
 
 Review discovered sources, verification, and duplicates, then select
-**Register ready sources** once for the batch. Editing a discovered source's
-settings requires verification again. **Stop remaining** stops subsequent
-registration requests. A request already in progress may have committed and
-can be safely retried while the same preview remains open.
+**Register ready sources** once for the batch. Discovery fans out by subtree.
+Verification and registration handle independent sources concurrently. Sources
+with the same content fingerprint register in queue order, so the first
+successful source supplies the acquisition settings. Editing a discovered
+source’s settings requires verification again. **Stop remaining** stops
+dispatching and cancels browser requests. A registration already in progress
+may commit and can be safely retried while the same preview remains open.
 
 **Columns** controls the Name, Type, Size, Modified, and Path fields. The server
 sorts the authorized folder listing before its display limit. Add the folder
@@ -119,6 +122,11 @@ and access to the same configured import roots as the API. Apply the database
 migrations and restart the API and worker when upgrading. Each discovery job
 accepts up to 100 queued paths, scans up to 100,000 directories, and returns up
 to 10,000 sources. Private Registry uploads use **Import Image Archive**.
+
+`[file_browser].import_io_workers` defaults to four. Use the same value on
+the API and workers. The limit is shared across the Pelagia installation’s
+configured import roots, including overlapping mounts. Use a lower value on
+slow disks or network mounts if needed.
 
 ### Import source properties
 
@@ -797,9 +805,11 @@ their destinations. Status shares the normal left rail and right inspector.
   follow recorded stages; Columns can expose other known stages. Missing work
   stays unknown. Collections may overlap, so their counts are not additive.
 - **Queue** shows queued, leased, working and paused jobs.
-- **Health** shows API/database/queue availability, project queue conditions and
-  server-wide worker aggregates. Storage configuration is shown separately;
-  payload-store availability is not probed by this snapshot.
+- **Health** shows API/database/queue availability, project queue conditions,
+  server-wide worker counts and SkerryKV health. Server admins can see reported
+  disk use, cache memory, the hit rate, and other cache counters. Hot and cold
+  roles sharing an endpoint appear once. Health probes SkerryKV separately
+  from the project queue so a storage outage leaves queue information readable.
 
 Select a job to inspect its record and paged event history. Click again or press
 Space to toggle sticky selection; Shift adds the inclusive displayed range.

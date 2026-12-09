@@ -8,10 +8,11 @@ It never reads application configuration or a production schema.
 Run, for example::
 
     PELAGIA_RUN_REVIEW_SCALE=1 PELAGIA_REVIEW_SCALE_ROWS=1000000 \\
+      PELAGIA_REVIEW_SCALE_OUTPUT=/tmp/review-1m.json \\
       .venv/bin/pytest tests/test_review_scale.py -q -s
 
-Larger 10M/100M runs use the same harness by changing the row-count variable;
-they are measurements to collect, not readiness claims.
+For larger runs, estimate fixture relation, PostgreSQL WAL, and temporary file
+space on the database host before choosing a row count.
 """
 
 from __future__ import annotations
@@ -23,9 +24,10 @@ import statistics
 import subprocess
 import time
 import tracemalloc
-from math import ceil
 from datetime import datetime, timezone
+from math import ceil
 from pathlib import Path
+from tempfile import gettempdir
 from uuid import uuid4
 
 import pytest
@@ -44,7 +46,9 @@ _ENABLED = os.getenv("PELAGIA_RUN_REVIEW_SCALE") == "1"
 _ROWS = int(os.getenv("PELAGIA_REVIEW_SCALE_ROWS", "1000000"))
 _SAMPLES = int(os.getenv("PELAGIA_REVIEW_SCALE_SAMPLES", "30"))
 _PAGE_SIZE = int(os.getenv("PELAGIA_REVIEW_SCALE_PAGE_SIZE", "250"))
-_ARTIFACT = Path("docs/v2/benchmarks/review-query-2026-12-04.json")
+_ARTIFACT = Path(os.getenv(
+    "PELAGIA_REVIEW_SCALE_OUTPUT", str(Path(gettempdir()) / f"pelagia-review-scale-{_ROWS}.json"),
+))
 
 pytestmark = pytest.mark.skipif(
     not _ENABLED,
@@ -129,8 +133,8 @@ def _write_artifacts(result: dict) -> None:
         "",
         f"Recorded: {result['recorded_at']}. Synthetic rows: {result['row_count']:,}.",
         "",
-        "This is an isolated fixture-schema measurement, not a production or 100M readiness claim. "
-        "`first_use_ms` is the first request in this Python process; no operating-system/database cache was cleared.",
+        "This uses an isolated PostgreSQL fixture schema. "
+        "`first_use_ms` is the first timed request for each query shape, with no OS or database cache clearing.",
         "",
         "| Query | first use | p50 | p95 | p99 | payload |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
@@ -144,6 +148,8 @@ def _write_artifacts(result: dict) -> None:
         "",
         f"Samples per warm query: {result['samples']}; page size: {result['page_size']}; "
         f"tracemalloc delta for the largest response: {result['python_memory_delta_bytes']:,} B.",
+        f"Fixture load and analysis took {result['seed_seconds']:.2f} s. "
+        f"Fixture relations including indexes and TOAST used {result['fixture_relation_bytes']:,} B.",
         "",
         "Representative `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plans are retained in the adjacent JSON artifact.",
         "",
@@ -163,9 +169,8 @@ def _write_artifacts(result: dict) -> None:
         "## Scope and limitations",
         "",
         "The synthetic cohort is one project, asset, and refinement generation with generated geometry and sparse tags. "
-        "It does not measure real image/object-store throughput, concurrent production traffic, multiple-project isolation, or 10M/100M populations. "
-        "The [optimized 1M evidence](review-query-2026-12-04.json) is the adjacent JSON artifact; "
-        "it must not be extrapolated to those unmeasured workloads.",
+        "The test measures sequential metadata requests. "
+        "Image/object-store throughput, concurrent production traffic, and multiple-project workloads are outside its scope.",
     ])
     _ARTIFACT.with_suffix(".md").write_text("\n".join(lines) + "\n")
 
@@ -192,7 +197,8 @@ def test_review_query_scale_uses_bounded_pages_and_records_plans(postgres_repo):
 
     # The inputs table is intentionally sufficient for the FK: synthetic rows
     # do not pretend to be source detections or image payloads.  Server-side
-    # generation bounds Python memory and makes 10M/100M runs parameter changes.
+    # generation bounds Python memory and makes the population configurable.
+    seed_started = time.perf_counter()
     with postgres_repo.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             f"""INSERT INTO {postgres_repo.schema}.refinement_generation_inputs
@@ -201,6 +207,7 @@ def test_review_query_scale_uses_bounded_pages_and_records_plans(postgres_repo):
                 FROM generate_series(1, %s)""",
             (generation["id"], project, record.frame_id, _ROWS - 1),
         )
+        assert cursor.rowcount == _ROWS - 1
         cursor.execute(
             f"""INSERT INTO {postgres_repo.schema}.versioned_refined_rois
                 (project_id, generation_id, asset_id, input_candidate_id, acquisition_run_id, frame_id,
@@ -223,6 +230,7 @@ def test_review_query_scale_uses_bounded_pages_and_records_plans(postgres_repo):
                 ) inputs""",
             (project, generation["id"], asset, record.run_id, record.frame_id, generation["id"], project),
         )
+        assert cursor.rowcount == _ROWS - 1
         # Make a sparse current descriptor assertion so the API's tag predicate
         # and compact tag projection are part of the measured query path.
         cursor.execute(
@@ -242,11 +250,20 @@ def test_review_query_scale_uses_bounded_pages_and_records_plans(postgres_repo):
                 (project_id, versioned_observation_id, concept_id, actor_username)
                 SELECT %s, id, %s, 'benchmark'
                 FROM {postgres_repo.schema}.versioned_refined_rois
-                WHERE generation_id = %s AND roi_index %% 10000 = 0""",
+                WHERE generation_id = %s AND roi_index > 0 AND roi_index %% 10000 = 0""",
             (project, tag_id, generation["id"]),
         )
-        cursor.execute(f"ANALYZE {postgres_repo.schema}.versioned_refined_rois")
         connection.commit()
+        for table in ("refinement_generation_inputs", "versioned_refined_rois", "observation_tag_assertions"):
+            cursor.execute(f"ANALYZE {postgres_repo.schema}.{table}")
+        connection.commit()
+        seed_seconds = time.perf_counter() - seed_started
+        cursor.execute(
+            """SELECT sum(pg_total_relation_size(c.oid)) AS bytes
+               FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = %s AND c.relkind = 'r'""", (postgres_repo.schema,),
+        )
+        fixture_relation_bytes = int(cursor.fetchone()["bytes"])
 
     base = {"generation_id": generation["id"], "asset_id": str(asset), "limit": _PAGE_SIZE}
     queries = {
@@ -261,23 +278,31 @@ def test_review_query_scale_uses_bounded_pages_and_records_plans(postgres_repo):
     summaries: dict[str, dict] = {}
     largest_memory_delta = 0
     for name, body in queries.items():
-        tracemalloc.start()
-        before, _ = tracemalloc.get_traced_memory()
         first_ms, first = _timed_post(client, viewer, body)
-        _, after = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
-        largest_memory_delta = max(largest_memory_delta, after - before)
         payload = first.json()
-        assert len(payload["observations"]) <= _PAGE_SIZE
-        if name == "sparse_rectangle_and_tag":
-            assert payload["matching_count"] <= 10_000 and payload["count_status"] == "exact"
-        elif _ROWS <= 10_000:
-            assert payload["matching_count"] == _ROWS and payload["count_status"] == "exact"
+        expected_count = (_ROWS - 1) // 10_000 if name == "sparse_rectangle_and_tag" else _ROWS
+        assert len(payload["observations"]) == min(expected_count, _PAGE_SIZE)
+        if expected_count <= 10_000:
+            assert payload["matching_count"] == expected_count and payload["count_status"] == "exact"
         else:
             assert payload["matching_count"] == 10_000 and payload["count_status"] == "at_least"
         assert len(first.content) < 2_000_000, "a 250-row page must remain bounded"
         samples = [_timed_post(client, viewer, body)[0] for _ in range(_SAMPLES)]
         summaries[name] = _summary(first_ms, samples, len(first.content))
+        if expected_count > _PAGE_SIZE:
+            _, second = _timed_post(client, viewer, {**body, "cursor": payload["next_cursor"]})
+            second_page = second.json()["observations"]
+            assert len(second_page) == min(expected_count - _PAGE_SIZE, _PAGE_SIZE)
+            assert {row["id"] for row in payload["observations"]}.isdisjoint(row["id"] for row in second_page)
+
+        tracemalloc.start()
+        try:
+            before, _ = tracemalloc.get_traced_memory()
+            _timed_post(client, viewer, body)
+            _, after = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        largest_memory_delta = max(largest_memory_delta, after - before)
 
     # Explain representative equivalent indexable order paths.  The complete
     # API SQL also projects annotations/tags/evidence; its timing is above.
@@ -298,8 +323,9 @@ def test_review_query_scale_uses_bounded_pages_and_records_plans(postgres_repo):
     result = {
         "recorded_at": datetime.now(timezone.utc).isoformat(), "row_count": _ROWS,
         "page_size": _PAGE_SIZE, "samples": _SAMPLES,
+        "seed_seconds": round(seed_seconds, 3), "fixture_relation_bytes": fixture_relation_bytes,
         "environment": _benchmark_environment(postgres_repo),
         "python_memory_delta_bytes": largest_memory_delta, "queries": summaries, "explain_analyze_buffers": explain,
-        "methodology": "First-use means first request in this test process; OS/PostgreSQL caches were not cleared. Warm percentiles use nearest-rank over API requests.",
+        "methodology": "First-use means first timed request for each query shape; OS/PostgreSQL caches were not cleared. Warm percentiles use nearest-rank over API requests.",
     }
     _write_artifacts(result)

@@ -1,0 +1,1449 @@
+{
+  "benchmark_date": "2026-12-09",
+  "cluster_settings": {
+    "fsync": "off",
+    "full_page_writes": "off",
+    "max_wal_size": "3GB",
+    "temp_file_limit": "8GB",
+    "wal_level": "minimal"
+  },
+  "measurements": [
+    {
+      "environment": {
+        "captured_at": "2026-12-09T16:02:18.007423+00:00",
+        "cpu_logical_count": 16,
+        "cpu_model": "Apple M3 Max",
+        "memory_bytes": 137438953472,
+        "platform": "macOS-26.7.3-arm64-arm-64bit",
+        "postgres": {
+          "max_parallel_workers": "8",
+          "max_parallel_workers_per_gather": "2",
+          "max_worker_processes": "8",
+          "server_version": "18.4 (Homebrew)",
+          "shared_buffers": "4GB",
+          "work_mem": "4MB"
+        },
+        "python": "3.12.2",
+        "transport": "local managed PostgreSQL fixture; DSN intentionally omitted"
+      },
+      "explain_analyze_buffers": {
+        "area": {
+          "Execution Time": 0.092,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.018,
+            "Actual Total Time": 0.083,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.018,
+                "Actual Total Time": 0.074,
+                "Async Capable": false,
+                "Disabled": false,
+                "Full-sort Groups": {
+                  "Group Count": 7,
+                  "Sort Methods Used": [
+                    "quicksort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 27,
+                    "Peak Sort Space Used": 27
+                  }
+                },
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Incremental Sort",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 100000,
+                "Plan Width": 24,
+                "Plans": [
+                  {
+                    "Actual Loops": 1,
+                    "Actual Rows": 251.0,
+                    "Actual Startup Time": 0.005,
+                    "Actual Total Time": 0.046,
+                    "Alias": "versioned_refined_rois",
+                    "Async Capable": false,
+                    "Disabled": false,
+                    "Filter": "(generation_id = '381cbf38-bf71-427c-9b79-5c826529e854'::uuid)",
+                    "Index Cond": "(project_id = '0ef99f5a-6c37-465a-bdb0-0317e69e04d8'::uuid)",
+                    "Index Name": "idx_versioned_refined_rois_review_area",
+                    "Index Searches": 1,
+                    "Local Dirtied Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Node Type": "Index Scan",
+                    "Parallel Aware": false,
+                    "Parent Relationship": "Outer",
+                    "Plan Rows": 100000,
+                    "Plan Width": 24,
+                    "Relation Name": "versioned_refined_rois",
+                    "Rows Removed by Filter": 0,
+                    "Rows Removed by Index Recheck": 0,
+                    "Scan Direction": "Forward",
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Hit Blocks": 252,
+                    "Shared Read Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Startup Cost": 0.42,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0,
+                    "Total Cost": 13550.23
+                  }
+                ],
+                "Presorted Key": [
+                  "area"
+                ],
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 252,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Sort Key": [
+                  "area DESC NULLS LAST",
+                  "id DESC"
+                ],
+                "Startup Cost": 1.94,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 16661.61
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 252,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 1.94,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 43.59
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.03,
+          "Triggers": []
+        },
+        "random": {
+          "Execution Time": 0.193,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.005,
+            "Actual Total Time": 0.186,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.005,
+                "Actual Total Time": 0.177,
+                "Alias": "versioned_refined_rois",
+                "Async Capable": false,
+                "Disabled": false,
+                "Filter": "(generation_id = '381cbf38-bf71-427c-9b79-5c826529e854'::uuid)",
+                "Index Cond": "(project_id = '0ef99f5a-6c37-465a-bdb0-0317e69e04d8'::uuid)",
+                "Index Name": "idx_versioned_refined_rois_review_shuffle",
+                "Index Searches": 1,
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Index Scan",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 100000,
+                "Plan Width": 24,
+                "Relation Name": "versioned_refined_rois",
+                "Rows Removed by Filter": 0,
+                "Rows Removed by Index Recheck": 0,
+                "Scan Direction": "Forward",
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 255,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Startup Cost": 0.42,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 13246.23
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 255,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 0.42,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 33.53
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.027,
+          "Triggers": []
+        },
+        "recorded": {
+          "Execution Time": 0.229,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.007,
+            "Actual Total Time": 0.22,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.007,
+                "Actual Total Time": 0.211,
+                "Alias": "versioned_refined_rois",
+                "Async Capable": false,
+                "Disabled": false,
+                "Filter": "(generation_id = '381cbf38-bf71-427c-9b79-5c826529e854'::uuid)",
+                "Index Cond": "(project_id = '0ef99f5a-6c37-465a-bdb0-0317e69e04d8'::uuid)",
+                "Index Name": "idx_versioned_refined_rois_review_recorded",
+                "Index Searches": 1,
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Index Scan",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 100000,
+                "Plan Width": 24,
+                "Relation Name": "versioned_refined_rois",
+                "Rows Removed by Filter": 0,
+                "Rows Removed by Index Recheck": 0,
+                "Scan Direction": "Forward",
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 254,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Startup Cost": 0.42,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 13322.23
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 254,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 0.42,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 33.72
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.033,
+          "Triggers": []
+        },
+        "sparse_rectangle": {
+          "Execution Time": 0.013,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 20.0,
+            "Actual Startup Time": 0.009,
+            "Actual Total Time": 0.01,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 10,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 20.0,
+                "Actual Startup Time": 0.009,
+                "Actual Total Time": 0.009,
+                "Async Capable": false,
+                "Disabled": false,
+                "Full-sort Groups": {
+                  "Group Count": 1,
+                  "Sort Methods Used": [
+                    "quicksort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 26,
+                    "Peak Sort Space Used": 26
+                  }
+                },
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Incremental Sort",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 10,
+                "Plan Width": 24,
+                "Plans": [
+                  {
+                    "Actual Loops": 1,
+                    "Actual Rows": 20.0,
+                    "Actual Startup Time": 0.003,
+                    "Actual Total Time": 0.006,
+                    "Alias": "versioned_refined_rois",
+                    "Async Capable": false,
+                    "Disabled": false,
+                    "Filter": "(generation_id = '381cbf38-bf71-427c-9b79-5c826529e854'::uuid)",
+                    "Index Cond": "((project_id = '0ef99f5a-6c37-465a-bdb0-0317e69e04d8'::uuid) AND (area >= '0'::double precision) AND (area <= '1'::double precision))",
+                    "Index Name": "idx_versioned_refined_rois_review_area",
+                    "Index Searches": 1,
+                    "Local Dirtied Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Node Type": "Index Scan",
+                    "Parallel Aware": false,
+                    "Parent Relationship": "Outer",
+                    "Plan Rows": 10,
+                    "Plan Width": 24,
+                    "Relation Name": "versioned_refined_rois",
+                    "Rows Removed by Filter": 0,
+                    "Rows Removed by Index Recheck": 0,
+                    "Scan Direction": "Forward",
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Hit Blocks": 23,
+                    "Shared Read Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Startup Cost": 0.42,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0,
+                    "Total Cost": 24.42
+                  }
+                ],
+                "Presorted Key": [
+                  "area"
+                ],
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 23,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Sort Key": [
+                  "area DESC NULLS LAST",
+                  "id DESC"
+                ],
+                "Startup Cost": 2.83,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 24.87
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 23,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 2.83,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 24.87
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.032,
+          "Triggers": []
+        }
+      },
+      "fixture_relation_bytes": 124698624,
+      "methodology": "First-use means first timed request for each query shape; OS/PostgreSQL caches were not cleared. Warm percentiles use nearest-rank over API requests.",
+      "page_size": 250,
+      "python_memory_delta_bytes": 2480614,
+      "queries": {
+        "area": {
+          "first_use_ms": 12.905,
+          "mean_ms": 14.424,
+          "p50_ms": 12.454,
+          "p95_ms": 40.108,
+          "p99_ms": 41.664,
+          "payload_bytes": 154465,
+          "samples": 30
+        },
+        "random": {
+          "first_use_ms": 12.993,
+          "mean_ms": 13.526,
+          "p50_ms": 12.519,
+          "p95_ms": 13.193,
+          "p99_ms": 40.696,
+          "payload_bytes": 154437,
+          "samples": 30
+        },
+        "recorded": {
+          "first_use_ms": 18.254,
+          "mean_ms": 15.711,
+          "p50_ms": 13.505,
+          "p95_ms": 41.781,
+          "p99_ms": 47.144,
+          "payload_bytes": 154446,
+          "samples": 30
+        },
+        "sparse_rectangle_and_tag": {
+          "first_use_ms": 4.882,
+          "mean_ms": 3.657,
+          "p50_ms": 3.447,
+          "p95_ms": 4.577,
+          "p99_ms": 4.719,
+          "payload_bytes": 6439,
+          "samples": 30
+        }
+      },
+      "recorded_at": "2026-12-09T16:02:17.996835+00:00",
+      "row_count": 100000,
+      "samples": 30,
+      "seed_seconds": 3.613
+    },
+    {
+      "environment": {
+        "captured_at": "2026-12-09T16:03:02.007929+00:00",
+        "cpu_logical_count": 16,
+        "cpu_model": "Apple M3 Max",
+        "memory_bytes": 137438953472,
+        "platform": "macOS-26.7.3-arm64-arm-64bit",
+        "postgres": {
+          "max_parallel_workers": "8",
+          "max_parallel_workers_per_gather": "2",
+          "max_worker_processes": "8",
+          "server_version": "18.4 (Homebrew)",
+          "shared_buffers": "4GB",
+          "work_mem": "4MB"
+        },
+        "python": "3.12.2",
+        "transport": "local managed PostgreSQL fixture; DSN intentionally omitted"
+      },
+      "explain_analyze_buffers": {
+        "area": {
+          "Execution Time": 0.165,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.072,
+            "Actual Total Time": 0.156,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.072,
+                "Actual Total Time": 0.147,
+                "Async Capable": false,
+                "Disabled": false,
+                "Full-sort Groups": {
+                  "Group Count": 3,
+                  "Sort Methods Used": [
+                    "quicksort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 29,
+                    "Peak Sort Space Used": 29
+                  }
+                },
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Incremental Sort",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 999998,
+                "Plan Width": 24,
+                "Plans": [
+                  {
+                    "Actual Loops": 1,
+                    "Actual Rows": 301.0,
+                    "Actual Startup Time": 0.005,
+                    "Actual Total Time": 0.087,
+                    "Alias": "versioned_refined_rois",
+                    "Async Capable": false,
+                    "Disabled": false,
+                    "Filter": "(generation_id = 'd9d7b306-5a17-4324-9c59-fe46c5b48384'::uuid)",
+                    "Index Cond": "(project_id = 'adea533f-e039-406a-ba53-178cec4acc07'::uuid)",
+                    "Index Name": "idx_versioned_refined_rois_review_area",
+                    "Index Searches": 1,
+                    "Local Dirtied Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Node Type": "Index Scan",
+                    "Parallel Aware": false,
+                    "Parent Relationship": "Outer",
+                    "Plan Rows": 999998,
+                    "Plan Width": 24,
+                    "Relation Name": "versioned_refined_rois",
+                    "Rows Removed by Filter": 0,
+                    "Rows Removed by Index Recheck": 0,
+                    "Scan Direction": "Forward",
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Hit Blocks": 306,
+                    "Shared Read Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Startup Cost": 0.42,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0,
+                    "Total Cost": 127353.01
+                  }
+                ],
+                "Pre-sorted Groups": {
+                  "Group Count": 3,
+                  "Sort Methods Used": [
+                    "quicksort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 32,
+                    "Peak Sort Space Used": 32
+                  }
+                },
+                "Presorted Key": [
+                  "area"
+                ],
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 306,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Sort Key": [
+                  "area DESC NULLS LAST",
+                  "id DESC"
+                ],
+                "Startup Cost": 16.5,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 173280.61
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 306,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 16.5,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 59.82
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.028,
+          "Triggers": []
+        },
+        "random": {
+          "Execution Time": 0.234,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.006,
+            "Actual Total Time": 0.226,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.006,
+                "Actual Total Time": 0.218,
+                "Alias": "versioned_refined_rois",
+                "Async Capable": false,
+                "Disabled": false,
+                "Filter": "(generation_id = 'd9d7b306-5a17-4324-9c59-fe46c5b48384'::uuid)",
+                "Index Cond": "(project_id = 'adea533f-e039-406a-ba53-178cec4acc07'::uuid)",
+                "Index Name": "idx_versioned_refined_rois_review_shuffle",
+                "Index Searches": 1,
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Index Scan",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 999998,
+                "Plan Width": 24,
+                "Relation Name": "versioned_refined_rois",
+                "Rows Removed by Filter": 0,
+                "Rows Removed by Index Recheck": 0,
+                "Scan Direction": "Forward",
+                "Shared Dirtied Blocks": 8,
+                "Shared Hit Blocks": 255,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Startup Cost": 0.42,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 131549.01
+              }
+            ],
+            "Shared Dirtied Blocks": 8,
+            "Shared Hit Blocks": 255,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 0.42,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 33.31
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.024,
+          "Triggers": []
+        },
+        "recorded": {
+          "Execution Time": 0.255,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.008,
+            "Actual Total Time": 0.245,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.008,
+                "Actual Total Time": 0.236,
+                "Alias": "versioned_refined_rois",
+                "Async Capable": false,
+                "Disabled": false,
+                "Filter": "(generation_id = 'd9d7b306-5a17-4324-9c59-fe46c5b48384'::uuid)",
+                "Index Cond": "(project_id = 'adea533f-e039-406a-ba53-178cec4acc07'::uuid)",
+                "Index Name": "idx_versioned_refined_rois_review_recorded",
+                "Index Searches": 1,
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Index Scan",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 999998,
+                "Plan Width": 24,
+                "Relation Name": "versioned_refined_rois",
+                "Rows Removed by Filter": 0,
+                "Rows Removed by Index Recheck": 0,
+                "Scan Direction": "Forward",
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 254,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Startup Cost": 0.42,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 132297.01
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 254,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 0.42,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 33.5
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.052,
+          "Triggers": []
+        },
+        "sparse_rectangle": {
+          "Execution Time": 0.102,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 200.0,
+            "Actual Startup Time": 0.049,
+            "Actual Total Time": 0.093,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 96,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 200.0,
+                "Actual Startup Time": 0.049,
+                "Actual Total Time": 0.086,
+                "Async Capable": false,
+                "Disabled": false,
+                "Full-sort Groups": {
+                  "Group Count": 2,
+                  "Sort Methods Used": [
+                    "quicksort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 29,
+                    "Peak Sort Space Used": 29
+                  }
+                },
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Incremental Sort",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 96,
+                "Plan Width": 24,
+                "Plans": [
+                  {
+                    "Actual Loops": 1,
+                    "Actual Rows": 200.0,
+                    "Actual Startup Time": 0.006,
+                    "Actual Total Time": 0.045,
+                    "Alias": "versioned_refined_rois",
+                    "Async Capable": false,
+                    "Disabled": false,
+                    "Filter": "(generation_id = 'd9d7b306-5a17-4324-9c59-fe46c5b48384'::uuid)",
+                    "Index Cond": "((project_id = 'adea533f-e039-406a-ba53-178cec4acc07'::uuid) AND (area >= '0'::double precision) AND (area <= '1'::double precision))",
+                    "Index Name": "idx_versioned_refined_rois_review_area",
+                    "Index Searches": 1,
+                    "Local Dirtied Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Node Type": "Index Scan",
+                    "Parallel Aware": false,
+                    "Parent Relationship": "Outer",
+                    "Plan Rows": 96,
+                    "Plan Width": 24,
+                    "Relation Name": "versioned_refined_rois",
+                    "Rows Removed by Filter": 0,
+                    "Rows Removed by Index Recheck": 0,
+                    "Scan Direction": "Forward",
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Hit Blocks": 205,
+                    "Shared Read Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Startup Cost": 0.42,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0,
+                    "Total Cost": 178.76
+                  }
+                ],
+                "Pre-sorted Groups": {
+                  "Group Count": 2,
+                  "Sort Methods Used": [
+                    "quicksort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 32,
+                    "Peak Sort Space Used": 32
+                  }
+                },
+                "Presorted Key": [
+                  "area"
+                ],
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 205,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Sort Key": [
+                  "area DESC NULLS LAST",
+                  "id DESC"
+                ],
+                "Startup Cost": 2.29,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 183.08
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 205,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 2.29,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 183.08
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.044,
+          "Triggers": []
+        }
+      },
+      "fixture_relation_bytes": 1200889856,
+      "methodology": "First-use means first timed request for each query shape; OS/PostgreSQL caches were not cleared. Warm percentiles use nearest-rank over API requests.",
+      "page_size": 250,
+      "python_memory_delta_bytes": 2480770,
+      "queries": {
+        "area": {
+          "first_use_ms": 13.549,
+          "mean_ms": 15.121,
+          "p50_ms": 13.193,
+          "p95_ms": 39.42,
+          "p99_ms": 39.652,
+          "payload_bytes": 154666,
+          "samples": 30
+        },
+        "random": {
+          "first_use_ms": 13.628,
+          "mean_ms": 13.734,
+          "p50_ms": 12.83,
+          "p95_ms": 13.308,
+          "p99_ms": 38.76,
+          "payload_bytes": 154649,
+          "samples": 30
+        },
+        "recorded": {
+          "first_use_ms": 17.875,
+          "mean_ms": 14.839,
+          "p50_ms": 12.891,
+          "p95_ms": 38.958,
+          "p99_ms": 40.983,
+          "payload_bytes": 154693,
+          "samples": 30
+        },
+        "sparse_rectangle_and_tag": {
+          "first_use_ms": 8.351,
+          "mean_ms": 6.922,
+          "p50_ms": 6.754,
+          "p95_ms": 7.915,
+          "p99_ms": 7.971,
+          "payload_bytes": 69919,
+          "samples": 30
+        }
+      },
+      "recorded_at": "2026-12-09T16:03:01.994239+00:00",
+      "row_count": 1000000,
+      "samples": 30,
+      "seed_seconds": 39.996
+    },
+    {
+      "environment": {
+        "captured_at": "2026-12-09T16:02:09.083875+00:00",
+        "cpu_logical_count": 16,
+        "cpu_model": "Apple M3 Max",
+        "memory_bytes": 137438953472,
+        "platform": "macOS-26.7.3-arm64-arm-64bit",
+        "postgres": {
+          "max_parallel_workers": "8",
+          "max_parallel_workers_per_gather": "2",
+          "max_worker_processes": "8",
+          "server_version": "18.4 (Homebrew)",
+          "shared_buffers": "4GB",
+          "work_mem": "4MB"
+        },
+        "python": "3.12.2",
+        "transport": "local managed PostgreSQL fixture; DSN intentionally omitted"
+      },
+      "explain_analyze_buffers": {
+        "area": {
+          "Execution Time": 0.504,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.483,
+            "Actual Total Time": 0.496,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.483,
+                "Actual Total Time": 0.487,
+                "Async Capable": false,
+                "Disabled": false,
+                "Full-sort Groups": {
+                  "Group Count": 1,
+                  "Sort Methods Used": [
+                    "quicksort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 29,
+                    "Peak Sort Space Used": 29
+                  }
+                },
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Incremental Sort",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 10000011,
+                "Plan Width": 24,
+                "Plans": [
+                  {
+                    "Actual Loops": 1,
+                    "Actual Rows": 1001.0,
+                    "Actual Startup Time": 0.005,
+                    "Actual Total Time": 0.384,
+                    "Alias": "versioned_refined_rois",
+                    "Async Capable": false,
+                    "Disabled": false,
+                    "Filter": "(generation_id = '92d1fb5d-d7b5-4c26-92a3-5b8eede83422'::uuid)",
+                    "Index Cond": "(project_id = 'c582427e-81da-40c6-95b7-68bc4cc73382'::uuid)",
+                    "Index Name": "idx_versioned_refined_rois_review_area",
+                    "Index Searches": 1,
+                    "Local Dirtied Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Node Type": "Index Scan",
+                    "Parallel Aware": false,
+                    "Parent Relationship": "Outer",
+                    "Plan Rows": 10000011,
+                    "Plan Width": 24,
+                    "Relation Name": "versioned_refined_rois",
+                    "Rows Removed by Filter": 0,
+                    "Rows Removed by Index Recheck": 0,
+                    "Scan Direction": "Forward",
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Hit Blocks": 1017,
+                    "Shared Read Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Startup Cost": 0.56,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0,
+                    "Total Cost": 1328059.03
+                  }
+                ],
+                "Pre-sorted Groups": {
+                  "Group Count": 1,
+                  "Sort Methods Used": [
+                    "top-N heapsort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 60,
+                    "Peak Sort Space Used": 60
+                  }
+                },
+                "Presorted Key": [
+                  "area"
+                ],
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 1017,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Sort Key": [
+                  "area DESC NULLS LAST",
+                  "id DESC"
+                ],
+                "Startup Cost": 177.45,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 1901549.71
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1017,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 177.45,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 224.99
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.028,
+          "Triggers": []
+        },
+        "random": {
+          "Execution Time": 0.766,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.243,
+            "Actual Total Time": 0.756,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.243,
+                "Actual Total Time": 0.749,
+                "Alias": "versioned_refined_rois",
+                "Async Capable": false,
+                "Disabled": false,
+                "Filter": "(generation_id = '92d1fb5d-d7b5-4c26-92a3-5b8eede83422'::uuid)",
+                "Index Cond": "(project_id = 'c582427e-81da-40c6-95b7-68bc4cc73382'::uuid)",
+                "Index Name": "idx_versioned_refined_rois_review_shuffle",
+                "Index Searches": 1,
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Index Scan",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 10000011,
+                "Plan Width": 24,
+                "Relation Name": "versioned_refined_rois",
+                "Rows Removed by Filter": 0,
+                "Rows Removed by Index Recheck": 0,
+                "Scan Direction": "Forward",
+                "Shared Dirtied Blocks": 183,
+                "Shared Hit Blocks": 251,
+                "Shared Read Blocks": 5,
+                "Shared Written Blocks": 0,
+                "Startup Cost": 0.56,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 1316879.03
+              }
+            ],
+            "Shared Dirtied Blocks": 183,
+            "Shared Hit Blocks": 251,
+            "Shared Read Blocks": 5,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 0.56,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 33.48
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.026,
+          "Triggers": []
+        },
+        "recorded": {
+          "Execution Time": 0.257,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.008,
+            "Actual Total Time": 0.247,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 250,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.007,
+                "Actual Total Time": 0.238,
+                "Alias": "versioned_refined_rois",
+                "Async Capable": false,
+                "Disabled": false,
+                "Filter": "(generation_id = '92d1fb5d-d7b5-4c26-92a3-5b8eede83422'::uuid)",
+                "Index Cond": "(project_id = 'c582427e-81da-40c6-95b7-68bc4cc73382'::uuid)",
+                "Index Name": "idx_versioned_refined_rois_review_recorded",
+                "Index Searches": 1,
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Index Scan",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 10000011,
+                "Plan Width": 24,
+                "Relation Name": "versioned_refined_rois",
+                "Rows Removed by Filter": 0,
+                "Rows Removed by Index Recheck": 0,
+                "Scan Direction": "Forward",
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 256,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Startup Cost": 0.56,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 1320187.03
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 256,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 0.56,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 33.56
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.034,
+          "Triggers": []
+        },
+        "sparse_rectangle": {
+          "Execution Time": 0.349,
+          "Plan": {
+            "Actual Loops": 1,
+            "Actual Rows": 250.0,
+            "Actual Startup Time": 0.327,
+            "Actual Total Time": 0.34,
+            "Async Capable": false,
+            "Disabled": false,
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Plan Rows": 2,
+            "Plan Width": 24,
+            "Plans": [
+              {
+                "Actual Loops": 1,
+                "Actual Rows": 250.0,
+                "Actual Startup Time": 0.327,
+                "Actual Total Time": 0.332,
+                "Async Capable": false,
+                "Disabled": false,
+                "Full-sort Groups": {
+                  "Group Count": 1,
+                  "Sort Methods Used": [
+                    "quicksort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 29,
+                    "Peak Sort Space Used": 29
+                  }
+                },
+                "Local Dirtied Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Written Blocks": 0,
+                "Node Type": "Incremental Sort",
+                "Parallel Aware": false,
+                "Parent Relationship": "Outer",
+                "Plan Rows": 2,
+                "Plan Width": 24,
+                "Plans": [
+                  {
+                    "Actual Loops": 1,
+                    "Actual Rows": 1002.0,
+                    "Actual Startup Time": 0.005,
+                    "Actual Total Time": 0.217,
+                    "Alias": "versioned_refined_rois",
+                    "Async Capable": false,
+                    "Disabled": false,
+                    "Filter": "(generation_id = '92d1fb5d-d7b5-4c26-92a3-5b8eede83422'::uuid)",
+                    "Index Cond": "((project_id = 'c582427e-81da-40c6-95b7-68bc4cc73382'::uuid) AND (area >= '0'::double precision) AND (area <= '1'::double precision))",
+                    "Index Name": "idx_versioned_refined_rois_review_area",
+                    "Index Searches": 1,
+                    "Local Dirtied Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Node Type": "Index Scan",
+                    "Parallel Aware": false,
+                    "Parent Relationship": "Outer",
+                    "Plan Rows": 1,
+                    "Plan Width": 24,
+                    "Relation Name": "versioned_refined_rois",
+                    "Rows Removed by Filter": 0,
+                    "Rows Removed by Index Recheck": 0,
+                    "Scan Direction": "Forward",
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Hit Blocks": 1015,
+                    "Shared Read Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Startup Cost": 0.56,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0,
+                    "Total Cost": 8.58
+                  }
+                ],
+                "Pre-sorted Groups": {
+                  "Group Count": 1,
+                  "Sort Methods Used": [
+                    "top-N heapsort"
+                  ],
+                  "Sort Space Memory": {
+                    "Average Sort Space Used": 60,
+                    "Peak Sort Space Used": 60
+                  }
+                },
+                "Presorted Key": [
+                  "area"
+                ],
+                "Shared Dirtied Blocks": 0,
+                "Shared Hit Blocks": 1015,
+                "Shared Read Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Sort Key": [
+                  "area DESC NULLS LAST",
+                  "id DESC"
+                ],
+                "Startup Cost": 8.59,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Total Cost": 8.64
+              }
+            ],
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1015,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Startup Cost": 8.59,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Total Cost": 8.64
+          },
+          "Planning": {
+            "Local Dirtied Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Written Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.037,
+          "Triggers": []
+        }
+      },
+      "fixture_relation_bytes": 12038873088,
+      "methodology": "First-use means first timed request for each query shape; OS/PostgreSQL caches were not cleared. Warm percentiles use nearest-rank over API requests.",
+      "page_size": 250,
+      "python_memory_delta_bytes": 2480264,
+      "queries": {
+        "area": {
+          "first_use_ms": 17.297,
+          "mean_ms": 17.143,
+          "p50_ms": 15.086,
+          "p95_ms": 42.804,
+          "p99_ms": 45.391,
+          "payload_bytes": 154919,
+          "samples": 30
+        },
+        "random": {
+          "first_use_ms": 14.605,
+          "mean_ms": 14.274,
+          "p50_ms": 13.093,
+          "p95_ms": 14.317,
+          "p99_ms": 45.658,
+          "payload_bytes": 154909,
+          "samples": 30
+        },
+        "recorded": {
+          "first_use_ms": 28.841,
+          "mean_ms": 15.937,
+          "p50_ms": 13.558,
+          "p95_ms": 45.109,
+          "p99_ms": 48.722,
+          "payload_bytes": 154932,
+          "samples": 30
+        },
+        "sparse_rectangle_and_tag": {
+          "first_use_ms": 25.651,
+          "mean_ms": 22.741,
+          "p50_ms": 21.524,
+          "p95_ms": 25.204,
+          "p99_ms": 53.114,
+          "payload_bytes": 176899,
+          "samples": 30
+        }
+      },
+      "recorded_at": "2026-12-09T16:02:09.067208+00:00",
+      "row_count": 10000000,
+      "samples": 30,
+      "seed_seconds": 1321.879
+    }
+  ],
+  "revision": "2dc5ffb",
+  "unmeasured": [
+    {
+      "estimated_fixture_relation_bytes": 120388730880,
+      "reason": "insufficient disk space",
+      "row_count": 100000000
+    }
+  ]
+}

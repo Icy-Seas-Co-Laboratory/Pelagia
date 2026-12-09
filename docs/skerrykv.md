@@ -18,6 +18,23 @@ endpoint and set `SKERRY_HOT_ROOT` to start a separate local instance. The TOML
 worker stack reads the same endpoint and token fields and starts its shared
 instance from `[skerry]`; set `managed = true` for externally operated stores.
 
+## Status and storage metrics
+
+Open **Status → Health** in Pelagia. The SkerryKV section probes each distinct
+configured endpoint. Server admins can see reported disk use (segment file sizes
+plus the index), live payload size, and cache memory, budgets, entries, hits,
+misses, and evictions where reported. The total counts a shared endpoint once
+and is incomplete when a store cannot report both sizes. This measures the
+store’s reported file sizes. Filesystem capacity, free space, and other files
+on the volume are outside those figures.
+
+Cache hits, misses, and evictions are cumulative for the running SkerryKV
+process. The hit rate is hits divided by hits plus misses. The API uses the
+configured storage credentials and reports when SkerryKV denies access to its
+status endpoint. Older versions may omit some fields. Pelagia identifies stale
+disk figures when SkerryKV reports them.
+
+
 SkerryKV objects are immutable and content addressed. PostgreSQL is the source
 of project ownership and object references, so do not use a hash obtained from
 another project to bypass Pelagia authorization. SkerryKV supports object deletion

@@ -131,7 +131,7 @@ is exercised; it does not imply completion of the broader scientific contract.
 |---|---|---|---|
 | Shared workspace | Shared panes, resize/collapse controls, task navigation, project settings and contextual Markdown Help | Continuous workbench, compact controls and help topics | Desktop/light/dark/narrow acceptance is recorded per milestone; accessibility audit and novice usability study remain |
 | Project-wide Review scope | Retained and Production populations, exact source/run/generation/collection filters, applied-filter chips | Project-scoped ROI browsing and filtering | Exact provenance remains separate from a deduplicated biological population |
-| Server query and selection | Server ordering before pagination, Random/Shuffle, fixed page sizes, exact query-wide selection and revision capture | Paged/filterable ROI browsing and working selections | General saved queries and measured 100M-ROI operation remain unverified; no manual selection-freezing UI |
+| Server query and selection | Server ordering before pagination, Random/Shuffle, fixed page sizes, exact query-wide selection and revision capture | Paged/filterable ROI browsing and working selections | [Synthetic Review API browsing through 10M ROIs](benchmarks/review-scale-2026-12-09.md) passed page and count checks. 100M operation and general saved queries remain unverified. Manual selection freezing remains outside the UI. |
 | Gallery, Table and selection | Fit/1:1 and persistent scale footer; sortable table headers and column gear; shared focus/selection | Relative pixel dimensions, scaling and dense scientific navigation | Physical calibration needs recorded data; large-catalog rendering/latency gates remain |
 | Scientific image inspection | Shared viewer with mask, coordinates, measurement, scale bars and asynchronous identity guards | Rich image inspection and exact coordinate spaces | Dedicated viewer regressions cover image swaps; broad scientific overlay acceptance remains incremental |
 | Asset and collection filmstrip | One thumbnail per asset; large preview and per-asset frame scrubber; compact run basket | Filmstrip and focused frame navigation | ROI-only collections do not imply recoverable source frames; further long-collection loading tests remain |
@@ -2065,3 +2065,21 @@ Registered PNG and video fixtures exercised List, Gallery and Filmstrip.
 Remote deployment and representative large network-mounted trees remain
 unverified. The separate Export history acceptance exposed a repeated-fetch
 loop outside the Import workflow.
+
+### SkerryKV metrics in Status Health — December 9, 2026
+
+Health now shows native SkerryKV segment/index and cache metrics for server
+administrators. PelagiaView’s Status page reports host disk space and store
+readiness. The current workbench reads SkerryKV’s own status response and groups
+shared endpoints. Chromium checks covered light 1440px, dark 1280px and dark
+390px, manual refresh, incomplete totals, stale disk statistics, and one tier
+unavailable while queue health remained visible. A local SkerryKV 0.2.1 instance
+provided real disk values and nonzero cache hits and misses. Remote deployment
+was outside the validation scope.
+
+### Parallel raw imports — December 9, 2026
+
+The queue keeps one review and registration flow. Progress counts completed
+sources across the concurrent requests. Duplicate registrations retain queue
+order. PostgreSQL coverage exercises subtree fan-out and the shared API and
+worker limit. No production filesystem throughput benchmark was run.

@@ -751,3 +751,54 @@ def test_cooperative_yields_are_not_reported_as_failure_retries(postgres_repo):
     assert overview['queue']['total']['retrying'] == 1
     assert overview['queue']['total']['retry_backoff'] == 1
     assert [row['id'] for row in overview['queue']['retrying_jobs']] == [str(failed['id'])]
+
+
+def test_storage_health_redacts_shared_metrics_and_counts_a_shared_endpoint_once(postgres_repo, monkeypatch):
+    from io import BytesIO
+
+    from Pelagia.storage.skerrykv import SkerryKVStore
+
+    project = postgres_repo.create_project(f"storage-health-{uuid4()}")
+    viewer = _authorization(postgres_repo, project["id"], "viewer")
+    admin = postgres_repo.create_user(f"storage-admin-{uuid4()}", password="test-password", is_admin=True)
+    session = postgres_repo.create_session(str(admin["id"]), str(project["id"]))
+    administrator = {"Authorization": f"Bearer {session['token']}"}
+    client = _client(postgres_repo)
+    context = client.app.state.context
+    context.kvstore = SkerryKVStore("http://shared.example:7788/", token="skerry-secret")
+    context.hot_storage = SkerryKVStore("http://shared.example:7788", token="skerry-secret")
+    calls = []
+
+    def status(request, timeout):
+        calls.append((request.full_url, request.get_header("Authorization"), timeout))
+        return BytesIO(json.dumps({
+            "health": "running",
+            "storage": {"physical_bytes": 2048, "index_bytes": 1024, "payload_bytes": 512, "active_segment": "private-id"},
+            "cache": {"hits": 75, "misses": 25, "entries": 9, "evictions": 0, "bytes": 512},
+            "listen": "private-address",
+            "errors": ["private-error"],
+        }).encode())
+
+    monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", status)
+    url = "/v2/dashboard/storage-health"
+    assert client.get(url).status_code == 401
+    assert not calls
+    public = client.get(url, headers=viewer).json()
+    assert public == {
+        "metrics_visible": False, "total_disk_used_bytes": None,
+        "instances": [{"roles": ["cold", "hot"], "status": "available", "stats_stale": False, "disk": None, "cache": None}],
+    }
+    calls.clear()
+    response = client.get(url, headers=administrator)
+    assert response.status_code == 200, response.text
+    assert calls == [("http://shared.example:7788/v1/status", "Bearer skerry-secret", 2.0)]
+    result = response.json()
+    assert result["metrics_visible"]
+    assert result["total_disk_used_bytes"] == 3072
+    [instance] = result["instances"]
+    assert instance["disk"] == {"used_bytes": 3072, "segment_bytes": 2048, "index_bytes": 1024, "live_payload_bytes": 512}
+    assert instance["cache"]["hits"] == 75
+    assert instance["cache"]["evictions"] == 0
+    assert instance["cache"]["payload_budget_bytes"] is None
+    for private in ("private-id", "private-address", "private-error", "skerry-secret", "shared.example"):
+        assert private not in response.text

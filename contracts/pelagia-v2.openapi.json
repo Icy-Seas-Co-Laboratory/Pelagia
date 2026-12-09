@@ -2320,6 +2320,253 @@
         "title": "DashboardQueueTotal",
         "type": "object"
       },
+      "DashboardStorageCache": {
+        "properties": {
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytes"
+          },
+          "entries": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entries"
+          },
+          "evictions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evictions"
+          },
+          "hits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hits"
+          },
+          "metadata_budget_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Budget Bytes"
+          },
+          "metadata_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Bytes"
+          },
+          "misses": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Misses"
+          },
+          "payload_budget_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Budget Bytes"
+          },
+          "retained_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained Bytes"
+          }
+        },
+        "title": "DashboardStorageCache",
+        "type": "object"
+      },
+      "DashboardStorageDisk": {
+        "properties": {
+          "index_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index Bytes"
+          },
+          "live_payload_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Payload Bytes"
+          },
+          "segment_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Bytes"
+          },
+          "used_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Bytes"
+          }
+        },
+        "title": "DashboardStorageDisk",
+        "type": "object"
+      },
+      "DashboardStorageHealth": {
+        "properties": {
+          "instances": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardStorageInstance"
+            },
+            "title": "Instances",
+            "type": "array"
+          },
+          "metrics_visible": {
+            "title": "Metrics Visible",
+            "type": "boolean"
+          },
+          "total_disk_used_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Disk Used Bytes"
+          }
+        },
+        "required": [
+          "metrics_visible",
+          "instances"
+        ],
+        "title": "DashboardStorageHealth",
+        "type": "object"
+      },
+      "DashboardStorageInstance": {
+        "properties": {
+          "cache": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardStorageCache"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "disk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardStorageDisk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "roles": {
+            "items": {
+              "enum": [
+                "cold",
+                "hot"
+              ],
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
+          "stats_stale": {
+            "default": false,
+            "title": "Stats Stale",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "degraded",
+              "unavailable",
+              "unknown",
+              "starting",
+              "restricted",
+              "not_configured",
+              "unsupported"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "roles",
+          "status"
+        ],
+        "title": "DashboardStorageInstance",
+        "type": "object"
+      },
       "DescriptiveMetadataChange": {
         "additionalProperties": false,
         "properties": {
@@ -9724,6 +9971,12 @@
       },
       "SourceDiscoveryJob": {
         "properties": {
+          "concurrency": {
+            "maximum": 32.0,
+            "minimum": 1.0,
+            "title": "Concurrency",
+            "type": "integer"
+          },
           "error": {
             "anyOf": [
               {
@@ -9761,7 +10014,8 @@
         },
         "required": [
           "id",
-          "status"
+          "status",
+          "concurrency"
         ],
         "title": "SourceDiscoveryJob",
         "type": "object"
@@ -13428,6 +13682,28 @@
           }
         },
         "summary": "Dashboard Progress",
+        "tags": [
+          "v2",
+          "v2-dashboard"
+        ]
+      }
+    },
+    "/v2/dashboard/storage-health": {
+      "get": {
+        "operationId": "dashboard_storage_health_v2_dashboard_storage_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardStorageHealth"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Dashboard Storage Health",
         "tags": [
           "v2",
           "v2-dashboard"

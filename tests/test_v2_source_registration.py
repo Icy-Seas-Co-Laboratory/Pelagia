@@ -1111,3 +1111,75 @@ def test_queued_source_discovery_is_durable_idempotent_and_owner_scoped(postgres
     assert shallow["sources"] == []
     assert private["sources"] == []
     assert private["warnings"]
+
+
+def test_one_recursive_import_fans_out_to_four_scans(postgres_repo, tmp_path, monkeypatch):
+    from threading import Barrier, Lock
+
+    from Pelagia.services import import_discovery
+    from Pelagia.workers.registry import default_handler_registry
+    from Pelagia.workers.worker import Worker
+
+    project = postgres_repo.create_project(f"parallel-discovery-{uuid4().hex}")
+    root = tmp_path / "deployment"
+    for index in range(6):
+        _source(root / f"sequence-{index}")
+    client = _client(postgres_repo, root)
+    headers = _authorization(postgres_repo, project["id"], "editor")
+    real_walk = import_discovery.walk
+    simultaneous = Barrier(4, timeout=10)
+    lock = Lock()
+    started = 0
+
+    def instrumented_walk(path, *args, **kwargs):
+        nonlocal started
+        if path.name.startswith("sequence-"):
+            with lock:
+                started += 1
+                rendezvous = started <= 4
+            if rendezvous:
+                simultaneous.wait()
+        yield from real_walk(path, *args, **kwargs)
+
+    monkeypatch.setattr(import_discovery, "walk", instrumented_walk)
+    reply = client.post("/v2/imports/discovery-jobs", headers=headers, json={
+        "request_id": str(uuid4()), "entries": [{"source_path": str(root), "recursive": True}],
+    })
+    assert reply.status_code == 202, reply.text
+    assert reply.json()["concurrency"] == 4
+
+    postgres_repo.config.queue.min_available_memory_fraction = 0
+    worker = Worker(client.app.state.context, default_handler_registry(), worker_id="parallel-discovery-test")
+    worker.run_once(stages=[PipelineStage.SOURCE_DISCOVERY])
+    job = client.get(f"/v2/imports/discovery-jobs/{reply.json()['id']}", headers=headers).json()
+    assert job["status"] == "succeeded", job
+    assert [source["filename"] for source in job["groups"][0]["sources"]] == [f"sequence-{index}" for index in range(6)]
+
+
+def test_registration_and_preview_share_discovery_io_slots(postgres_repo, tmp_path):
+    from contextlib import ExitStack
+
+    project = postgres_repo.create_project(f"import-budget-{uuid4().hex}")
+    root = tmp_path / "media"
+    _source(root)
+    client = _client(postgres_repo, root)
+    headers = _authorization(postgres_repo, project["id"], "editor")
+    body = {
+        "source_path": str(root), "kind": "image_sequence",
+        "scan_mode": "area_scan", "source_foreground_polarity": "dark",
+    }
+    preview = client.post("/v2/imports/preview", headers=headers, json=body)
+    assert preview.status_code == 200, preview.text
+    registration = {**body, "request_id": str(uuid4()), "checksum": preview.json()["checksum"]}
+
+    with ExitStack() as stack:
+        for _ in range(4):
+            assert stack.enter_context(postgres_repo.import_io_slot(wait_seconds=0))
+        denied = client.post("/v2/imports/preview", headers=headers, json=body)
+        assert denied.status_code == 503
+        assert denied.headers["Retry-After"] == "1"
+        denied = client.post("/v2/imports", headers=headers, json=registration)
+        assert denied.status_code == 503
+        assert not postgres_repo.list_assets(project_id=str(project["id"]))
+
+    assert client.post("/v2/imports", headers=headers, json=registration).status_code == 201

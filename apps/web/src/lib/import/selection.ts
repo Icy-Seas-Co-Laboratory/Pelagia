@@ -55,6 +55,17 @@ export function saveImportImageDefaults(server: string, user: string, context: S
 }
 
 export const importQueueLimit = 100;
+export const defaultImportConcurrency = 4;
+
+export async function runImportWorkers<T>(
+	work: T[], concurrency: number, signal: AbortSignal, run: (entry: T) => Promise<void>,
+): Promise<void> {
+	let next = 0;
+	async function worker() {
+		while (!signal.aborted && next < work.length) await run(work[next++]);
+	}
+	await Promise.all(Array.from({ length: Math.min(concurrency, work.length) }, worker));
+}
 export type DiscoveryIntent = { signature: string; requestId: string; jobId?: string };
 type ImportState = {
 	paths: QueuedImportPath[];
@@ -62,6 +73,7 @@ type ImportState = {
 	signature: string;
 	warnings: string[];
 	discovery: DiscoveryIntent | null;
+	concurrency: number;
 	ledger: Map<string, ImportItem>;
 };
 
@@ -96,7 +108,7 @@ export function restoreImportQueue(client: PelagiaClient, server: string, user: 
 }
 
 export function importState(client: PelagiaClient): ImportState {
-	return states.get(client) ?? { paths: [], items: [], signature: '', warnings: [], discovery: null, ledger: new Map() };
+	return states.get(client) ?? { paths: [], items: [], signature: '', warnings: [], discovery: null, concurrency: defaultImportConcurrency, ledger: new Map() };
 }
 
 export function saveImportState(client: PelagiaClient, state: ImportState): void {

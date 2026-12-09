@@ -1,11 +1,14 @@
 """Scan configured server source paths without opening media or registering assets."""
 
+from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from itertools import count
+from math import ceil
 from os import walk
 from pathlib import Path
-from typing import Any
+from typing import Any, ContextManager
 
 from ..config import FileBrowserConfig
 from ..domain import AssetKind
@@ -14,6 +17,7 @@ from ..processing.ingest import is_interchange_dataset, is_supported_image_file,
 MAX_DISCOVERED_SOURCES = 10_000
 MAX_DISCOVERY_DIRECTORIES = 100_000
 _MAX_WARNINGS_PER_PATH = 50
+_MAX_SCAN_CHUNK_SIZE = 16
 ResolvePath = Callable[[Path], Path]
 
 
@@ -85,6 +89,7 @@ def selected_paths(resolve: ResolvePath, roots: list[Path], paths: list[str], *,
 def discover_sources(
     resolve: ResolvePath, roots: list[Path], selected: list[Path], recursive: bool,
     directory_budget: Iterator[int],
+    on_subdirectories: Callable[[list[Path]], None] | None = None,
 ) -> tuple[list[DiscoveredSource], list[str]]:
     """Bounded discovery deliberately does not interpret interchange packages as frames."""
     sources: dict[tuple[str, str], DiscoveredSource] = {}
@@ -170,6 +175,8 @@ def discover_sources(
                     warn(f"Skipped unsupported Pelagia interchange package: {child}")
                     continue
                 kept_directories.append(name)
+            if on_subdirectories is not None:
+                on_subdirectories([folder / name for name in kept_directories])
             directory_names[:] = kept_directories if recursive else []
 
             image_files: list[Path] = []
@@ -207,40 +214,121 @@ def discover_sources(
     return sorted(sources.values(), key=lambda source: (source.kind, source.source_path.casefold())), warnings
 
 
-def scan_import_queue(config: FileBrowserConfig, entries: list[dict[str, Any]]) -> dict[str, Any]:
-    """Return one result per input so each source can inherit its path's context."""
+@dataclass(frozen=True)
+class _ScanTask:
+    index: int
+    path: Path
+    recursive: bool
+    selected: bool = False
+
+
+@dataclass
+class _ScanResult:
+    task: _ScanTask
+    sources: list[DiscoveredSource]
+    warnings: list[str]
+    children: list[Path]
+    unreadable: bool = False
+
+
+def scan_import_queue(
+    config: FileBrowserConfig, entries: list[dict[str, Any]],
+    io_slot: Callable[[], ContextManager[bool]],
+) -> dict[str, Any]:
+    """Scan queued paths and their subdirectories with bounded global I/O."""
     roots = configured_roots(config)
     namespace = roots[0] / "registry-uploads"
     canonical_namespace = namespace.resolve()
     visible_roots = [root for root in roots if root.is_dir()]
     directory_budget = count(1)
-    groups = []
     source_count = 0
+    sources_by_group: list[dict[tuple[str, str], DiscoveredSource]] = [{} for _ in entries]
+    warnings_by_group: list[list[str]] = [[] for _ in entries]
+    failed: dict[int, str] = {}
 
     def resolve(path: Path) -> Path:
         return resolve_raw_source(path, roots, namespace, canonical_namespace)
 
-    for index, entry in enumerate(entries):
+    def scan(task: _ScanTask) -> _ScanResult:
         try:
-            path = resolve(Path(entry["source_path"]))
+            path = resolve(task.path)
         except (OSError, RuntimeError):
-            groups.append({"index": index, "sources": [], "warnings": [
-                f"Queued path {index + 1} is unavailable or outside the configured raw import locations.",
-            ]})
-            continue
-        if not any(_is_visible_source(path, root) for root in visible_roots):
-            groups.append({"index": index, "sources": [], "warnings": [
-                f"Queued path {index + 1} is outside the visible import locations.",
-            ]})
-            continue
+            return _ScanResult(task, [], [
+                f"Queued path {task.index + 1} is unavailable or outside the configured raw import locations."
+                if task.selected else f"Skipped unavailable directory: {task.path}",
+            ], [])
+        path_changed = not task.selected and (path != task.path or not path.is_dir())
+        if path_changed or not any(_is_visible_source(path, root) for root in visible_roots):
+            return _ScanResult(task, [], [
+                f"Skipped path outside the visible import locations or changed during discovery: {task.path}",
+            ], [])
+        children: list[Path] = []
         try:
             sources, warnings = discover_sources(
-                resolve, visible_roots, [path], entry["recursive"], directory_budget,
+                resolve, visible_roots, [path], False, directory_budget,
+                on_subdirectories=children.extend if task.recursive else None,
             )
         except DiscoveryReadError as exc:
-            sources, warnings = [], [str(exc)]
-        source_count += len(sources)
-        if source_count > MAX_DISCOVERED_SOURCES:
-            raise DiscoveryError(f"Discovery exceeds the {MAX_DISCOVERED_SOURCES} source limit; narrow the queue.")
-        groups.append({"index": index, "sources": [asdict(source) for source in sources], "warnings": warnings})
+            return _ScanResult(task, [], [str(exc)], [], unreadable=True)
+        return _ScanResult(task, sources, warnings, children)
+
+    def scan_chunk(tasks: list[_ScanTask]) -> list[_ScanResult]:
+        # A permit covers several shallow scans to avoid opening a database
+        # session for every directory. Return child tasks to the shared queue.
+        with io_slot():
+            return [scan(task) for task in tasks]
+
+    pending = deque(
+        _ScanTask(index, Path(entry["source_path"]), entry["recursive"], selected=True)
+        for index, entry in enumerate(entries)
+    )
+    workers = config.import_io_workers
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        active = set()
+        while pending or active:
+            while pending and len(active) < workers:
+                available_workers = workers - len(active)
+                chunk_size = min(_MAX_SCAN_CHUNK_SIZE, ceil(len(pending) / available_workers))
+                tasks = [pending.popleft() for _ in range(chunk_size)]
+                tasks = [task for task in tasks if task.index not in failed]
+                if tasks:
+                    active.add(executor.submit(scan_chunk, tasks))
+            if not active:
+                break
+            completed, active = wait(active, return_when=FIRST_COMPLETED)
+            for future in completed:
+                for result in future.result():
+                    index = result.task.index
+                    if result.unreadable:
+                        reason = result.warnings[0]
+                        failed[index] = min(failed.get(index, reason), reason)
+                    if index in failed:
+                        continue
+                    sources = sources_by_group[index]
+                    for source in result.sources:
+                        key = (source.kind, source.source_path)
+                        if key not in sources:
+                            source_count += 1
+                            sources[key] = source
+                    if source_count > MAX_DISCOVERED_SOURCES:
+                        raise DiscoveryError(f"Discovery exceeds the {MAX_DISCOVERED_SOURCES} source limit; narrow the queue.")
+                    warnings = warnings_by_group[index]
+                    if len(warnings) <= _MAX_WARNINGS_PER_PATH:
+                        remaining = _MAX_WARNINGS_PER_PATH - len(warnings)
+                        warnings.extend(result.warnings[:remaining])
+                        if len(result.warnings) > remaining:
+                            warnings.append("Additional discovery warnings omitted.")
+                    pending.extend(_ScanTask(index, child, True) for child in result.children)
+
+    groups = []
+    for index, sources in enumerate(sources_by_group):
+        groups.append({
+            "index": index,
+            "sources": [] if index in failed else [
+                asdict(source) for source in sorted(
+                    sources.values(), key=lambda source: (source.kind, source.source_path.casefold(), source.source_path),
+                )
+            ],
+            "warnings": [failed[index]] if index in failed else sorted(warnings_by_group[index]),
+        })
     return {"groups": groups}

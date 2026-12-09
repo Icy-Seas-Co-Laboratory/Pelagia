@@ -19,7 +19,7 @@ Evidence reviewed: v2 baseline `2b19c56`, PelagiaView `14b350734d7444150709182f9
 |---|---|---|---|
 | 1. Shared scientific workspace: persistent shell, resizable/collapsible panes, contextual toolbar, shared inspector across four modes and contextual Explorer | incomplete | Import, Process, Explorer, Review, and Export share shell, appropriate query/experiment state, pane resize/collapse, keyboard operation, independent scroll ownership, and deep-link restoration at 1440×900 and 390×820 | All four modes and contextual Explorer use `WorkbenchPanes`; Explorer launches from Process/Presets with scoped experiment state. Common query state and inspectors with shared scientific tools remain open (`ui-audit.md`). |
 | 2. Project-wide exploration by default; generation/run/collection/profile are selectable scopes | incomplete | Opening Review returns all project observations in preferred Production scope; users can switch historical generation, run, asset, collection, and profile scopes without prerequisite selection; counts and scope are explicit | Production and asset browsing exercised in the browser. `tests/test_api_v2.py` covers exact generation and reused-run mappings. Collection and alternate-profile scopes and exact result counts remain open. |
-| 3. Server-side query, filtering, sorting, pagination, selection; no arbitrary loaded-record/export limits | incomplete | Typed filters execute server-side across the project; stable keyset pages and deterministic sort survive concurrent inserts; all matching freezes exact membership; export uses the frozen set | Review SQL sort/random, fixed cursor pages, bounded counts, async freeze/export and 1M synthetic plans tested. Wider entity/field coverage and 100M capacity remain open; see delivery record. |
+| 3. Server-side query, filtering, sorting, pagination, selection; no arbitrary loaded-record/export limits | incomplete | Typed filters execute server-side across the project; stable keyset pages and deterministic sort survive concurrent inserts; all matching freezes exact membership; export uses the frozen set | Review SQL sort/random, fixed cursor pages, bounded counts, async freeze/export and [synthetic browsing through 10M ROIs](benchmarks/review-scale-2026-12-09.md) tested. Wider entity/field coverage and 100M capacity remain open. |
 | 4. Declarative pipeline from registered assets through extraction, preprocessing, segmentation, refinement, optional inference | incomplete | Registered assets expose per-stage state; configurable graph and named preset revisions produce preview, reusable/experimental generations, resumable jobs, and asset-level errors; no silent overwrite | Immutable project preset revisions now model preprocessing, segmentation and ROI refinement. The versioned executor, exact correction bindings, extraction/background/flat-field/classification schemas and scheduler integration remain. |
 | 5. PelagiaView visual parity and improved scientific tools | incomplete | Fit/original-pixel gallery, mixed-aspect packing, frame filmstrip, plots, coordinate-safe overlays, comparisons, measurements, downloads, and Explorer pass light/dark visual and interaction review using real imagery | Image Table and Normalize height complement Gallery and Plot. Calibrated physical scaling, embedding/PCA/UMAP tools, frame/telemetry plots, comparison and Explorer remain open. |
 | 6. Unified Review: taxonomy, model evidence, annotations/history, bulk actions, feature space, datasets | incomplete | Human/model evidence, immutable provenance, conflict-aware batch actions and stored feature spaces share frozen query semantics | Vocabulary/tag lifecycle, taxonomy counts, compact evidence, batch actions and finalize/thaw have focused acceptance. General dataset assembly, advanced similarity and large embedding cohorts remain open. |
@@ -47,7 +47,7 @@ below; unrelated entity/export/deployment objectives remain open.
 | Select page/all matching, batch label/tag/review, undo and export | tested foundation | Durable asynchronous freeze, conflict-aware jobs, cancellation/revocation/retry tests and queued ZIP; 100M throughput not measured. Dataset assembly remains open. |
 | Finalize project assets / thaw | tested foundation | Async repeatable-read seal, scientific-write guards, revision-fenced products, exact backend cancellation and archival tests; full-population scan costs unmeasured. |
 | Linked plot filters and persisted analysis | tested foundation | Multiple plots, one rectangle each, transforms, AND/self-exclusion, shared gallery; manifested PCA plus bounded per-run UMAP/HDBSCAN. Exact embedding cohorts above 5,000 remain unavailable. |
-| Scale and visual acceptance | incomplete | Representative-image browser captures in both themes, desktop and narrow viewports; one-million-row synthetic benchmark recorded. 10M/100M, concurrent production and storage/network measurements remain open. |
+| Scale and visual acceptance | incomplete | Representative-image browser captures in both themes, desktop and narrow viewports. [Synthetic metadata browsing measured at 100K, 1M and 10M ROIs](benchmarks/review-scale-2026-12-09.md). 100M, concurrent production and image storage/network measurements remain open. |
 
 ## Granular implementation inventory
 
@@ -1602,3 +1602,18 @@ scans run as idempotently submitted PostgreSQL jobs on a worker with
 `source_discovery` and access to the server’s import roots. Mixed-source
 registration preserves the existing per-source verification and duplicate
 checks. A production-scale filesystem scan remains unmeasured.
+
+### SkerryKV metrics in Status Health — December 9, 2026
+
+The Health view probes each distinct SkerryKV endpoint using the configured
+credentials. Project readers can inspect availability. Server administrators
+can inspect reported disk use and cache statistics, with shared hot and cold
+roles grouped once. Storage probe failures are independent of the queue view.
+
+### Parallel raw imports — December 9, 2026
+
+A discovery job can fan out into directory scans. Browser verification and
+registration run up to four independent sources concurrently by default, with
+same-fingerprint registrations kept in queue order. PostgreSQL coordinates the
+shared import I/O limit across API and worker processes. This limit applies to
+all configured import roots in the installation.

@@ -156,6 +156,7 @@ def test_core_config_loads_packaged_defaults_without_local_config():
     assert config.file_browser.root_path_kvstore.as_posix() == "data/kvstores"
     assert config.file_browser.root_path_import_dir.as_posix() == "data/import"
     assert config.file_browser.allowed_root_paths == []
+    assert config.file_browser.import_io_workers == 4
     assert config.image_data_storage.encoding == "jpg"
     assert config.image_data_storage.quality == 75
     assert config.auth.enabled is True
@@ -267,6 +268,7 @@ def test_core_config_loads_explicit_toml_overrides(tmp_path):
         root_path_kvstore = "/tmp/browser-kv"
         root_path_import_dir = "/tmp/raw-assets"
         allowed_root_paths = ["/tmp/shared", "/mnt/cruise"]
+        import_io_workers = 6
 
         [image_data_storage]
         encoding = "raw"
@@ -388,6 +390,7 @@ def test_core_config_loads_explicit_toml_overrides(tmp_path):
     assert config.kvstore.max_blob_bytes == 12345
     assert config.file_browser.root_path_kvstore.as_posix() == "/tmp/browser-kv"
     assert config.file_browser.root_path_import_dir.as_posix() == "/tmp/raw-assets"
+    assert config.file_browser.import_io_workers == 6
     assert [path.as_posix() for path in config.file_browser.allowed_root_paths] == [
         "/tmp/shared",
         "/mnt/cruise",
@@ -488,6 +491,7 @@ def test_core_config_env_overrides_toml(monkeypatch, tmp_path):
     monkeypatch.setenv("PELAGIA_IMAGE_DATA_STORAGE_ENCODING", "zstd")
     monkeypatch.setenv("PELAGIA_FILE_BROWSER_ROOT_PATH_KVSTORE", "/tmp/env-browser-kv")
     monkeypatch.setenv("PELAGIA_FILE_BROWSER_ROOT_PATH_IMPORT_DIR", "/tmp/env-import")
+    monkeypatch.setenv("PELAGIA_FILE_BROWSER_IMPORT_IO_WORKERS", "2")
     monkeypatch.setenv("PELAGIA_FILE_BROWSER_ALLOWED_ROOT_PATHS", "/tmp/env-raw,/mnt/env-cruise")
     monkeypatch.setenv("PELAGIA_ARTIFACTS_LOCAL_ROOT", "/tmp/env-pelagia-artifacts")
     monkeypatch.setenv("PELAGIA_ARTIFACT_PLUGINS_BUILTIN_ENABLED", "false")
@@ -534,6 +538,7 @@ def test_core_config_env_overrides_toml(monkeypatch, tmp_path):
     assert config.image_data_storage.encoding == "zstd"
     assert config.file_browser.root_path_kvstore.as_posix() == "/tmp/env-browser-kv"
     assert config.file_browser.root_path_import_dir.as_posix() == "/tmp/env-import"
+    assert config.file_browser.import_io_workers == 2
     assert [path.as_posix() for path in config.file_browser.allowed_root_paths] == [
         "/tmp/env-raw",
         "/mnt/env-cruise",

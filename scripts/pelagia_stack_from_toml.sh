@@ -38,6 +38,7 @@ PELAGIA_API_CORS_ALLOW_ORIGIN_REGEX=""
 PELAGIA_FILE_BROWSER_ROOT_PATH_KVSTORE=""
 PELAGIA_FILE_BROWSER_ROOT_PATH_IMPORT_DIR=""
 PELAGIA_FILE_BROWSER_ALLOWED_ROOT_PATHS=""
+PELAGIA_FILE_BROWSER_IMPORT_IO_WORKERS="${PELAGIA_FILE_BROWSER_IMPORT_IO_WORKERS:-4}"
 PELAGIA_VIDEO_INGEST_N_TILE=""
 PELAGIA_VIDEO_INGEST_PREFER_SOFTWARE_DECODE=""
 PELAGIA_VIDEO_INGEST_OPENCV_THREADS=""
@@ -287,6 +288,9 @@ config_rows = {
         file_browser.get("root_path_import_dir"),
         Path(os.environ.get("PELAGIA_FILE_BROWSER_ROOT_PATH_IMPORT_DIR", root_dir / "data" / "import")),
     ),
+    "file_browser_import_io_workers": str(file_browser.get(
+        "import_io_workers", os.environ.get("PELAGIA_FILE_BROWSER_IMPORT_IO_WORKERS", "4"),
+    )),
     "file_browser_allowed_root_paths": path_list_value(
         file_browser.get("allowed_root_paths"),
         os.environ.get("PELAGIA_FILE_BROWSER_ALLOWED_ROOT_PATHS", ""),
@@ -421,6 +425,7 @@ PY
                     skerry_root) SKERRY_ROOT="$value" ;;
                     file_browser_root_path_kvstore) PELAGIA_FILE_BROWSER_ROOT_PATH_KVSTORE="$value" ;;
                     file_browser_root_path_import_dir) PELAGIA_FILE_BROWSER_ROOT_PATH_IMPORT_DIR="$value" ;;
+                    file_browser_import_io_workers) PELAGIA_FILE_BROWSER_IMPORT_IO_WORKERS="$value" ;;
                     file_browser_allowed_root_paths) PELAGIA_FILE_BROWSER_ALLOWED_ROOT_PATHS="$value" ;;
                     video_ingest_n_tile) PELAGIA_VIDEO_INGEST_N_TILE="$value" ;;
                     video_ingest_prefer_software_decode) PELAGIA_VIDEO_INGEST_PREFER_SOFTWARE_DECODE="$value" ;;
@@ -620,7 +625,7 @@ start_stack() {
     export PELAGIA_HOT_STORAGE_ENDPOINT PELAGIA_HOT_STORAGE_TOKEN PELAGIA_HOT_STORAGE_TIMEOUT_SECONDS
     export PELAGIA_FILE_BROWSER_ROOT_PATH_KVSTORE
     export PELAGIA_FILE_BROWSER_ROOT_PATH_IMPORT_DIR
-    export PELAGIA_FILE_BROWSER_ALLOWED_ROOT_PATHS
+    export PELAGIA_FILE_BROWSER_ALLOWED_ROOT_PATHS PELAGIA_FILE_BROWSER_IMPORT_IO_WORKERS
     export PELAGIA_VIDEO_INGEST_N_TILE
     export PELAGIA_VIDEO_INGEST_PREFER_SOFTWARE_DECODE
     export PELAGIA_VIDEO_INGEST_OPENCV_THREADS

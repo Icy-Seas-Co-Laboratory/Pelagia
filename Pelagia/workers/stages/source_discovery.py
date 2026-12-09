@@ -7,4 +7,6 @@ from ...services.import_discovery import scan_import_queue
 
 
 def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
-    return scan_import_queue(context.config.file_browser, job["payload"]["entries"])
+    if context.repository is None:
+        raise RuntimeError("Source discovery requires a PostgreSQL repository.")
+    return scan_import_queue(context.config.file_browser, job["payload"]["entries"], context.repository.import_io_slot)

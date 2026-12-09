@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from itertools import count, islice
@@ -35,6 +36,13 @@ else:
 
     router = APIRouter(prefix="/imports", tags=["v2-imports"])
     _MAX_BROWSE_CHILDREN = 2_000
+
+    @contextmanager
+    def _import_io(repository):
+        with repository.import_io_slot(wait_seconds=2.0) as acquired:
+            if not acquired:
+                raise HTTPException(503, "Import workers are busy.", headers={"Retry-After": "1"})
+            yield
 
     def _is_legacy_full_sha256(value: str) -> bool:
         return len(value) == 71 and value.startswith("sha256:") and all(
@@ -172,6 +180,7 @@ else:
     class SourceDiscoveryJob(BaseModel):
         id: UUID
         status: str
+        concurrency: int = Field(ge=1, le=32)
         error: str | None = None
         groups: list[SourceDiscoveryGroup] | None = None
 
@@ -344,13 +353,14 @@ else:
     def preview_source(request: Request, body: SourcePreviewRequest) -> SourcePreview:
         auth = require_project_write(request)
         repository = get_repository(request)
-        asset = _single_asset(request, body)
-        return _preview(
-            asset, body,
-            _exact_checksum_duplicate(
-                repository, project_id=UUID(auth.project_id), asset=asset,
-            ),
-        )
+        with _import_io(repository):
+            asset = _single_asset(request, body)
+            return _preview(
+                asset, body,
+                _exact_checksum_duplicate(
+                    repository, project_id=UUID(auth.project_id), asset=asset,
+                ),
+            )
 
     def _browse_roots(request: Request) -> list[Path]:
         return [root for root in _configured_import_roots(request) if root.is_dir()]
@@ -372,8 +382,9 @@ else:
 
         roots = _browse_roots(request)
         try:
-            selected, selection_warnings = import_discovery.selected_paths(resolve, roots, body.source_paths, recursive=body.recursive)
-            sources, discovery_warnings = import_discovery.discover_sources(resolve, roots, selected, body.recursive, count(1))
+            with _import_io(get_repository(request)):
+                selected, selection_warnings = import_discovery.selected_paths(resolve, roots, body.source_paths, recursive=body.recursive)
+                sources, discovery_warnings = import_discovery.discover_sources(resolve, roots, selected, body.recursive, count(1))
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
         except import_discovery.DiscoveryError as exc:
@@ -384,10 +395,10 @@ else:
             warnings=selection_warnings + discovery_warnings,
         )
 
-    def _discovery_job(job: dict) -> SourceDiscoveryJob:
+    def _discovery_job(job: dict, concurrency: int) -> SourceDiscoveryJob:
         result = job.get("result") or {}
         return SourceDiscoveryJob(
-            id=job["id"], status=job["status"], error=job.get("error_message"),
+            id=job["id"], status=job["status"], concurrency=concurrency, error=job.get("error_message"),
             groups=result.get("groups") if job["status"] == "succeeded" else None,
         )
 
@@ -395,7 +406,8 @@ else:
     def queue_source_discovery(request: Request, body: QueuedSourceDiscoveryRequest) -> SourceDiscoveryJob:
         auth = require_project_write(request)
         entries = [entry.model_dump() for entry in body.entries]
-        job = get_repository(request).create_job(
+        repository = get_repository(request)
+        job = repository.create_job(
             PipelineStage.SOURCE_DISCOVERY, project_id=auth.project_id,
             payload={"entries": entries},
             summary=f"Discover raw import sources from {len(entries)} paths",
@@ -404,15 +416,16 @@ else:
         )
         if (job.get("payload") or {}).get("entries") != entries:
             raise HTTPException(409, "This discovery request ID already belongs to a different import queue.")
-        return _discovery_job(job)
+        return _discovery_job(job, repository.config.file_browser.import_io_workers)
 
     @router.get("/discovery-jobs/{job_id}", response_model=SourceDiscoveryJob)
     def source_discovery_status(request: Request, job_id: UUID) -> SourceDiscoveryJob:
         auth = require_project_read(request)
-        job = get_repository(request).get_job(str(job_id), project_id=auth.project_id)
+        repository = get_repository(request)
+        job = repository.get_job(str(job_id), project_id=auth.project_id)
         if not job or job["stage"] != PipelineStage.SOURCE_DISCOVERY.value or str(job.get("submitted_by_user_id")) != str(auth.user_id):
             raise HTTPException(404, "Import discovery job was not found.")
-        return _discovery_job(job)
+        return _discovery_job(job, repository.config.file_browser.import_io_workers)
 
     @router.get("/browse", response_model=SourceBrowsePage)
     def browse_sources(
@@ -509,10 +522,13 @@ else:
     def register_source(request: Request, body: SourceRegistrationRequest) -> SourceRegistration:
         """Freeze a checked source into an acquisition run with no worker jobs."""
         auth = require_project_write(request)
-        project_id = UUID(auth.project_id)
+        repository = get_repository(request)
+        with _import_io(repository):
+            return _register_source(request, body, UUID(auth.project_id), repository)
+
+    def _register_source(request: Request, body: SourceRegistrationRequest, project_id: UUID, repository) -> SourceRegistration:
         run_id = uuid5(project_id, f"pelagia-source-registration:{body.request_id}")
         canonical_input = _canonical_input(request, body)
-        repository = get_repository(request)
 
         # An exact retry is safe after the source has disappeared: only the
         # configured root check above runs before consulting the frozen reply.
@@ -596,7 +612,7 @@ else:
                         instrument="source-registration", source_path=asset.path, source_type=asset.kind,
                         created_at=datetime.now(timezone.utc),
                         metadata={
-                            "project_id": auth.project_id, "api_endpoint": "POST /v2/imports",
+                            "project_id": str(project_id), "api_endpoint": "POST /v2/imports",
                             "source_registration": {
                                 "input": canonical_input,
                                 "response": fresh_reply.model_dump(mode="json"),
@@ -604,7 +620,7 @@ else:
                         },
                         assets=[manifest],
                     ), jobs=[]),
-                    project_id=auth.project_id, _connection=connection,
+                    project_id=str(project_id), _connection=connection,
                 )
             connection.commit()
         return fresh_reply

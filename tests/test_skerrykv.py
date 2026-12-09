@@ -246,3 +246,60 @@ def test_put_many_matches_out_of_order_responses_by_ordinal(monkeypatch):
     store = SkerryKVStore("http://skerry.test")
     monkeypatch.setattr(store, "_open_batch_connection", lambda: (connection, "/v1/objects/batch-put"))
     assert store.put_many([b"first", b"second", b"third"]) == ["a" * 64, "b" * 64, "c" * 64]
+
+
+def test_storage_health_keeps_other_endpoint_results_when_a_store_is_unavailable(monkeypatch):
+    from Pelagia.config import CoreConfig
+    from Pelagia.services.context import AppContext
+    from Pelagia.services.storage_health import storage_health
+
+    cold = SkerryKVStore("https://cold.example", timeout_seconds=1.0)
+    hot = SkerryKVStore("https://hot.example")
+    context = AppContext(config=CoreConfig(), kvstore=cold, hot_storage=hot)
+
+    def status(self, *, deep, timeout_seconds):
+        assert not deep
+        if self is hot:
+            assert timeout_seconds == 2.0
+            raise TimeoutError("upstream details")
+        assert timeout_seconds == 1.0
+        return {
+            "health": "write-faulted", "stats_stale": True,
+            "storage": {"physical_bytes": 1024, "index_bytes": 512, "payload_bytes": -1},
+            "cache": {"hits": 0, "misses": 0, "entries": True},
+        }
+
+    monkeypatch.setattr(SkerryKVStore, "status", status)
+    snapshot = storage_health(context, include_metrics=True)
+    assert snapshot["total_disk_used_bytes"] is None
+    cold_health, hot_health = snapshot["instances"]
+    assert hot_health == {"roles": ["hot"], "status": "unavailable"}
+    assert cold_health["status"] == "degraded"
+    assert cold_health["stats_stale"] is True
+    assert cold_health["disk"]["used_bytes"] == 1536
+    assert cold_health["disk"]["live_payload_bytes"] is None
+    assert cold_health["cache"]["hits"] == 0
+    assert cold_health["cache"]["entries"] is None
+
+
+def test_storage_health_distinguishes_denied_status_and_startup(monkeypatch):
+    from Pelagia.config import CoreConfig
+    from Pelagia.services.context import AppContext
+    from Pelagia.services.storage_health import storage_health
+
+    def status(request, timeout):
+        if "cold.example" in request.full_url:
+            raise HTTPError(request.full_url, 403, "forbidden", {}, BytesIO(b"private"))
+        return _Response(b'{"lifecycle":"starting","startup":{"path":"private"}}')
+
+    monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", status)
+    result = storage_health(AppContext(
+        config=CoreConfig(),
+        kvstore=SkerryKVStore("https://cold.example"),
+        hot_storage=SkerryKVStore("https://hot.example"),
+    ), include_metrics=True)
+    assert result["total_disk_used_bytes"] is None
+    assert result["instances"] == [
+        {"roles": ["cold"], "status": "restricted"},
+        {"roles": ["hot"], "status": "starting"},
+    ]

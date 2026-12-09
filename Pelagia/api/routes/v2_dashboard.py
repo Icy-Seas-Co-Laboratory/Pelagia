@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...domain import JobStatus, PipelineStage
 from ...services.dashboard import DashboardService
+from ...services.storage_health import storage_health
 from ...storage.dashboard import DashboardAssetConflict, DashboardJobConflict
 from ...storage.postgres import ProjectAssetsFinalized
 from ..auth import require_project_read, require_project_write
@@ -106,6 +107,42 @@ class DashboardOverview(BaseModel):
     queue: DashboardQueueOverview
 
 
+class DashboardStorageDisk(BaseModel):
+    used_bytes: int | None = None
+    segment_bytes: int | None = None
+    index_bytes: int | None = None
+    live_payload_bytes: int | None = None
+
+
+class DashboardStorageCache(BaseModel):
+    entries: int | None = None
+    bytes: int | None = None
+    retained_bytes: int | None = None
+    payload_budget_bytes: int | None = None
+    metadata_bytes: int | None = None
+    metadata_budget_bytes: int | None = None
+    hits: int | None = None
+    misses: int | None = None
+    evictions: int | None = None
+
+
+class DashboardStorageInstance(BaseModel):
+    roles: list[Literal["cold", "hot"]]
+    status: Literal[
+        "available", "degraded", "unavailable", "unknown", "starting",
+        "restricted", "not_configured", "unsupported",
+    ]
+    stats_stale: bool = False
+    disk: DashboardStorageDisk | None = None
+    cache: DashboardStorageCache | None = None
+
+
+class DashboardStorageHealth(BaseModel):
+    metrics_visible: bool
+    total_disk_used_bytes: int | None = None
+    instances: list[DashboardStorageInstance]
+
+
 class ProcessingAssessmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -176,6 +213,13 @@ def dashboard_overview(request: Request) -> dict[str, Any]:
             hot_storage_configured=context.hot_storage is not None,
         )
     )
+
+
+@router.get("/storage-health", response_model=DashboardStorageHealth)
+def dashboard_storage_health(request: Request) -> dict[str, Any]:
+    auth = require_project_read(request)
+    # A shared store includes data and traffic from every project using it.
+    return storage_health(get_context(request), include_metrics=auth.is_admin)
 
 
 @router.get("/activities", response_model=DashboardPage)

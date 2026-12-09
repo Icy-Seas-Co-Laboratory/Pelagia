@@ -18,6 +18,14 @@ class SkerryKVError(RuntimeError):
     """Raised when SkerryKV rejects or cannot complete an operation."""
 
 
+class SkerryKVHTTPError(SkerryKVError):
+    """An HTTP response that rejected a SkerryKV request."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class SkerryKVBatchError(SkerryKVError):
     """A batch PUT was only partly acknowledged by SkerryKV.
 
@@ -69,21 +77,25 @@ class SkerryKVStore:
         self.root_path = self.endpoint
         self.initialized = True
 
-    def _request(self, path: str, *, data: bytes | None = None, method: str = "GET") -> bytes:
+    def _request(
+        self, path: str, *, data: bytes | None = None, method: str = "GET",
+        timeout_seconds: float | None = None,
+    ) -> bytes:
         headers = {"Accept": "application/json"}
         if data is not None:
             headers["Content-Type"] = "application/octet-stream"
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         request = Request(f"{self.endpoint}{path}", data=data, method=method, headers=headers)
+        timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
         try:
-            with urlopen(request, timeout=self.timeout_seconds) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return response.read()
         except HTTPError as exc:
             if exc.code == 404:
                 raise KeyError(path.rsplit("/", 1)[-1]) from exc
             detail = exc.read().decode("utf-8", "replace")
-            raise SkerryKVError(f"SkerryKV {method} {path} failed ({exc.code}): {detail}") from exc
+            raise SkerryKVHTTPError(exc.code, f"SkerryKV {method} {path} failed ({exc.code}): {detail}") from exc
         except URLError as exc:
             raise SkerryKVError(f"SkerryKV {method} {path} failed: {exc.reason}") from exc
 
@@ -307,9 +319,9 @@ class SkerryKVStore:
             raise SkerryKVError("SkerryKV returned a non-object garbage collection response.")
         return result
 
-    def status(self, *, deep: bool = True) -> dict[str, Any]:
+    def status(self, *, deep: bool = True, timeout_seconds: float | None = None) -> dict[str, Any]:
         del deep
-        response = self._request("/v1/status")
+        response = self._request("/v1/status", timeout_seconds=timeout_seconds)
         try:
             result = json.loads(response)
         except json.JSONDecodeError as exc:

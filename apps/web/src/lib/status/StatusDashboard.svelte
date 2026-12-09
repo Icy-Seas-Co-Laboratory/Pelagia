@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { appPath } from '#lib/app-path';
+	import type { Schema } from '@pelagia/api-client';
 	import { onDestroy, untrack } from 'svelte';
 	import { confirmAction } from '../confirmation';
 	import { addSelection, selectionRange } from '../workbench/selection';
@@ -10,6 +11,7 @@
 	import TableSortButton from '../workbench/TableSortButton.svelte';
 	import ViewModeControl from '../workbench/ViewModeControl.svelte';
 	import HelpChip from '../help/HelpChip.svelte';
+	import SkerryHealth from './SkerryHealth.svelte';
 	import ProcessBrowseNavigation from '../process/ProcessBrowseNavigation.svelte';
 	import AssetSourceThumbnail from '../process/AssetSourceThumbnail.svelte';
 	import AssetMetadataEditor, { type AssetMetadataPatch } from '../assets/AssetMetadataEditor.svelte';
@@ -24,7 +26,7 @@
 	type Job = { id: string; summary?: string; stage?: string; status: string; job_kind?: string | null; producer_job_id?: string | null; ml_stage?: MlStage | null; asset_id?: string | null; asset_filename?: string | null; control_reason?: string | null; progress?: { percent?: number | null; phase?: string | null; message?: string | null; attempt_current?: boolean; total?: number | null; completed?: number | null }; error_message?: string | null; failure_category?: string | null; attempt_count?: number; max_attempts?: number; available_at?: string | null; updated_at?: string | null; archived?: boolean; generation_id?: string | null; generation_completed_at?: string | null; processing_warnings?: string[] | null; source_frame_count_reported?: number | null; source_frame_count_decoded?: number | null };
 	type ResultPage<T> = { items: T[]; next_cursor?: string | null; stage_catalog?: string[]; column_catalog?: { id: string; label: string; type: string; field?: string; editable?: boolean; sort_key?: string }[]; comparison_target?: ProductionTarget | null; target_assessment_scope?: 'loaded_assets' | 'asset_pages_only' | null };
 	type Probe = { status: string; checked: boolean; configured?: boolean };
-	type Overview = { as_of: string; health: { status: string; reasons: string[]; api: Probe; database: Probe; cold_storage: Probe; hot_storage: Probe }; workers: { scope: string; online: number; busy: number }; queue: { total: Record<string, number | unknown>; by_stage: { stage: string; job_count: number }[]; health: Record<string, unknown>; recent_failures: Job[]; retrying_jobs?: Job[]; dependency_waiting_jobs?: Job[] } };
+	type Overview = { as_of: string; health: { status: string; reasons: string[]; api: Probe; database: Probe }; workers: { scope: string; online: number; busy: number }; queue: { total: Record<string, number | unknown>; by_stage: { stage: string; job_count: number }[]; health: Record<string, unknown>; recent_failures: Job[]; retrying_jobs?: Job[]; dependency_waiting_jobs?: Job[] } };
 	type OracleRecovery = { dependency: 'oracle_builder'; processing_open?: boolean; waiting: number; manual_retry_eligible: number; total_recoverable: number; retried?: number; auto_recovery: { enabled: boolean; poll_seconds: number } };
 	type Inspection = { job: Job; events: Record<string, unknown>[]; next_event_after_id: number | null };
 	type Action = 'pause' | 'resume' | 'retry' | 'stop' | 'archive' | 'unarchive';
@@ -46,6 +48,9 @@
 	let filtersOpen = $state(true);
 	let inspectorOpen = $state(true);
 	let overview = $state<Overview | null>(null);
+	let storageHealth = $state<Schema['DashboardStorageHealth'] | null>(null);
+	let storageLoading = $state(false);
+	let storageError = $state('');
 	let oracleRecovery = $state<OracleRecovery | null>(null);
 	let recoveryError = $state('');
 	let activities = $state<ResultPage<Job> | null>(null);
@@ -226,6 +231,15 @@
 		const signal = AbortSignal.any([control.signal, workspace.signal, AbortSignal.timeout(8_000)]);
 		const current = () => refreshRequest === control && workspace.client === client && workspace.project?.id === projectId && !control.signal.aborted;
 		loading = true; error = '';
+		if (view === 'health') {
+			storageLoading = true; storageError = '';
+			void client.request<Schema['DashboardStorageHealth']>('/v2/dashboard/storage-health', { signal, cache: 'no-store' })
+				.then((result) => { if (current()) storageHealth = result; })
+				.catch(() => { if (current()) storageError = 'SkerryKV health could not be checked.'; })
+				.finally(() => { if (current()) storageLoading = false; });
+		} else {
+			storageLoading = false;
+		}
 		try {
 			const [nextOverview, nextActivities, nextProgress, nextRecovery] = await Promise.all([
 				client.request<Overview>('/v2/dashboard/overview', { signal, cache: 'no-store' }),
@@ -261,11 +275,11 @@
 		} catch (reason) { if (current()) error = signal.aborted ? 'Status request timed out. Refresh to try again.' : reason instanceof Error ? reason.message : 'Status is unavailable.'; }
 		finally { if (current()) loading = false; }
 	}
-	function poll() { if (!document.hidden && !loading && !actionBusy && loadedPages === 1) void refresh(); }
+	function poll() { if (!document.hidden && !loading && !storageLoading && !actionBusy && loadedPages === 1) void refresh(); }
 	$effect(() => {
 		const client = workspace.client, projectId = workspace.project?.id, userId = workspace.user?.id;
 		try { dismissedNotices = JSON.parse(localStorage.getItem(noticeStorageKey()) ?? '[]'); } catch { dismissedNotices = []; }
-		untrack(() => { if (searchTimer) clearTimeout(searchTimer); search = ''; stageFilter = ''; includeArchived = false; refreshRequest?.abort(); actionRequest?.abort(); overview = null; oracleRecovery = null; recoveryError = ''; activities = null; progress = null; focused = null; jobDetail = null; jobEvents = []; nextEventAfterId = null; selectedJobIds = []; jobAnchor = null; selectedProgressIds = []; progressAnchor = null; error = ''; actionError = ''; actionMessage = ''; actionBusy = false; recoveryBusy = false; loading = false; loadedPages = 1; if (client && projectId) void refresh(); });
+		untrack(() => { if (searchTimer) clearTimeout(searchTimer); search = ''; stageFilter = ''; includeArchived = false; refreshRequest?.abort(); actionRequest?.abort(); overview = null; storageHealth = null; storageLoading = false; storageError = ''; oracleRecovery = null; recoveryError = ''; activities = null; progress = null; focused = null; jobDetail = null; jobEvents = []; nextEventAfterId = null; selectedJobIds = []; jobAnchor = null; selectedProgressIds = []; progressAnchor = null; error = ''; actionError = ''; actionMessage = ''; actionBusy = false; recoveryBusy = false; loading = false; loadedPages = 1; if (client && projectId) void refresh(); });
 		const timer = window.setInterval(() => untrack(poll), 15_000);
 		const visible = () => untrack(poll);
 		document.addEventListener('visibilitychange', visible);
@@ -458,7 +472,7 @@
 	{/snippet}
 	<WorkbenchPanes mode={processContext ? 'process' : 'status'} bind:filtersOpen bind:inspectorOpen {filters} {inspector}>
 		<section class="status-center">
-			<header><div><div class="title-row"><h1 id="status-heading">{processContext ? 'Job Queue' : 'Status'}</h1><HelpChip topic="processing" label="Help with processing status" /></div><p>{overview?.as_of ? `As of ${time(overview.as_of)}` : 'Project activity and recorded processing progress'}</p></div><div class="pane-actions">{#if !filtersOpen}<button class="quiet" type="button" onclick={() => filtersOpen = true}>Open sidebar</button>{/if}{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Show inspector</button>{/if}<button type="button" onclick={() => void refresh()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button></div></header>
+			<header><div><div class="title-row"><h1 id="status-heading">{processContext ? 'Job Queue' : 'Status'}</h1><HelpChip topic="processing" label="Help with processing status" /></div><p>{overview?.as_of ? `As of ${time(overview.as_of)}` : 'Project activity and recorded processing progress'}</p></div><div class="pane-actions">{#if !filtersOpen}<button class="quiet" type="button" onclick={() => filtersOpen = true}>Open sidebar</button>{/if}{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Show inspector</button>{/if}<button type="button" onclick={() => void refresh()} disabled={loading || storageLoading}>{loading || storageLoading ? 'Refreshing…' : 'Refresh'}</button></div></header>
 			{#if overview}
 				<dl class="indices" aria-label="Current project queue">
 					<div><dt>Working</dt><dd>{workingCount.toLocaleString()}</dd></div>
@@ -488,13 +502,16 @@
 			{#if actionMessage}<p class="success" role="status">{actionMessage}</p>{/if}{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 			{#if loadedPages > 1}<p class="boundary">Automatic refresh is held while additional pages are open. Refresh returns to the first page; sticky selections remain.</p>{/if}
 			{#if view === 'health'}
-				<section class="health" aria-label="End-user health"><h2>End-user health</h2><table><tbody>
-					<tr><th scope="row">API, database and queue</th><td>{overview?.health.status ?? (loading ? 'Checking…' : 'Unavailable')}{overview?.health.reasons.length ? ` · ${overview.health.reasons.map(healthLabel).join(', ')}` : ''}</td></tr>
-					<tr><th scope="row">Server workers</th><td>{overview?.workers.online ?? '—'} online · {overview?.workers.busy ?? '—'} busy <small>(server-wide)</small></td></tr>
-					{#each ['cold_storage', 'hot_storage'] as tier}<tr><th scope="row">{tier === 'cold_storage' ? 'Cold storage' : 'Hot storage'}</th><td>{overview ? overview.health[tier as 'cold_storage' | 'hot_storage'].configured ? 'Configured · availability not checked' : 'Not configured · availability not checked' : 'Unknown'}</td></tr>{/each}
-					<tr><th scope="row">Project job records</th><td>{String(overview?.queue.total.job_count ?? '—')} total</td></tr>
-					{#each Object.entries(overview?.queue.health ?? {}) as [name, value]}{#if typeof value === 'number'}<tr><th scope="row">{healthLabel(name)}</th><td>{healthValue(name, value)}</td></tr>{/if}{/each}
-				</tbody></table></section>
+				<section class="health" aria-label="End-user health">
+					<h2>End-user health</h2>
+					<SkerryHealth health={storageHealth} loading={storageLoading} error={storageError} />
+					<table aria-label="API and queue health"><tbody>
+						<tr><th scope="row">API, database and queue</th><td>{overview?.health.status ?? (loading ? 'Checking…' : 'Unavailable')}{overview?.health.reasons.length ? ` · ${overview.health.reasons.map(healthLabel).join(', ')}` : ''}</td></tr>
+						<tr><th scope="row">Server workers</th><td>{overview?.workers.online ?? '—'} online · {overview?.workers.busy ?? '—'} busy <small>(server-wide)</small></td></tr>
+						<tr><th scope="row">Project job records</th><td>{String(overview?.queue.total.job_count ?? '—')} total</td></tr>
+						{#each Object.entries(overview?.queue.health ?? {}) as [name, value]}{#if typeof value === 'number'}<tr><th scope="row">{healthLabel(name)}</th><td>{healthValue(name, value)}</td></tr>{/if}{/each}
+					</tbody></table>
+				</section>
 			{:else if progressView}
 				<section><h2>{view === 'assets' ? 'Asset stage progress' : 'Collection stage progress'} <small class="loaded">{progress?.items.length ?? 0} loaded</small></h2>{#if progress?.comparison_target && view === 'assets'}<p class="boundary" title="Only the bounded loaded asset page is assessed. Completion requires exact immutable stage fingerprints.">Compared with Production target · {progress.comparison_target.preset_name} v{progress.comparison_target.preset_revision_number}</p>{:else if progress?.comparison_target && view === 'collections'}<p class="boundary">Collection rows show recorded operational history. <button class="link-button" type="button" onclick={() => setView('assets')}>Open Assets</button> for bounded exact comparison with {progress.comparison_target.preset_name} v{progress.comparison_target.preset_revision_number}.</p>{:else}<p class="boundary">No project Production target is set; recorded operational history is shown.</p>{/if}
 					<div class="browser-controls"><ViewModeControl label="Progress view" bind:value={displayView} />{#if progress}{#key view}<TableControls columns={progressColumns} preferenceKey={`status.${view}`} bind:settings={progressTable} sortOptions={progressSortOptions} showColumns={displayView === 'list'} showSort={displayView !== 'list'} />{/key}{/if}</div>
