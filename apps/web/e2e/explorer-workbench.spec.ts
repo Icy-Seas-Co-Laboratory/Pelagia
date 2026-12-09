@@ -52,7 +52,7 @@ async function expectWorkbenchViewportFit(page: Page): Promise<void> {
 async function importAsset(page: Page, filename: string, path?: string): Promise<{ asset_id: string; checksum: string }> {
 	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
 	await nav.locator('a[href$="/import"]').click();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
 	await page.getByRole('button', { name: 'import', exact: true }).click();
 	const suppliedPath = path;
 	if (!path) {
@@ -62,16 +62,17 @@ async function importAsset(page: Page, filename: string, path?: string): Promise
 	expect(path).toBeTruthy();
 	if (suppliedPath) await page.getByRole('button', { name: 'Refresh', exact: true }).click();
 	const sourceName = suppliedPath ? basename(path!) : filename;
-	const summary = page.getByRole('region', { name: 'Import selection summary', exact: true });
+	const summary = page.getByRole('region', { name: 'Import queue summary', exact: true });
 	const clear = summary.getByRole('button', { name: 'Clear', exact: true });
 	if (await clear.count() && await clear.isEnabled()) await clear.click();
 	await page.getByRole('button', { name: `Add ${sourceName}`, exact: true }).click();
-	await expect(summary).toContainText('1 paths selected');
-	await summary.getByRole('button', { name: 'Preview selection', exact: true }).click();
-	const preview = page.getByRole('region', { name: 'Import selection', exact: true });
-	await preview.getByLabel('Scan type', { exact: true }).selectOption('area_scan');
-	await preview.getByLabel('Source polarity', { exact: true }).selectOption('dark');
-	await preview.getByRole('button', { name: 'Preview selected', exact: true }).click();
+	const addPath = page.getByRole('dialog', { name: 'Add import path' });
+	await addPath.getByLabel('Scan type').selectOption('area_scan');
+	await addPath.getByLabel('Source polarity').selectOption('dark');
+	await addPath.getByRole('button', { name: 'Add to import queue' }).click();
+	await expect(summary).toContainText('1 path queued');
+	await summary.getByRole('button', { name: 'Review import queue', exact: true }).click();
+	const preview = page.getByRole('region', { name: 'Import queue', exact: true });
 	const registered = page.waitForResponse((response) => response.url().endsWith('/api/v2/imports') && response.request().method() === 'POST');
 	await preview.getByRole('button', { name: 'Register 1 ready sources', exact: true }).click();
 	const response = await registered;
@@ -117,7 +118,7 @@ test('scientific Review workbench Explorer v2 saves exact source/configuration s
 
 	// Get a permitted fixture path from Import, then use an independent physical
 	// copy so this Explorer source does not share another test's lifecycle.
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
 	await page.getByRole('button', { name: 'import', exact: true }).click();
 	const stillSource = page.getByRole('button', { name: 'Source standalone.png', exact: true });
 	const stillPath = await stillSource.getAttribute('title');
@@ -287,7 +288,7 @@ test('scientific Review workbench preprocesses 2048 video frames using centered 
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: /^Import$/i }).click();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
 	await page.getByRole('button', { name: 'import', exact: true }).click();
 	const fixturePath = await page.getByRole('button', { name: 'Source correction-window.avi', exact: true }).getAttribute('title');
 	expect(fixturePath).toBeTruthy();
@@ -378,7 +379,7 @@ test('scientific Review workbench switches segmentation views and edits an order
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: /^Import$/i }).click();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
 	await page.getByRole('button', { name: 'import', exact: true }).click();
 	const fixturePath = await page.getByRole('button', { name: 'Source standalone.png', exact: true }).getAttribute('title');
 	expect(fixturePath).toBeTruthy();
@@ -675,7 +676,7 @@ test('Explorer ROI refinement overlays retain a single scientific image and reco
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: /^Import$/i }).click();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
 	await page.getByRole('button', { name: 'import', exact: true }).click();
 	const fixturePath = await page.getByRole('button', { name: 'Source standalone.png', exact: true }).getAttribute('title');
 	expect(fixturePath).toBeTruthy();
@@ -973,7 +974,7 @@ test('Explorer comparison reruns stale locked configurations against the current
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: /^Import$/i }).click();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
 	await page.getByRole('button', { name: 'import', exact: true }).click();
 	const fixturePath = await page.getByRole('button', { name: 'Source standalone.png', exact: true }).getAttribute('title');
 	expect(fixturePath).toBeTruthy();

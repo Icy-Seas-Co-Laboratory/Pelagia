@@ -70,12 +70,33 @@ struct Preferences {
     api: String,
     #[serde(default)]
     recent: Vec<String>,
+    #[serde(skip)]
+    is_fresh: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreferencesResponse {
+    api: String,
+    recent: Vec<String>,
+    is_fresh: bool,
+}
+
+impl From<Preferences> for PreferencesResponse {
+    fn from(preferences: Preferences) -> Self {
+        Self {
+            api: preferences.api,
+            recent: preferences.recent,
+            is_fresh: preferences.is_fresh,
+        }
+    }
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             api: "http://127.0.0.1:8000".into(),
             recent: vec![],
+            is_fresh: true,
         }
     }
 }
@@ -102,19 +123,209 @@ impl Drop for ClientState {
 
 fn validate_api(value: &str) -> Result<String, String> {
     let parsed = url::Url::parse(value).map_err(|_| "Enter an absolute API URL.".to_string())?;
-    let loopback = matches!(
-        parsed.host_str(),
-        Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
-    );
-    if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback))
+    if !(parsed.scheme() == "https" || parsed.scheme() == "http")
+        || parsed.host_str().is_none()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        return Err("Use HTTPS for remote APIs, or HTTP for loopback. URLs cannot contain credentials, queries or fragments.".into());
+        return Err(
+            "Use HTTP or HTTPS API URLs without credentials, queries, or fragments.".into(),
+        );
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+const DEFAULT_DISCOVERY_URL: &str = "https://pelagia.studio/discovery.json";
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
+const DISCOVERY_BODY_LIMIT: usize = 128 * 1024;
+const DISCOVERY_INSTANCE_LIMIT: usize = 100;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscoveryResponse {
+    enabled: bool,
+    name: Option<String>,
+    description: Option<String>,
+    instances: Vec<DiscoveryInstance>,
+    rejected: usize,
+}
+
+#[derive(Clone, Serialize, PartialEq, Eq)]
+struct DiscoveryInstance {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    url: String,
+    access: Vec<String>,
+    default: bool,
+}
+
+#[derive(Deserialize)]
+struct RawDiscoveryDocument {
+    schema_version: u32,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    instances: Vec<RawDiscoveryInstance>,
+}
+
+#[derive(Deserialize)]
+struct RawDiscoveryInstance {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    url: String,
+    #[serde(default)]
+    access: Vec<String>,
+    #[serde(default)]
+    default: bool,
+}
+
+fn short_text(
+    value: String,
+    field: &str,
+    limit: usize,
+    required: bool,
+) -> Result<Option<String>, String> {
+    let value = value.trim().to_string();
+    if value.is_empty() {
+        return if required {
+            Err(format!("Discovery {field} is required."))
+        } else {
+            Ok(None)
+        };
+    }
+    if value.chars().count() > limit || value.chars().any(char::is_control) {
+        return Err(format!("Discovery {field} is invalid."));
+    }
+    Ok(Some(value))
+}
+
+fn optional_text(
+    value: Option<String>,
+    field: &str,
+    limit: usize,
+) -> Result<Option<String>, String> {
+    match value {
+        Some(value) => short_text(value, field, limit, false),
+        None => Ok(None),
+    }
+}
+
+fn parse_discovery_instance(instance: RawDiscoveryInstance) -> Result<DiscoveryInstance, String> {
+    let name = short_text(instance.name, "server name", 64, true)?.expect("required server name");
+    if instance.url.chars().count() > 400 {
+        return Err("Discovery server URL is invalid.".into());
+    }
+    let url = validate_api(instance.url.trim())
+        .map_err(|_| "Discovery server URL is invalid.".to_string())?;
+    if instance.access.len() > 4 {
+        return Err("Discovery server access hints are invalid.".into());
+    }
+    let mut access = Vec::with_capacity(instance.access.len());
+    for hint in instance.access {
+        let hint = hint.trim().to_ascii_lowercase();
+        if !matches!(hint.as_str(), "public" | "vpn" | "lan" | "localhost")
+            || access.contains(&hint)
+        {
+            return Err("Discovery server access hints are invalid.".into());
+        }
+        access.push(hint);
+    }
+    Ok(DiscoveryInstance {
+        name,
+        description: optional_text(instance.description, "server description", 1000)?,
+        url,
+        access,
+        default: instance.default,
+    })
+}
+
+fn parse_discovery_document(bytes: &[u8]) -> Result<DiscoveryResponse, String> {
+    let document: RawDiscoveryDocument = serde_json::from_slice(bytes)
+        .map_err(|_| "The discovery document is not valid JSON.".to_string())?;
+    if document.schema_version != 1 {
+        return Err("The discovery document uses an unsupported schema version.".into());
+    }
+    if document.instances.len() > DISCOVERY_INSTANCE_LIMIT {
+        return Err("The discovery document lists too many servers.".into());
+    }
+    let name = short_text(document.name, "name", 128, true)?.expect("required name");
+    let description = optional_text(document.description, "description", 1000)?;
+    let mut instances = Vec::with_capacity(document.instances.len());
+    let mut rejected = 0;
+    for instance in document.instances {
+        match parse_discovery_instance(instance) {
+            Ok(instance) => instances.push(instance),
+            Err(_) => rejected += 1,
+        }
+    }
+    Ok(DiscoveryResponse {
+        enabled: true,
+        name: Some(name),
+        description,
+        instances,
+        rejected,
+    })
+}
+
+fn discovery_url() -> Result<Option<url::Url>, String> {
+    let value = std::env::var("PELAGIA_DISCOVERY_URL")
+        .unwrap_or_else(|_| DEFAULT_DISCOVERY_URL.to_string());
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    parse_discovery_url(value.trim()).map(Some)
+}
+
+fn parse_discovery_url(value: &str) -> Result<url::Url, String> {
+    let url = url::Url::parse(value)
+        .map_err(|_| "The configured discovery URL is invalid.".to_string())?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("The configured discovery URL is invalid.".into());
+    }
+    Ok(url)
+}
+
+async fn fetch_discovery(url: url::Url) -> Result<DiscoveryResponse, String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(DISCOVERY_TIMEOUT)
+        .timeout(DISCOVERY_TIMEOUT)
+        .build()
+        .map_err(|error| format!("Could not create discovery client: {error}"))?;
+    let mut response =
+        client.get(url).send().await.map_err(|_| {
+            "Server discovery is unavailable. Enter an address manually.".to_string()
+        })?;
+    if !response.status().is_success() {
+        return Err("Server discovery is unavailable. Enter an address manually.".into());
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > DISCOVERY_BODY_LIMIT as u64)
+    {
+        return Err("The discovery document is too large.".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Could not read the discovery document.".to_string())?
+    {
+        if bytes.len().saturating_add(chunk.len()) > DISCOVERY_BODY_LIMIT {
+            return Err("The discovery document is too large.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    parse_discovery_document(&bytes)
 }
 
 fn preference_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -136,19 +347,36 @@ fn save_preferences(path: &Path, preferences: &Preferences) -> Result<(), String
 fn client_preferences(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
-) -> Result<Preferences, String> {
+) -> Result<PreferencesResponse, String> {
     if window.label() != "settings" {
         return Err("Connection commands are restricted to the bundled settings window.".into());
     }
     let path = preference_path(&app)?;
     if !path.exists() {
-        return Ok(Preferences::default());
+        return Ok(Preferences::default().into());
     }
     let preferences: Preferences =
         serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     validate_api(&preferences.api)?;
-    Ok(preferences)
+    Ok(preferences.into())
+}
+
+#[tauri::command]
+async fn discover_servers(window: tauri::WebviewWindow) -> Result<DiscoveryResponse, String> {
+    if window.label() != "settings" {
+        return Err("Connection commands are restricted to the bundled settings window.".into());
+    }
+    let Some(url) = discovery_url()? else {
+        return Ok(DiscoveryResponse {
+            enabled: false,
+            name: None,
+            description: None,
+            instances: vec![],
+            rejected: 0,
+        });
+    };
+    fetch_discovery(url).await
 }
 
 fn secret() -> Result<String, String> {
@@ -308,6 +536,7 @@ async fn connect(
             &Preferences {
                 api: api.clone(),
                 recent,
+                is_fresh: false,
             },
         )?;
         let download_root = application
@@ -431,6 +660,7 @@ fn main() {
         }))
         .invoke_handler(tauri::generate_handler![
             client_preferences,
+            discover_servers,
             connect,
             downloads::download_begin,
             downloads::download_write,
@@ -510,6 +740,7 @@ mod tests {
 
     const APP_PERMISSIONS: &[(&str, &str)] = &[
         ("allow-client-preferences", "client_preferences"),
+        ("allow-discover-servers", "discover_servers"),
         ("allow-connect", "connect"),
         ("allow-download-begin", "download_begin"),
         ("allow-download-write", "download_write"),
@@ -554,7 +785,12 @@ mod tests {
         assert_eq!(settings["windows"], serde_json::json!(["settings"]));
         assert_eq!(
             settings["permissions"],
-            serde_json::json!(["core:default", "allow-client-preferences", "allow-connect"])
+            serde_json::json!([
+                "core:default",
+                "allow-client-preferences",
+                "allow-discover-servers",
+                "allow-connect"
+            ])
         );
     }
 
@@ -566,8 +802,8 @@ mod tests {
         );
         assert!(validate_api("http://127.0.0.1:8000").is_ok());
         assert!(validate_api("http://[::1]:8000").is_ok());
+        assert!(validate_api("http://pelagia-vpn.internal:8000/api").is_ok());
         for invalid in [
-            "http://example.org",
             "https://user:password@example.org",
             "https://example.org?secret=x",
             "file:///tmp/data",
@@ -575,6 +811,81 @@ mod tests {
         ] {
             assert!(validate_api(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn discovery_document_filters_to_the_public_connection_fields() {
+        let response = parse_discovery_document(
+            br#"{
+              "schema_version": 1,
+              "name": "Icy Seas Pelagia Network",
+              "description": " Known servers ",
+              "instances": [{
+                "name": "Demo",
+                "description": " Public datasets ",
+                "url": "http://pelagia-vpn.internal:8000/api/",
+                "access": ["public", "vpn"],
+                "default": true,
+                "credentials": {"username": "must-not-escape"}
+              }]
+            }"#,
+        )
+        .unwrap();
+        assert!(response.enabled);
+        assert_eq!(response.name.as_deref(), Some("Icy Seas Pelagia Network"));
+        assert_eq!(response.instances.len(), 1);
+        assert_eq!(
+            response.instances[0].url,
+            "http://pelagia-vpn.internal:8000/api"
+        );
+        assert_eq!(response.instances[0].access, ["public", "vpn"]);
+        let json = serde_json::to_string(&response).unwrap();
+        assert!(!json.contains("must-not-escape"));
+    }
+
+    #[test]
+    fn discovery_document_rejects_invalid_or_unbounded_entries() {
+        assert!(parse_discovery_document(
+            br#"{"schema_version":2,"name":"Network","instances":[]}"#
+        )
+        .is_err());
+        let filtered = parse_discovery_document(br#"{"schema_version":1,"name":"Network","instances":[{"name":"Unsafe","url":"https://user:password@example.org"},{"name":"Valid","url":"https://example.org/api"}]}"#).unwrap();
+        assert_eq!(filtered.instances.len(), 1);
+        assert_eq!(filtered.rejected, 1);
+        let instances = (0..DISCOVERY_INSTANCE_LIMIT + 1)
+            .map(|index| serde_json::json!({"name": format!("Server {index}"), "url": "https://example.org/api"}))
+            .collect::<Vec<_>>();
+        let document =
+            serde_json::json!({"schema_version": 1, "name": "Network", "instances": instances});
+        assert!(parse_discovery_document(document.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn discovery_source_is_https_and_has_no_request_components() {
+        assert!(parse_discovery_url("https://pelagia.studio/discovery.json").is_ok());
+        for invalid in [
+            "http://pelagia.studio/discovery.json",
+            "https://user:password@pelagia.studio/discovery.json",
+            "https://pelagia.studio/discovery.json?override=true",
+            "file:///tmp/discovery.json",
+        ] {
+            assert!(parse_discovery_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn preferences_mark_only_an_absent_file_as_fresh() {
+        assert!(Preferences::default().is_fresh);
+        let saved: Preferences =
+            serde_json::from_str(r#"{"api":"https://example.org/api","recent":[]}"#).unwrap();
+        assert!(!saved.is_fresh);
+        assert!(!serde_json::to_string(&Preferences::default())
+            .unwrap()
+            .contains("is_fresh"));
+        let response: PreferencesResponse = Preferences::default().into();
+        assert!(serde_json::to_string(&response)
+            .unwrap()
+            .contains("isFresh"));
     }
     #[test]
     fn secrets_are_random_and_sufficient() {

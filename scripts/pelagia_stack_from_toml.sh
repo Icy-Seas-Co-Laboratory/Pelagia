@@ -124,6 +124,7 @@ def stack_slug(value: str) -> str:
 stage_aliases = {
     "interchange_create": "interchange_create",
     "ingest": "extract_frames",
+    "source_discovery": "source_discovery",
     "extract": "extract_frames",
     "extract_frame": "extract_frames",
     "extract_frames": "extract_frames",

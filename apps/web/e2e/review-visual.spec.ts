@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { appendFile, copyFile, mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const project = process.env.PELAGIA_REVIEW_PROJECT_KEY;
 const generation = process.env.PELAGIA_REVIEW_GENERATION_ID;
@@ -74,13 +74,16 @@ test('scientific Review workbench visual and interaction acceptance', async ({ p
 	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
 	await nav.getByRole('link', { name: 'Import' }).click();
 	await expect(page.getByRole('heading', { name: 'Registered assets' })).toBeVisible();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
  await page.getByRole('button', { name: 'import', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Import sources' })).toBeVisible();
-	await page.getByRole('button', { name: 'Source microscopy-sequence', exact: true }).dblclick();
-	await page.getByRole('region', { name: 'Import selection summary', exact: true }).getByRole('button', { name: 'Preview selection', exact: true }).click();
-	const importSelection = page.getByRole('region', { name: 'Import selection', exact: true });
-	await importSelection.getByRole('button', { name: 'Preview selected', exact: true }).click();
+	await page.getByRole('button', { name: 'Add microscopy-sequence', exact: true }).click();
+	const addPath = page.getByRole('dialog', { name: 'Add import path' });
+	await addPath.getByLabel('Scan type').selectOption('area_scan');
+	await addPath.getByLabel('Source polarity').selectOption('dark');
+	await addPath.getByRole('button', { name: 'Add to import queue' }).click();
+	await page.getByRole('region', { name: 'Import queue summary', exact: true }).getByRole('button', { name: 'Review import queue', exact: true }).click();
+	const importSelection = page.getByRole('region', { name: 'Import queue', exact: true });
 	await expect(importSelection.getByRole('list', { name: 'Import preview results' })).toBeVisible();
 	await capture(page, 'import-dark-1440x900');
 	await nav.getByRole('link', { name: 'Process' }).click();
@@ -313,16 +316,14 @@ test('scientific Review workbench selects complete matching populations for exac
 	await expect(page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).resolves.toBe(true);
 });
 
-test('scientific Review workbench imports multiple paths and configures tables', async ({ page }) => {
+test('scientific Review workbench registers a retried import and configures tables', async ({ page }) => {
 	test.skip(baseline, 'Requires the current Import workbench.');
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
 	await nav.getByRole('link', { name: 'Import' }).click();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
  await page.getByRole('button', { name: 'import', exact: true }).click();
-	await page.getByLabel('Scan type', { exact: true }).selectOption('area_scan');
-	await page.getByLabel('Source polarity', { exact: true }).selectOption('bright');
 	const table = page.getByRole('table', { name: 'Import source table' });
 	await expect(table.getByRole('button', { name: 'Source standalone.png', exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
@@ -334,7 +335,7 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await table.getByRole('columnheader', { name: /^Size/ }).getByRole('button').click();
 	await expect(table.getByRole('columnheader', { name: /^Size/ })).toHaveAttribute('aria-sort', 'ascending');
 	await page.reload();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
  await page.getByRole('button', { name: 'import', exact: true }).click();
 	await expect(table.getByRole('columnheader', { name: 'Modified' })).toHaveCount(0);
 	await expect(table.getByRole('columnheader').nth(2)).toHaveText('Path');
@@ -343,62 +344,47 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await page.getByRole('button', { name: 'Reset table', exact: true }).click();
 	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 
-	const folder = table.getByRole('button', { name: 'Source microscopy-sequence', exact: true });
-	await folder.click();
-	await expect(folder).toHaveAttribute('aria-pressed', 'false');
-	await folder.click();
-	await expect(folder).toHaveAttribute('aria-pressed', 'true');
-	const image = table.getByRole('button', { name: 'Source standalone.png', exact: true });
-	const imagePath = await image.getAttribute('title');
-	if (!imagePath) throw new Error('The fixture source path was not available.');
-	await image.dblclick();
-	await expect(image).toHaveAttribute('aria-pressed', 'true');
-	await image.click();
-	await expect(image).toHaveAttribute('aria-pressed', 'false');
-	await image.press('Space');
-	await expect(image).toHaveAttribute('aria-pressed', 'true');
-	await folder.press('Space');
-	await folder.press('Space');
-	await folder.press('Shift+ArrowDown');
-	const rangedFolder = table.getByRole('button', { name: 'Source nested', exact: true });
-	await expect(rangedFolder).toHaveAttribute('aria-pressed', 'true');
-	await rangedFolder.press('Space');
-	await expect(rangedFolder).toHaveAttribute('aria-pressed', 'false');
-	await table.getByRole('columnheader', { name: /^Name/ }).getByRole('button').click();
-	await expect(folder).toHaveAttribute('aria-pressed', 'true');
-	await expect(image).toHaveAttribute('aria-pressed', 'true');
-	await page.getByRole('button', { name: 'Open nested', exact: true }).click();
-	const nested = table.getByRole('button', { name: 'Source sequence-b', exact: true });
-	await nested.focus();
-	await page.keyboard.press('Space');
-	await expect(nested).toHaveAttribute('aria-pressed', 'true');
-	const basket = page.getByRole('region', { name: 'Import selection', exact: true });
-	await expect(basket.getByRole('list', { name: 'Selected import paths' }).getByRole('listitem')).toHaveCount(3);
-	await basket.getByLabel('Include subfolders').uncheck();
-	await page.getByLabel('Scan type', { exact: true }).selectOption('area_scan');
-	await page.getByLabel('Source polarity', { exact: true }).selectOption('bright');
-	await basket.getByRole('button', { name: 'Preview selected', exact: true }).click();
-	await expect(basket.getByText('0 registered · 3 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
-	await expect(basket.getByRole('list', { name: 'Import preview results' }).getByRole('listitem').filter({ hasText: 'standalone.png' })).toContainText('image · 1 items');
+	const template = await table.getByRole('button', { name: 'Source standalone.png' }).getAttribute('title');
+	if (!template) throw new Error('The fixture source path was not available.');
+	const filename = `column-import-${Date.now()}.png`;
+	const imagePath = join(dirname(template), filename);
+	await copyFile(template, imagePath);
+	await appendFile(imagePath, '\ninitial column import fixture\n');
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await page.getByRole('button', { name: `Add ${filename}`, exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Add import path' });
+	await dialog.getByLabel('Scan type').selectOption('area_scan');
+	await dialog.getByLabel('Source polarity').selectOption('bright');
+	await dialog.getByRole('button', { name: 'Add to import queue' }).click();
+	const openQueue = () => page.getByRole('region', { name: 'Import queue summary' }).getByRole('button', { name: 'Review import queue' }).click();
+	await openQueue();
+	const basket = page.getByRole('region', { name: 'Import queue', exact: true });
+	await expect(basket.getByRole('list', { name: 'Queued import paths' }).getByRole('listitem')).toHaveCount(1);
+	await expect(basket.getByRole('list', { name: 'Import preview results' })).toContainText(filename);
 	await setTheme(page, 'light');
 	await capture(page, 'import-multiselect-light-1440x900');
 	await setTheme(page, 'dark');
 	await capture(page, 'import-multiselect-dark-1440x900');
 	let committedAsset = '';
+	let requestId = '';
 	await page.route('**/api/v2/imports', async (route) => {
+		requestId = route.request().postDataJSON().request_id;
 		const response = await route.fetch();
 		expect(response.status()).toBe(201);
 		committedAsset = (await response.json()).asset_id;
 		await route.abort('failed');
 	}, { times: 1 });
-	await basket.getByRole('button', { name: 'Register 3 ready sources', exact: true }).click();
-	await expect(basket.getByText('2 registered · 1 ready · 1 errors. Registration creates source records; extraction is separate.')).toBeVisible();
+	const register = basket.getByRole('button', { name: 'Register 1 ready sources', exact: true });
+	await register.click();
+	await expect(basket.getByText('0 registered · 0 duplicates skipped · 1 ready · 1 errors.')).toBeVisible();
 	const retried = page.waitForResponse((response) => response.url().endsWith('/api/v2/imports') && response.request().method() === 'POST');
-	await basket.getByRole('button', { name: 'Register 1 ready sources', exact: true }).click();
-	expect((await (await retried).json()).asset_id).toBe(committedAsset);
-	await expect(basket.getByText('3 registered · 0 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
+	await register.click();
+	const replay = await retried;
+	expect(replay.request().postDataJSON().request_id).toBe(requestId);
+	expect((await replay.json()).asset_id).toBe(committedAsset);
+	await expect(basket.getByText('1 registered · 0 duplicates skipped · 0 ready · 0 errors.')).toBeVisible();
 	await nav.getByRole('link', { name: 'Process' }).click();
-	await expect(page.getByRole('table', { name: 'Project assets' }).getByRole('button', { name: 'standalone.png', exact: true })).toBeVisible();
+	await expect(page.getByRole('table', { name: 'Project assets' }).getByRole('button', { name: filename, exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await page.getByRole('checkbox', { name: 'Size', exact: true }).uncheck();
 	await page.getByRole('button', { name: 'Move Kind left', exact: true }).click();
@@ -406,25 +392,17 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await expect(page.getByRole('table', { name: 'Project assets' }).getByRole('columnheader', { name: 'Size' })).toHaveCount(0);
 	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await nav.getByRole('link', { name: 'Import' }).click();
-	await expect(basket.getByRole('list', { name: 'Selected import paths' }).getByRole('listitem')).toHaveCount(3);
-	await expect(basket.getByLabel('Include subfolders')).not.toBeChecked();
-	await expect(basket.getByText('3 registered · 0 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
-	await basket.getByRole('button', { name: 'Remove standalone.png from import selection', exact: true }).click();
-	await basket.getByRole('button', { name: 'Preview selected', exact: true }).click();
-	await expect(basket.getByText('2 registered · 0 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
-	await page.getByLabel('Server path', { exact: true }).fill(imagePath);
-	await page.getByRole('button', { name: 'Add path to selection', exact: true }).click();
-	await basket.getByRole('button', { name: 'Preview selected', exact: true }).click();
-	await expect(basket.getByText('3 registered · 0 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
-	// Alter only the isolated fixture: PNG trailing bytes preserve decodability
-	// while changing the source hash. A new preview must expose a new input.
+	await openQueue();
+	await expect(basket.getByText('1 registered · 0 duplicates skipped · 0 ready · 0 errors.')).toBeVisible();
+
 	await appendFile(imagePath, '\nfixture-source-revision\n');
-	await basket.getByRole('button', { name: 'Preview selected', exact: true }).click();
-	await expect(basket.getByText('2 registered · 1 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
+	await basket.getByRole('button', { name: 'Refresh preview' }).click();
+	await expect(register).toBeEnabled();
 	const revised = page.waitForResponse((response) => response.url().endsWith('/api/v2/imports') && response.request().method() === 'POST');
-	await basket.getByRole('button', { name: 'Register 1 ready sources', exact: true }).click();
+	await register.click();
 	expect((await (await revised).json()).asset_id).not.toBe(committedAsset);
-	await expect(basket.getByText('3 registered · 0 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
+	await expect(basket.getByText('1 registered · 0 duplicates skipped · 0 ready · 0 errors.')).toBeVisible();
+	await basket.getByRole('button', { name: 'Back to source browser' }).click();
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await capture(page, 'import-multiselect-dark-1280x800');
 	await expect(page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).resolves.toBe(true);
@@ -436,12 +414,24 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await expect(page.locator('.column-menu:popover-open')).toHaveCount(0);
 	await capture(page, 'import-multiselect-dark-390x820');
 	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.getByRole('button', { name: 'User menu', exact: true }).click();
+	await page.getByRole('button', { name: 'Log out', exact: true }).click();
+	await signIn(page);
+	await nav.getByRole('link', { name: 'Import' }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'Import queue summary' })).toHaveCount(0);
+});
+
+test('scientific Review workbench sorts export history with missing sizes last', async ({ page }) => {
+	test.skip(baseline, 'Requires the current Export workbench.');
+	await signIn(page);
+	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
 	const exportFixtures = [
 		{ id: 'artifact-a', status: 'succeeded', created_at: '2026-12-01T00:00:00Z', artifact_size_bytes: null },
 		{ id: 'artifact-b', status: 'succeeded', created_at: '2026-12-02T00:00:00Z', artifact_size_bytes: 2048 },
 		{ id: 'artifact-c', status: 'succeeded', created_at: '2026-12-03T00:00:00Z', artifact_size_bytes: 512 },
 	];
-	await page.route('**/exports?**', (route) => {
+	await page.route(/\/api\/exports\?/, (route) => {
 		const url = new URL(route.request().url());
 		const sort = url.searchParams.get('sort') ?? 'created_at';
 		const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1;
@@ -456,6 +446,7 @@ test('scientific Review workbench imports multiple paths and configures tables',
 		return route.fulfill({ json: { exports } });
 	});
 	await nav.getByRole('link', { name: 'Export' }).click();
+	await expect(page.getByRole('heading', { name: 'Exports', exact: true })).toBeVisible();
 	const showHistory = page.getByRole('button', { name: 'Show history', exact: true });
 	if (await showHistory.isVisible()) await showHistory.click();
 	const history = page.getByRole('table', { name: 'Export history', exact: true });
@@ -466,11 +457,6 @@ test('scientific Review workbench imports multiple paths and configures tables',
 	await history.getByRole('columnheader', { name: /^Size \(bytes\)/ }).getByRole('button').click();
 	await expect(history.locator('tbody tr').first()).toContainText('artifact-c');
 	await expect(history.locator('tbody tr').last()).toContainText('artifact-a');
-	await page.getByRole('button', { name: 'User menu', exact: true }).click();
-	await page.getByRole('button', { name: 'Log out', exact: true }).click();
-	await signIn(page);
-	await nav.getByRole('link', { name: 'Import' }).click();
-	await expect(basket.getByRole('list', { name: 'Selected import paths' }).getByRole('listitem')).toHaveCount(0);
 });
 
 test('scientific Review workbench preserves selection through configurable table ordering', async ({ page }) => {
@@ -934,8 +920,8 @@ test('scientific Review workbench imports collection scan and polarity context',
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
-	await nav.getByRole('link', { name: 'import', exact: true }).click();
-	await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+	await nav.getByRole('link', { name: 'Import', exact: true }).click();
+	await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
  await page.getByRole('button', { name: 'import', exact: true }).click();
 	const template = await page.getByRole('table', { name: 'Import source table' }).getByRole('button', { name: 'Source standalone.png', exact: true }).getAttribute('title');
 	if (!template || !template.includes('test_review_ui_visual_acceptan')) throw new Error('Source-context acceptance requires the isolated fixture directory.');
@@ -947,115 +933,66 @@ test('scientific Review workbench imports collection scan and polarity context',
 	await copyFile(template, join(sequence, 'frame-0002.png'));
 	await copyFile(template, area);
 
-	const collections = page.getByLabel('Collections', { exact: true });
-	const scan = page.getByLabel('Scan type', { exact: true });
-	const polarity = page.getByLabel('Source polarity', { exact: true });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await page.getByRole('button', { name: `Add ${basename(group)}`, exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Add import path' });
+	const collections = dialog.getByLabel('Collections', { exact: true });
+	const scan = dialog.getByLabel('Scan type', { exact: true });
+	const polarity = dialog.getByLabel('Source polarity', { exact: true });
 	await expect(scan).toHaveValue('');
 	await expect(polarity).toHaveValue('');
-	await page.getByLabel('Server path', { exact: true }).fill(group);
-	await page.getByRole('button', { name: 'Add path to selection', exact: true }).click();
 	await collections.fill('cruise-validation, microscopy, cruise-validation');
 	await scan.selectOption('line_scan');
-	await page.getByLabel('Line scan axis', { exact: true }).selectOption('y');
+	await dialog.getByLabel('Line scan axis', { exact: true }).selectOption('y');
 	await polarity.selectOption('dark');
-	const basket = page.getByRole('region', { name: 'Import selection', exact: true });
-	await expect(basket.getByLabel('Include subfolders')).toBeChecked();
-	await basket.getByRole('button', { name: 'Preview selected', exact: true }).click();
-	await expect(basket.getByRole('button', { name: 'Register 1 ready sources', exact: true })).toBeEnabled();
-	const row = basket.getByRole('list', { name: 'Import preview results' }).getByRole('listitem');
-	await expect(row).toHaveCount(1);
-	await expect(row).toContainText('cruise-validation');
-	await expect(row).toContainText('line_scan');
-	await expect(row).toContainText('dark');
+	await expect(dialog.getByLabel('Include subfolders')).toBeChecked();
+	await dialog.getByRole('button', { name: 'Add to import queue' }).click();
+
 	await setTheme(page, 'light');
+	await page.getByRole('button', { name: `Add ${basename(area)}`, exact: true }).click();
+	await expect(scan).toHaveValue('line_scan');
+	await expect(dialog.getByLabel('Line scan axis')).toHaveValue('y');
+	await expect(polarity).toHaveValue('dark');
+	await expect(collections).toHaveValue('');
+	await collections.fill('area-validation');
+	await scan.selectOption('area_scan');
+	await expect(dialog.getByLabel('Line scan axis')).toHaveCount(0);
+	await polarity.selectOption('bright');
 	await capture(page, 'import-context-light-1440x900');
+	await dialog.getByRole('button', { name: 'Add to import queue' }).click();
+
+	const summary = page.getByRole('region', { name: 'Import queue summary' });
+	await summary.getByRole('button', { name: 'Review import queue' }).click();
+	const basket = page.getByRole('region', { name: 'Import queue', exact: true });
+	const register = basket.getByRole('button', { name: 'Register 2 ready sources' });
+	await expect(register).toBeEnabled();
 	await setTheme(page, 'dark');
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await capture(page, 'import-context-dark-1280x800');
 	await expectViewportWidth(page);
 	await page.setViewportSize({ width: 390, height: 820 });
-	await page.getByRole('button', { name: 'Open registration', exact: true }).click();
-	await expect(scan).toBeVisible();
-	await scan.scrollIntoViewIfNeeded();
 	await expectViewportWidth(page);
 	await capture(page, 'import-context-dark-390x820');
 	await page.setViewportSize({ width: 1440, height: 900 });
-	await nav.getByRole('link', { name: 'process', exact: true }).click();
-	await nav.getByRole('link', { name: 'import', exact: true }).click();
-	await expect(scan).toHaveValue('line_scan');
-	await expect(page.getByLabel('Line scan axis', { exact: true })).toHaveValue('y');
-	await expect(polarity).toHaveValue('dark');
-	await expect(collections).toHaveValue('cruise-validation, microscopy');
-	await expect(basket.getByRole('list', { name: 'Selected import paths' }).getByRole('listitem')).toHaveCount(1);
-	let committedAsset = '';
-	let requestId = '';
+
+	const registrations: unknown[] = [];
 	await page.route('**/api/v2/imports', async (route) => {
-		const sent = route.request().postDataJSON();
-		requestId = sent.request_id;
-		expect(sent.scan_mode).toBe('line_scan');
-		expect(sent.line_scan_axis).toBe('y');
-		expect(sent.collections).toEqual(['cruise-validation', 'microscopy']);
-		expect(sent.source_foreground_polarity).toBe('dark');
 		const reply = await route.fetch();
 		expect(reply.status()).toBe(201);
-		const registered = await reply.json();
-		committedAsset = registered.asset_id;
-		expect(registered.preview.scan_mode).toBe('line_scan');
-		expect(registered.preview.source_foreground_polarity).toBe('dark');
-		await route.abort('failed');
-	}, { times: 1 });
-	await basket.getByRole('button', { name: 'Register 1 ready sources', exact: true }).click();
-	await expect(basket.getByText('0 registered · 1 ready · 1 errors. Registration creates source records; extraction is separate.')).toBeVisible();
-	await polarity.selectOption('bright');
-	await expect(basket.getByRole('button', { name: 'Register 1 ready sources', exact: true })).toBeDisabled();
-	await polarity.selectOption('dark');
-	await basket.getByRole('button', { name: 'Preview selected', exact: true }).click();
-	const retried = page.waitForResponse((response) => response.url().endsWith('/api/v2/imports') && response.request().method() === 'POST');
-	await basket.getByRole('button', { name: 'Register 1 ready sources', exact: true }).click();
-	const retry = await retried;
-	expect(retry.status()).toBe(201);
-	expect(retry.request().postDataJSON().request_id).toBe(requestId);
-	expect((await retry.json()).asset_id).toBe(committedAsset);
-	await expect(basket.getByText('1 registered · 0 ready · 0 errors. Registration creates source records; extraction is separate.')).toBeVisible();
-
-	await nav.getByRole('link', { name: 'process', exact: true }).click();
-	await nav.getByRole('link', { name: 'import', exact: true }).click();
-	await expect(page.locator('datalist option[value="cruise-validation"]')).toHaveCount(1);
-	await basket.getByRole('button', { name: 'Clear selection', exact: true }).click();
-	await page.getByLabel('Server path', { exact: true }).fill(area);
-	await collections.fill('area-validation');
-	await scan.selectOption('area_scan');
-	await expect(page.getByLabel('Line scan axis', { exact: true })).toHaveCount(0);
-	await polarity.selectOption('bright');
-	await page.getByRole('button', { name: 'Preview source', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Verified preview', exact: true })).toBeVisible();
-	await polarity.selectOption('dark');
-	await expect(page.getByRole('button', { name: 'Confirm registration', exact: true })).toHaveCount(0);
-	await polarity.selectOption('bright');
-	await page.getByRole('button', { name: 'Preview source', exact: true }).click();
-	await expect(page.getByRole('button', { name: 'Confirm registration', exact: true })).toBeEnabled();
-	await page.getByRole('button', { name: 'User menu', exact: true }).click();
-	await page.getByRole('button', { name: 'Preferences', exact: true }).click();
-	const preferences = page.getByRole('dialog', { name: 'Preferences', exact: true });
-	await preferences.getByLabel('Invert images').check();
-	await preferences.getByRole('button', { name: 'Close preferences', exact: true }).click();
-	await expect(preferences).not.toBeVisible();
-	await expect(polarity).toHaveValue('bright');
-	const areaResult = page.waitForResponse((response) => response.url().endsWith('/api/v2/imports') && response.request().method() === 'POST');
-	await page.getByRole('button', { name: 'Confirm registration', exact: true }).click();
-	const areaReply = await areaResult;
-	expect(areaReply.status()).toBe(201);
-	const registeredArea = await areaReply.json();
-	expect(registeredArea.preview.collections).toEqual(['area-validation']);
-	expect(registeredArea.preview.scan_mode).toBe('area_scan');
-	expect(registeredArea.preview.line_scan_axis).toBeNull();
-	expect(registeredArea.preview.source_foreground_polarity).toBe('bright');
-	expect(registeredArea.job_count).toBe(0);
-	await expect(page.getByRole('heading', { name: 'Source registered', exact: true })).toBeVisible();
-	await polarity.selectOption('dark');
-	await page.getByRole('button', { name: 'Preview source', exact: true }).click();
-	await page.getByRole('button', { name: 'Confirm registration', exact: true }).click();
-	await expect(page.getByRole('alert')).toContainText('already registered');
+		registrations.push(await reply.json());
+		await route.fulfill({ response: reply });
+	});
+	await register.click();
+	await expect(basket.getByText('2 registered · 0 duplicates skipped · 0 ready · 0 errors.')).toBeVisible();
+	expect(registrations).toEqual(expect.arrayContaining([
+		expect.objectContaining({ job_count: 0, preview: expect.objectContaining({
+			scan_mode: 'line_scan', line_scan_axis: 'y', source_foreground_polarity: 'dark',
+			collections: ['cruise-validation', 'microscopy'],
+		}) }),
+		expect.objectContaining({ job_count: 0, preview: expect.objectContaining({
+			scan_mode: 'area_scan', line_scan_axis: null, source_foreground_polarity: 'bright', collections: ['area-validation'],
+		}) }),
+	]));
 });
 
 test('scientific Review workbench shared left rails across modes', async ({ page }) => {
@@ -1192,19 +1129,15 @@ test('scientific Review workbench selects displayed ranges with Shift-click', as
  await expect(registry.getByRole('button', { pressed: true })).toHaveCount(3);
 
  await nav.getByRole('link', { name: 'Import' }).click();
- await page.getByRole('button', { name: 'Add assets', exact: true }).click();
+ await page.getByRole('button', { name: 'Add raw sources', exact: true }).click();
  await page.getByRole('button', { name: 'import', exact: true }).click();
  const sources = page.getByRole('table', { name: 'Import source table' }).getByRole('button', { name: /^Source / });
  await expect(sources.nth(2)).toBeVisible();
  await sources.first().click();
  await sources.nth(2).click({ modifiers: ['Shift'] });
- for (const index of [0, 1, 2]) await expect(sources.nth(index)).toHaveAttribute('aria-pressed', 'true');
+ await expect(page.getByRole('region', { name: 'Import queue summary' })).toHaveCount(0);
  await nav.getByRole('link', { name: 'Process' }).click();
  await expect(page.getByRole('region', { name: 'Run basket' }).locator('li')).toHaveCount(last + 1);
- await nav.getByRole('link', { name: 'Import' }).click();
- await page.getByRole('button', { name: 'Add assets', exact: true }).click();
- await page.getByRole('button', { name: 'import', exact: true }).click();
- for (const index of [0, 1, 2]) await expect(sources.nth(index)).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('scientific Review workbench keeps large selections and sends query populations', async ({ page }) => {

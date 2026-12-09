@@ -14,6 +14,7 @@ pool_max_size = 4
 pool_timeout_s = 10.0
 
 [queue]
+scheduling_policy = "round_robin"
 # Default job scheduling behavior. Lower priority values run first.
 default_priority = 100
 max_attempts = 3

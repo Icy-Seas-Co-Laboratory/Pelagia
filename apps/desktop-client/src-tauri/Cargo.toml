@@ -18,6 +18,7 @@ serde_json = "1"
 getrandom = "0.3"
 url = "2"
 tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 
 [profile.release]
 lto = true

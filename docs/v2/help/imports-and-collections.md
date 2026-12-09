@@ -1,9 +1,15 @@
 # Importing sources and ROI collections
 
-Use **Import → Add raw sources** to register image files, folders, or video sources. Choose
-the mandatory scan type and acquisition polarity. The selected sources are then
-verified automatically; register the ready sources after checking the preview. Registration records the source and its acquisition
-context; it does not begin image processing and never deletes the original file.
+Use **Import → Add raw sources** to browse server files and folders. Select
+**Add** for a path, choose its scan type, line-scan axis if applicable, polarity,
+and optional collections, then choose **Add to import queue**. You can mix paths
+with different settings. New paths start with your last image settings and
+empty collections.
+
+Choose **Review import queue** to start background discovery. You can leave
+the page and return to check its progress. After verification, choose
+**Register ready sources** to register the batch. Processing starts separately.
+
 
 Use **Import Image Archive** for an Oracle Builder SQLite dataset or a Pelagia ROI archive.
 Those ROIs join the project as a collection and can be reviewed immediately.

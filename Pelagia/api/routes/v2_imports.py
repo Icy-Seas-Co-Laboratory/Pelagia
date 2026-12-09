@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime, timezone
-from itertools import islice
-from os import scandir, walk
+from itertools import count, islice
+from os import scandir
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
 from typing import Literal
@@ -16,7 +17,7 @@ try:
 except ImportError:  # pragma: no cover
     router = None
 else:
-    from ...domain import AssetKind, PlannedRun, RawAssetManifest, RunManifest, normalize_collections
+    from ...domain import AssetKind, PipelineStage, PlannedRun, RawAssetManifest, RunManifest, normalize_collections
     from ...processing.ingest import is_interchange_dataset, is_supported_image_file, is_supported_video_file, list_image_frame_files
     from ...processing.ingest_analysis import (
         BOUNDED_SOURCE_IDENTITY_SCHEME,
@@ -27,14 +28,13 @@ else:
         discover_ingest_sources,
         is_bounded_source_identity,
     )
-    from ..auth import require_project_write
+    from ...services import import_discovery
+    from ..auth import require_project_read, require_project_write
     from ._common import get_repository
     from .ingestion import _configured_import_roots, _is_relative_to, _resolve_allowed_import_path
 
     router = APIRouter(prefix="/imports", tags=["v2-imports"])
     _MAX_BROWSE_CHILDREN = 2_000
-    _MAX_DISCOVERED_SOURCES = 10_000
-    _MAX_DISCOVERY_DIRECTORIES = 100_000
 
     def _is_legacy_full_sha256(value: str) -> bool:
         return len(value) == 71 and value.startswith("sha256:") and all(
@@ -146,6 +146,34 @@ else:
         sources: list[DiscoveredSource]
         selected_path_count: int = Field(ge=0)
         warnings: list[str]
+
+    class QueuedDiscoveryPath(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        source_path: str = Field(min_length=1, max_length=4096)
+        recursive: bool = True
+
+        @field_validator("source_path")
+        @classmethod
+        def validate_path(cls, value: str) -> str:
+            if not Path(value).is_absolute() or "\x00" in value:
+                raise ValueError("Use an absolute server path.")
+            return value
+
+    class QueuedSourceDiscoveryRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        request_id: UUID
+        entries: list[QueuedDiscoveryPath] = Field(min_length=1, max_length=100)
+
+    class SourceDiscoveryGroup(BaseModel):
+        index: int
+        sources: list[DiscoveredSource]
+        warnings: list[str]
+
+    class SourceDiscoveryJob(BaseModel):
+        id: UUID
+        status: str
+        error: str | None = None
+        groups: list[SourceDiscoveryGroup] | None = None
 
     def _source_context(body: SourcePreviewRequest) -> dict[str, object]:
         return {
@@ -333,157 +361,58 @@ else:
     def _is_visible_source(path: Path, root: Path) -> bool:
         return _is_relative_to(path, root) and not any(part.startswith(".") for part in path.relative_to(root).parts)
 
-    def _selected_paths(request: Request, paths: list[str], *, recursive: bool) -> tuple[list[Path], list[str]]:
-        """Resolve, deduplicate, and discard selections covered by another folder."""
-        selected = sorted({_resolve_allowed_import_path(request, value) for value in paths}, key=lambda path: (len(path.parts), str(path)))
-        roots = _browse_roots(request)
-        if any(not any(_is_visible_source(path, root) for root in roots) for path in selected):
-            raise HTTPException(status_code=403, detail="Selected paths must be inside visible import roots.")
-        result: list[Path] = []
-        warnings: list[str] = []
-        for path in selected:
-            covering_parent = next(
-                (
-                    parent for parent in result
-                    if parent.is_dir()
-                    and _is_relative_to(path, parent)
-                    and (recursive or (path.is_file() and path.parent == parent))
-                ),
-                None,
-            )
-            if covering_parent is not None:
-                warnings.append(f"Covered selection will be imported through folder {covering_parent.name}: {path.name}")
-                continue
-            result.append(path)
-        return result, warnings
-
-    def _discovered_path(request: Request, path: Path) -> Path | None:
-        """Keep a derived source inside a configured root and out of hidden paths."""
-        try:
-            resolved = _resolve_allowed_import_path(request, str(path))
-        except HTTPException:
-            return None
-        roots = _browse_roots(request)
-        if not any(_is_visible_source(resolved, root) for root in roots):
-            return None
-        return resolved
-
-    def _allowed_derived_path(request: Request, path: Path) -> Path | None:
-        """Resolve a sequence frame without applying browser hidden-path policy."""
-        try:
-            return _resolve_allowed_import_path(request, str(path))
-        except HTTPException:
-            return None
-
-    def _discover_selected_sources(request: Request, selected: list[Path], recursive: bool) -> tuple[list[DiscoveredSource], list[str]]:
-        """Bounded discovery deliberately does not interpret interchange packages as frames."""
-        sources: dict[tuple[str, str], DiscoveredSource] = {}
-        warnings: list[str] = []
-        directories_seen = 0
-
-        def add(path: Path, kind: str) -> None:
-            nonlocal sources
-            resolved = _discovered_path(request, path)
-            if resolved is None:
-                warnings.append(f"Skipped source outside the configured import roots: {path}")
-                return
-            if len(sources) >= _MAX_DISCOVERED_SOURCES and (str(resolved), kind) not in sources:
-                raise HTTPException(status_code=422, detail=f"Discovery exceeds the {_MAX_DISCOVERED_SOURCES} source limit; narrow the selection.")
-            key = (str(resolved), kind)
-            sources[key] = DiscoveredSource(source_path=str(resolved), kind=kind, filename=resolved.name)
-
-        def on_walk_error(error: OSError) -> None:
-            name = Path(error.filename).name if error.filename else "directory"
-            raise HTTPException(
-                status_code=422,
-                detail=f"Discovery could not read selected directory {name!r}; check its permissions and retry.",
-            ) from error
-
-        for selected_path in selected:
-            if not selected_path.exists():
-                warnings.append(f"Skipped missing selected path: {selected_path}")
-                continue
-            if selected_path.is_file():
-                if is_supported_image_file(selected_path):
-                    add(selected_path, AssetKind.IMAGE.value)
-                elif is_supported_video_file(selected_path):
-                    add(selected_path, AssetKind.VIDEO.value)
-                else:
-                    warnings.append(f"Unsupported selected file type: {selected_path.name}")
-                continue
-            if not selected_path.is_dir():
-                warnings.append(f"Unsupported selected path: {selected_path}")
-                continue
-            if is_interchange_dataset(selected_path):
-                warnings.append(f"Skipped unsupported Pelagia interchange package: {selected_path}")
-                continue
-            for current, directory_names, file_names in walk(
-                selected_path, topdown=True, followlinks=False, onerror=on_walk_error,
-            ):
-                directories_seen += 1
-                if directories_seen > _MAX_DISCOVERY_DIRECTORIES:
-                    raise HTTPException(status_code=422, detail=f"Discovery exceeds the {_MAX_DISCOVERY_DIRECTORIES} directory limit; narrow the selection.")
-                folder = Path(current)
-                # Prune hidden directories, all directory symlinks, and packages before descent.
-                kept_directories: list[str] = []
-                for name in sorted(directory_names, key=str.casefold):
-                    child = folder / name
-                    if name.startswith("."):
-                        continue
-                    if child.is_symlink():
-                        warnings.append(f"Skipped symlinked directory: {child}")
-                        continue
-                    if _discovered_path(request, child) is None:
-                        warnings.append(f"Skipped directory outside the configured import roots: {child}")
-                        continue
-                    if is_interchange_dataset(child):
-                        warnings.append(f"Skipped unsupported Pelagia interchange package: {child}")
-                        continue
-                    kept_directories.append(name)
-                directory_names[:] = kept_directories if recursive else []
-
-                image_files: list[Path] = []
-                unsafe_image_frame = False
-                for name in sorted(file_names, key=str.casefold):
-                    child = folder / name
-                    if name.startswith("."):
-                        if not is_supported_image_file(child):
-                            continue
-                        if _allowed_derived_path(request, child) is None:
-                            warnings.append(f"Skipped hidden image frame outside the configured import roots: {child.name}")
-                            unsafe_image_frame = True
-                            continue
-                        image_files.append(child)
-                        warnings.append(f"Sequence includes hidden image frame under the legacy whole-directory policy: {child.name}")
-                        continue
-                    if child.is_symlink() and _discovered_path(request, child) is None:
-                        warnings.append(f"Skipped symlinked file outside the configured import roots: {child}")
-                        unsafe_image_frame = unsafe_image_frame or is_supported_image_file(child)
-                        continue
-                    if _discovered_path(request, child) is None:
-                        warnings.append(f"Skipped file outside the configured import roots: {child}")
-                        unsafe_image_frame = unsafe_image_frame or is_supported_image_file(child)
-                        continue
-                    if is_supported_image_file(child):
-                        image_files.append(child)
-                    elif is_supported_video_file(child):
-                        add(child, AssetKind.VIDEO.value)
-                if image_files and not unsafe_image_frame:
-                    # A sequence must not later dereference an escaped frame symlink.
-                    if all(_allowed_derived_path(request, image) is not None for image in image_files):
-                        add(folder, AssetKind.IMAGE_SEQUENCE.value)
-        return sorted(sources.values(), key=lambda source: (source.kind, source.source_path.casefold())), warnings
-
     @router.post("/discover", response_model=SourceDiscovery)
     def discover_sources(request: Request, body: SourceDiscoveryRequest) -> SourceDiscovery:
         require_project_write(request)
-        selected, selection_warnings = _selected_paths(request, body.source_paths, recursive=body.recursive)
-        sources, discovery_warnings = _discover_selected_sources(request, selected, body.recursive)
+        def resolve(path: Path) -> Path:
+            try:
+                return _resolve_allowed_import_path(request, str(path))
+            except HTTPException as exc:
+                raise PermissionError(exc.detail) from exc
+
+        roots = _browse_roots(request)
+        try:
+            selected, selection_warnings = import_discovery.selected_paths(resolve, roots, body.source_paths, recursive=body.recursive)
+            sources, discovery_warnings = import_discovery.discover_sources(resolve, roots, selected, body.recursive, count(1))
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except import_discovery.DiscoveryError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return SourceDiscovery(
-            sources=sources,
+            sources=[DiscoveredSource(**asdict(source)) for source in sources],
             selected_path_count=len(selected),
             warnings=selection_warnings + discovery_warnings,
         )
+
+    def _discovery_job(job: dict) -> SourceDiscoveryJob:
+        result = job.get("result") or {}
+        return SourceDiscoveryJob(
+            id=job["id"], status=job["status"], error=job.get("error_message"),
+            groups=result.get("groups") if job["status"] == "succeeded" else None,
+        )
+
+    @router.post("/discovery-jobs", status_code=202, response_model=SourceDiscoveryJob)
+    def queue_source_discovery(request: Request, body: QueuedSourceDiscoveryRequest) -> SourceDiscoveryJob:
+        auth = require_project_write(request)
+        entries = [entry.model_dump() for entry in body.entries]
+        job = get_repository(request).create_job(
+            PipelineStage.SOURCE_DISCOVERY, project_id=auth.project_id,
+            payload={"entries": entries},
+            summary=f"Discover raw import sources from {len(entries)} paths",
+            submitted_by_user_id=auth.user_id, submitted_by_username=auth.username,
+            idempotency_key=f"source-discovery:{auth.user_id}:{body.request_id}",
+        )
+        if (job.get("payload") or {}).get("entries") != entries:
+            raise HTTPException(409, "This discovery request ID already belongs to a different import queue.")
+        return _discovery_job(job)
+
+    @router.get("/discovery-jobs/{job_id}", response_model=SourceDiscoveryJob)
+    def source_discovery_status(request: Request, job_id: UUID) -> SourceDiscoveryJob:
+        auth = require_project_read(request)
+        job = get_repository(request).get_job(str(job_id), project_id=auth.project_id)
+        if not job or job["stage"] != PipelineStage.SOURCE_DISCOVERY.value or str(job.get("submitted_by_user_id")) != str(auth.user_id):
+            raise HTTPException(404, "Import discovery job was not found.")
+        return _discovery_job(job)
 
     @router.get("/browse", response_model=SourceBrowsePage)
     def browse_sources(

@@ -17,6 +17,7 @@
     "contracts:check": ".venv/bin/python scripts/export_v2_openapi.py --check && openapi-typescript contracts/pelagia-v2.openapi.json -o packages/api-client/src/generated.ts --check",
     "desktop:test:confirmation": "node --test apps/web/tests/confirmation.browser.mjs",
     "desktop:test:login": "node --test apps/web/tests/desktop-login.browser.mjs",
+    "desktop:test:discovery": "node --test apps/web/tests/desktop-discovery.browser.mjs apps/web/tests/desktop-connection.browser.mjs",
     "desktop:test:downloads": "node --experimental-strip-types --test apps/web/tests/desktop-download.test.mjs",
     "desktop:test:download-ui": "node --test apps/web/tests/desktop-download.browser.mjs"
   },

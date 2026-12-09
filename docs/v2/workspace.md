@@ -84,65 +84,47 @@ the project's canonical storage configuration.
 
 ### Import files and folders
 
-Open a configured server location, browse its folders and files, or enter a
-server path. Click a row to focus it; click it again, double-click an unfocused
-row, or press Space to toggle its sticky selection. A selected row can be
-clicked to remove it. Ctrl/Cmd-click toggles immediately, and Shift-click or
-Shift-arrow extends a range in the displayed order. Use **Open** or Enter to
-browse a folder without changing membership. Selections remain when browsing
-other folders and changing modes within the authenticated workspace. They clear
-on a new login/project session and are not durable import jobs.
+Open a configured server location and expand folders to browse files. Select
+**Add** beside a path or **Add this folder** to open its registration details.
+Choose **Area scan** or **Line scan**, the image axis for line scan, and the
+acquisition polarity. Enter optional comma-separated **Collections**. For
+folders, **Include subfolders** controls recursive discovery.
 
-Folder disclosures expand children inline, retaining their parent and siblings.
-**Add**, double-click, Space and Shift-range selection use the common sticky
-selection model. Expanding a folder changes browsing only. The lower **Import
-selection summary** reports selected paths/assets and contains **Preview
-selected**; it does not duplicate the source list.
+Choose **Add to import queue** and repeat for each path. Each entry keeps its
+own settings, and the browser tab retains the queue across navigation and
+reloads for the same server, account, and project. Signing out clears the tab’s
+queue for that account. The browser remembers the
+last confirmed scan type, axis, and polarity for the next Add dialog.
+Collections start empty for each new path.
 
-Preview replaces the center pane with the live discovery/verification list.
-**Include subfolders** discovers recursive populations and deduplicates overlaps;
-individual image files remain individual assets and image folders become one
-sequence per containing directory. Set required scan type and source polarity,
-line-scan axis where applicable, and collection tags in bulk or override a
-particular source. Editing facts invalidates that source's verification until it
-is previewed again. **Register ready sources** registers only verified, complete
-sources and retains per-source outcomes. Lost-response retries retain their
-request IDs. **Stop remaining** stops subsequent browser requests; a registration
-already in progress may have committed and is safe to retry.
+**Review import queue** submits source discovery to a durable server worker and
+shows progress in the workbench. The scan continues when you leave the page.
+Return to the queue to check its status. Individual files stay separate and
+image folders form sequences per containing directory. If two queued paths
+discover the same source and kind, the more specific path supplies its settings
+and the preview reports the overlap.
 
-**Columns** shows/hides and reorders table columns; reset restores defaults.
-Import supports Name, Type, Size, Modified and Path. Click a sortable header or
-use the sort controls. Browser preferences persist independently of selection.
-Import sorts the scanned, authorized folder listing on the server before its
-response limit. A truncated listing is labeled; **Select shown** selects only
-displayed entries. Select the folder itself to discover its contents.
+Review discovered sources, verification, and duplicates, then select
+**Register ready sources** once for the batch. Editing a discovered source's
+settings requires verification again. **Stop remaining** stops subsequent
+registration requests. A request already in progress may have committed and
+can be safely retried while the same preview remains open.
 
-Process and Review use the same column controls. Their additional local sorts
-are explicitly scoped to loaded assets/observations, while Review's filter-rail
-sort remains the authoritative server query order. Range selection follows the
-visible table order and keeps exact selected IDs.
+**Columns** controls the Name, Type, Size, Modified, and Path fields. The server
+sorts the authorized folder listing before its display limit. Add the folder
+itself to scan beyond the displayed rows.
+
+Self-hosted installations require a worker with the `source_discovery` stage
+and access to the same configured import roots as the API. Apply the database
+migrations and restart the API and worker when upgrading. Each discovery job
+accepts up to 100 queued paths, scans up to 100,000 directories, and returns up
+to 10,000 sources. Private Registry uploads use **Import Image Archive**.
 
 ### Import source properties
 
-Use **Source context** in the registration pane for both the focused source and
-all sources in the selected recursive batch. **Collections** accepts comma-
-delimited names and suggests existing project tags. Empty means the existing
-`none` collection. **Scan type** records Area scan or Line scan; Line scan also
-requires an x/y image-geometry axis. **Source polarity** records dark foreground
-on light background or bright foreground on dark background. **Unspecified**
-means unrecorded, rather than inferred.
-
-Preview shows the normalized properties that will be registered. Changing
-properties requires preview again; registered records are not relabeled by
-reimporting unchanged bytes. Mixed acquisition populations use per-source
-context overrides in the central preview list. Working selection/properties
-survive mode navigation in the current authenticated workspace, not browser
-reloads.
-
-Import records source facts without image corrections. Background/flatfield
-methods and their axis/window settings belong to Processing; the generalized
-v2 pipeline and parameter UI remain incomplete. Display-only **Invert images**
-is independent of the recorded source polarity.
+Registration records acquisition facts. Background correction and
+flat-field settings belong to Processing. Display-only **Invert images** is
+independent of the recorded source polarity.
 
 ### Process assets and inspect runs
 

@@ -197,6 +197,25 @@ when they cannot safely be converted to `captured_at`.
 ## Jobs And Workers
 
 Pelagia uses Postgres-backed jobs to coordinate long-running processing. Workers are independent processes that claim jobs for specific stages, heartbeat while active, write job events, and can be stopped through worker-session state.
+
+The main queue gives the lowest numeric priority first. Within that priority,
+each lease goes to the least recently served eligible project, then to that
+project's least recently served eligible submitter. Within a submitter's lane,
+the oldest eligible job goes first. The queue uses stable user IDs where
+available, recorded usernames for older jobs, and a shared system lane per
+project for unattributed jobs. Workers consider only stages they handle, and
+deferred jobs, unfinished dependencies and Oracle holds do not take a turn.
+PostgreSQL records turns with the leases, so separate workers and worker
+restarts share the same order. This allocates turns by job count. Jobs can take
+different amounts of time, and higher-priority work can delay lower priorities.
+
+Run `pelagia migrate-db` to apply migration 0075 before starting the
+updated workers. Use the same scheduling policy for all workers that share a
+queue. The default is `round_robin` and the API reports its effective setting
+under `queue.scheduling_policy` in `/system/config`. To roll back claim
+ordering, set `PELAGIA_QUEUE_SCHEDULING_POLICY=fifo` on the workers and restart
+them. Existing queued jobs and leases use the same schema in either mode.
+
 Workers defer new claims while available host or container memory is below 20%.
 They resume claiming automatically after memory recovers. Set
 `PELAGIA_QUEUE_MIN_AVAILABLE_MEMORY_FRACTION` to adjust the threshold (for

@@ -99,8 +99,8 @@ objectives above; it does not supersede the architecture specification.
 | 7. Revisioned bounding-box, polygon and mask editing | outstanding | Legacy Registry ROI editor reference | Coordinate transforms, revision conflict, audit and image-variant tests |
 | 7. Frame context and generation comparison | outstanding | Required by UI standard §5 | Source/crop relationship and cross-generation correspondence tests |
 | 8. Import visual workflow and scientific context | incomplete | Import source verification browser smoke | Bulk source discovery, context/telemetry/dataset associations and validation states |
-| 8. Sticky multi-path Import selection | tested | `import/+page.svelte`, `ImportSelectionBasket.svelte`; microscopy browser scenario | Separate focus/selection, files/folders, range, directory/mode retention, authentication isolation and hidden-selection counts |
-| 8. Mixed-source discovery and registration | tested | `tests/test_v2_source_registration.py`; response-loss and changed-source browser cases | Overlap/whole-directory sequence policy explicit; root/symlink/traversal safety, partial results and idempotent retry covered; durable jobs remain outstanding |
+| 8. Configured multi-path Import queue | implemented | `import/+page.svelte`, `ImportSelectionBasket.svelte` | Explicit Add, per-path acquisition and collection settings, retained queue, image defaults |
+| 8. Mixed-source discovery and registration | tested | `tests/test_v2_source_registration.py`; response-loss and changed-source browser cases | Durable discovery jobs, per-path results, root/symlink checks, and idempotent discovery submission. Registration validates each source separately. |
 | 8. Export product configuration and transformations | incomplete | Geometry ZIP preview/download | Independent scope, fields, units, aggregation, format and validation choices |
 | 8. Durable large exports | incomplete | Frozen mixed-generation geometry streams from spooled output; 10,440-ROI download passed | Durable artifact job, retry/cancel/restart, independent transformations/formats and browser memory acceptance remain |
 | 9. Prototype limits replaced by batching/streaming | incomplete | Process browser selection cap is removed; durable population submissions page and apply backpressure; geometry selection products stream/spool | Generalized recipe execution, durable export jobs and measured million-asset/large-product recovery remain |
@@ -1541,3 +1541,64 @@ Validation: 106 focused API-version/release/signing-policy tests passed with
 one Windows-only skip, 12 discovery regressions passed, and workflow linting
 passed. Hosted build completion and macOS ARM runner availability remain
 separate from these local checks. [Release notes](../releases/v0.3.0.md).
+
+### Discovery verification — 2026-12-09
+
+The live discovery document returned successfully and all four instances parsed
+without rejection. A freshly built Node/Svelte web GUI displayed the network
+name, four discovered servers, access hints and all four named demo accounts.
+Twelve discovery regressions and the production-build browser scenario passed
+(including light/dark, 1280/390px, explicit credential fill, endpoint/account
+isolation, personal HTTP entries and unavailable-directory fallback). A second
+browser session without request interception confirmed real endpoint states:
+Plankline-7 Available; Plankline-8 and -9 Incompatible API (capabilities 404).
+The demo failed cross-origin probes from the local test origin.
+
+The public GUI at `https://demo.pelagia.studio/pelagia/` did **not** advertise
+the discovery results: it listed only the configured Pelagia Demo entry, with
+no network name, VPN servers or demo-account chooser. Its same-origin demo
+health/capability requests both returned 200 and it displayed Available. The
+deployed UI build/configuration needs investigation; local source verification
+does not establish that deployment's discovery configuration. At this verification
+point desktop mode explicitly skipped discovery in `discoveredServerDirectory`
+and retained its native Connection menu; the following milestone addresses
+that gap. No login or production configuration change was made.
+
+### Desktop discovery — 2026-12-09
+
+Desktop no longer skips the shared discovery directory. Its native Connection
+window lists advertised servers, descriptions, access hints and defaults, while
+preserving manual and recent addresses. Only fresh preferences may adopt an
+advertised default; user selection takes precedence over asynchronous results.
+Remote HTTP VPN/LAN endpoints are accepted by both native validation and the
+private Node gateway. The settings-only discovery command uses the configured
+HTTPS source with a three-second timeout, no redirects, a 128 KiB body limit
+and at most 100 instances. Native preferences retain addresses only.
+
+The workspace sign-in page displays only the native-selected endpoint's
+advertised metadata and public accounts, mapped to `/api`. Unselected entries
+are omitted from serialized desktop page data. The network summary is retained;
+all API requests still pass through the private, session-protected gateway.
+Discovery failure leaves manual connection available.
+
+Validation: 13 discovery unit regressions, three private-session/gateway tests,
+the production-build desktop discovery browser scenario, and the existing
+hosted-discovery browser scenario passed. The desktop browser scenario checked
+HTTP API-prefix forwarding, private bootstrap, selected account filling, login,
+absence of forwarded cookies and unselected endpoints, and disabled-directory
+fallback. All 20 locked native Rust tests and the Connection-window browser
+regression passed, including saved preferences, delayed results, default
+selection and the 390px layout. Light/dark Connection views were captured.
+Web type checking and production build passed. Packaged native
+end-to-end testing and the separately observed public deployment gap remain
+unverified by these local checks.
+
+### Configured raw imports and background discovery — December 9, 2026
+
+Each queued file or folder carries its own collection and acquisition settings.
+Only sensor type, line-scan axis and polarity become defaults for a new path.
+The tab retains the queue and discovery job identity across reloads. Recursive
+scans run as idempotently submitted PostgreSQL jobs on a worker with
+`source_discovery` and access to the server’s import roots. Mixed-source
+registration preserves the existing per-source verification and duplicate
+checks. A production-scale filesystem scan remains unmeasured.

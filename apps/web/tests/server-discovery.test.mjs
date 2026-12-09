@@ -157,7 +157,7 @@ test('failed discovery retains /api fallback and personal servers', async () => 
   }
 });
 
-test('desktop discovery is disabled and configured directory remains usable', async () => {
+test('explicitly disabled discovery keeps the desktop gateway usable', async () => {
   const old = { secret: process.env.PELAGIA_DESKTOP_SECRET, directory: process.env.PELAGIA_SERVER_DIRECTORY, discovery: process.env.PELAGIA_DISCOVERY_URL };
   try {
     process.env.PELAGIA_DESKTOP_SECRET = 'desktop';
@@ -169,5 +169,31 @@ test('desktop discovery is disabled and configured directory remains usable', as
     assert.equal(called, false);
   } finally {
     for (const [key, value] of Object.entries({ PELAGIA_DESKTOP_SECRET: old.secret, PELAGIA_SERVER_DIRECTORY: old.directory, PELAGIA_DISCOVERY_URL: old.discovery })) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
+});
+
+test('desktop discovery advertises only the selected endpoint through its private gateway', async () => {
+  const keys = ['PELAGIA_DESKTOP_SECRET', 'PELAGIA_DESKTOP_API', 'PELAGIA_SERVER_DIRECTORY', 'PELAGIA_DISCOVERY_URL'];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.PELAGIA_DESKTOP_SECRET = 'desktop';
+    process.env.PELAGIA_DESKTOP_API = 'http://100.64.0.22/pelagia/api/';
+    process.env.PELAGIA_SERVER_DIRECTORY = '[{"name":"Gateway","url":"/api"}]';
+    process.env.PELAGIA_DISCOVERY_URL = 'https://directory.example/discovery.json';
+    const selected = { name: 'VPN workstation', url: 'http://100.64.0.22/pelagia/api', access: ['vpn'], credentials: [{ username: 'guest', password: 'public-demo' }] };
+    let calls = 0;
+    const loader = async () => { calls++; return { status: 'available', directory: { name: 'Network', instances: [selected, {name:'Another', url:'https://other.example/api'}], rejected:0 } }; };
+    const result = await discoveredServerDirectory([{ name: 'Personal', url: 'https://personal.example/api' }], loader);
+    assert.equal(calls, 1);
+    assert.equal(result.discovery.directory.name, 'Network');
+    assert.deepEqual(result.discovery.directory.instances, []);
+    assert.ok(!JSON.stringify(result).includes('other.example'));
+    assert.ok(!JSON.stringify(result).includes(selected.url));
+    assert.deepEqual(result.servers, [{ ...selected, url: '/api' }]);
+    process.env.PELAGIA_DESKTOP_API = 'https://other.example/api';
+    assert.deepEqual((await discoveredServerDirectory([], loader)).servers, [{ name: 'Another', url: '/api' }]);
+    assert.deepEqual((await discoveredServerDirectory([], async () => ({status:'unavailable'}))).servers, [{name:'Gateway',url:'/api'}]);
+  } finally {
+    for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
   }
 });

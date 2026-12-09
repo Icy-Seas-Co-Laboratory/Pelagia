@@ -873,6 +873,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/imports/discovery-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue Source Discovery */
+        post: operations["queue_source_discovery_v2_imports_discovery_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/imports/discovery-jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Source Discovery Status */
+        get: operations["source_discovery_status_v2_imports_discovery_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/imports/preview": {
         parameters: {
             query?: never;
@@ -4715,7 +4749,7 @@ export interface components {
          * PipelineStage
          * @enum {string}
          */
-        PipelineStage: "ingest_run" | "interchange_create" | "extract_frames" | "background_frames" | "preprocess_frames" | "segment" | "roi_refinement" | "versioned_roi_refinement" | "roi_continuity" | "classify" | "feature_space_analysis" | "publish" | "train_model" | "io_import" | "telemetry_import" | "io_export" | "io_upload" | "io_download" | "registry_load" | "registry_export" | "registry_generate" | "registry_workspace_transfer" | "export_bundle" | "storage_reencode";
+        PipelineStage: "ingest_run" | "interchange_create" | "extract_frames" | "background_frames" | "preprocess_frames" | "segment" | "roi_refinement" | "versioned_roi_refinement" | "roi_continuity" | "classify" | "feature_space_analysis" | "publish" | "train_model" | "io_import" | "source_discovery" | "telemetry_import" | "io_export" | "io_upload" | "io_download" | "registry_load" | "registry_export" | "registry_generate" | "registry_workspace_transfer" | "export_bundle" | "storage_reencode";
         /** PopulationAssetQuery */
         PopulationAssetQuery: {
             /** Kind */
@@ -4954,6 +4988,16 @@ export interface components {
              */
             generation_id: string;
         };
+        /** QueuedDiscoveryPath */
+        QueuedDiscoveryPath: {
+            /**
+             * Recursive
+             * @default true
+             */
+            recursive: boolean;
+            /** Source Path */
+            source_path: string;
+        };
         /** QueuedSelectionFreeze */
         QueuedSelectionFreeze: {
             /**
@@ -4974,6 +5018,16 @@ export interface components {
             selection_id?: string | null;
             /** Status */
             status: string;
+        };
+        /** QueuedSourceDiscoveryRequest */
+        QueuedSourceDiscoveryRequest: {
+            /** Entries */
+            entries: components["schemas"]["QueuedDiscoveryPath"][];
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
         };
         /** ReadinessAsset */
         ReadinessAsset: {
@@ -5531,6 +5585,29 @@ export interface components {
             sources: components["schemas"]["DiscoveredSource"][];
             /** Warnings */
             warnings: string[];
+        };
+        /** SourceDiscoveryGroup */
+        SourceDiscoveryGroup: {
+            /** Index */
+            index: number;
+            /** Sources */
+            sources: components["schemas"]["DiscoveredSource"][];
+            /** Warnings */
+            warnings: string[];
+        };
+        /** SourceDiscoveryJob */
+        SourceDiscoveryJob: {
+            /** Error */
+            error?: string | null;
+            /** Groups */
+            groups?: components["schemas"]["SourceDiscoveryGroup"][] | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Status */
+            status: string;
         };
         /** SourceDiscoveryRequest */
         SourceDiscoveryRequest: {
@@ -7935,6 +8012,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SourceDiscovery"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    queue_source_discovery_v2_imports_discovery_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueuedSourceDiscoveryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceDiscoveryJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    source_discovery_status_v2_imports_discovery_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceDiscoveryJob"];
                 };
             };
             /** @description Validation Error */

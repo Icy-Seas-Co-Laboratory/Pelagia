@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 const project = process.env.PELAGIA_REVIEW_PROJECT_KEY;
@@ -43,10 +43,21 @@ async function activeAssetCount(page: Page): Promise<number> {
 	return Number((await response.json()).matching_count);
 }
 
+async function queuePath(page: Page, name: string) {
+	await page.getByRole('button', { name: `Add ${name}`, exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Add import path' });
+	await dialog.getByLabel('Scan type').selectOption('area_scan');
+	await dialog.getByLabel('Source polarity').selectOption('dark');
+	await dialog.getByRole('button', { name: 'Add to import queue' }).click();
+}
+
 test.skip(!project, 'Run from tests/test_review_ui.py or supply its isolated fixture environment.');
 
-test('import tree keeps sticky selection and requires verified source context', async ({ page }) => {
+test('Import queue preserves mixed source context and resumes server discovery', async ({ page }) => {
 	test.skip(baseline, 'The detached baseline has a separate import implementation.');
+	await page.addInitScript(() => {
+		Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined });
+	});
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
 	const nav = page.getByRole('navigation', { name: 'Workspace modes' });
@@ -67,57 +78,95 @@ test('import tree keeps sticky selection and requires verified source context', 
 	if (!standalonePath) throw new Error('The import fixture did not expose standalone.png.');
 	const isolatedName = `tree-import-${Date.now()}.png`;
 	await copyFile(standalonePath, join(dirname(standalonePath), isolatedName));
+	await appendFile(join(dirname(standalonePath), isolatedName), `\n${isolatedName}\n`);
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
 	const isolated = table.getByRole('button', { name: `Source ${isolatedName}`, exact: true });
 	await expect(isolated).toBeVisible();
+	const summary = page.getByRole('region', { name: 'Import queue summary', exact: true });
 	await isolated.dblclick();
-	await expect(page.getByRole('region', { name: 'Import selection summary', exact: true })).toContainText('1 paths selected');
-
-	// Shift extends over the visible tree; clearing proves that selection stays
-	// independent from the focused table row and can be re-established cleanly.
-	await isolated.click();
+	await isolated.press('Space');
 	await sequence.click({ modifiers: ['Shift'] });
-	await expect(page.getByRole('region', { name: 'Import selection summary', exact: true })).toContainText(/paths selected/);
-	await page.getByRole('region', { name: 'Import selection summary', exact: true }).getByRole('button', { name: 'Clear', exact: true }).click();
+	await expect(summary).toHaveCount(0);
+
 	await page.getByRole('button', { name: `Add ${isolatedName}`, exact: true }).click();
-	const summary = page.getByRole('region', { name: 'Import selection summary', exact: true });
-	await expect(summary).toContainText('1 paths selected');
+	const dialog = page.getByRole('dialog', { name: 'Add import path' });
+	const confirm = dialog.getByRole('button', { name: 'Add to import queue' });
+	await expect(confirm).toBeDisabled();
+	await dialog.getByLabel('Collections').fill('tree-area');
+	await dialog.getByLabel('Scan type').selectOption('area_scan');
+	await dialog.getByLabel('Source polarity').selectOption('dark');
+	await capture(page, 'import-add-light-1440x900');
+	await confirm.click();
+
+	await page.getByRole('button', { name: 'Add microscopy-sequence', exact: true }).click();
+	await expect(dialog.getByLabel('Scan type')).toHaveValue('area_scan');
+	await expect(dialog.getByLabel('Source polarity')).toHaveValue('dark');
+	await expect(dialog.getByLabel('Collections')).toHaveValue('');
+	await dialog.getByLabel('Scan type').selectOption('line_scan');
+	await expect(confirm).toBeDisabled();
+	await dialog.getByLabel('Line scan axis').selectOption('x');
+	await dialog.getByLabel('Source polarity').selectOption('bright');
+	await dialog.getByLabel('Collections').fill('tree-line, survey two');
+	await expect(dialog.getByLabel('Include subfolders')).toBeChecked();
+	await capture(page, 'import-add-line-scan-1440x900');
+	await confirm.click();
+	await expect(summary).toContainText('2 paths queued');
 	expect((await page.getByRole('complementary', { name: 'Workspace tray' }).boundingBox())!.height).toBeLessThanOrEqual(113);
-	await expect(summary).not.toContainText(isolatedName);
 
-	await summary.getByRole('button', { name: 'Review selected sources', exact: true }).click();
-	const preview = page.getByRole('region', { name: 'Import selection', exact: true });
-	await expect(preview.getByLabel('Scan type', { exact: true })).toBeVisible();
-	await expect(preview.getByRole('button', { name: 'Register 1 ready sources', exact: true })).toHaveCount(0);
-	await expect(preview.getByLabel('Scan type')).not.toHaveText(/Unspecified/);
+	let submissions = 0;
+	let holdDiscovery = true;
+	await page.route('**/api/v2/imports/discovery-jobs', async (route) => {
+		if (route.request().method() === 'POST') submissions++;
+		await route.continue();
+	});
+	await page.route('**/api/v2/imports/discovery-jobs/*', async (route) => {
+		if (!holdDiscovery) return route.continue();
+		const response = await route.fetch();
+		await route.fulfill({ response, json: { ...await response.json(), status: 'working', groups: null } });
+	});
+	await summary.getByRole('button', { name: 'Review import queue', exact: true }).click();
+	const preview = page.getByRole('region', { name: 'Import queue', exact: true });
+	await expect(preview.getByText('The server is discovering sources…')).toBeVisible();
+	await expect(preview.getByRole('button', { name: /Register .* ready sources/ })).toHaveCount(0);
+	await page.reload();
+	await expect(summary).toContainText('2 paths queued');
+	await summary.getByRole('button', { name: 'Review import queue', exact: true }).click();
+	await expect(preview.getByText('The server is discovering sources…')).toBeVisible();
+	holdDiscovery = false;
+	await expect(preview.getByRole('button', { name: 'Register 2 ready sources', exact: true })).toBeEnabled();
+	expect(submissions).toBe(1);
 
-	await preview.getByLabel('Collections', { exact: true }).fill('tree-acceptance');
-	await preview.getByLabel('Scan type', { exact: true }).selectOption('area_scan');
-	await preview.getByLabel('Source polarity', { exact: true }).selectOption('dark');
-	await expect(preview.getByRole('button', { name: 'Register 1 ready sources', exact: true })).toBeEnabled();
 	await setTheme(page, 'light');
 	await capture(page, 'import-tree-light-1440x900');
 	await setTheme(page, 'dark');
 	await capture(page, 'import-tree-dark-1440x900');
 	await page.setViewportSize({ width: 390, height: 820 });
-	await expect(page.locator('.workspace-header')).toHaveCount(1);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 	await capture(page, 'import-tree-dark-390x820');
 	await page.setViewportSize({ width: 1440, height: 900 });
-	await preview.getByRole('button', { name: 'Edit details', exact: true }).click();
-	const itemContext = preview.locator('.item-context');
-	await itemContext.getByLabel('Source polarity', { exact: true }).selectOption('bright');
-	await preview.getByRole('button', { name: 'Verify source', exact: true }).click();
-	await expect(preview.getByRole('button', { name: 'Register 1 ready sources', exact: true })).toBeEnabled();
 
-	let registration: unknown;
+	const registrations: unknown[] = [];
 	await page.route('**/api/v2/imports', async (route) => {
-		if (route.request().method() === 'POST') registration = route.request().postDataJSON();
+		if (route.request().method() === 'POST') registrations.push(route.request().postDataJSON());
 		await route.continue();
 	});
-	await preview.getByRole('button', { name: 'Register 1 ready sources', exact: true }).click();
-		await expect(preview.getByText('1 registered · 0 duplicates skipped · 0 ready · 0 errors.')).toBeVisible();
-	expect(registration).toMatchObject({ source_foreground_polarity: 'bright', scan_mode: 'area_scan', collections: ['tree-acceptance'] });
+	await preview.getByRole('button', { name: 'Register 2 ready sources', exact: true }).click();
+	await expect(preview.getByText(/0 ready · 0 errors/)).toBeVisible();
+	expect(registrations).toEqual(expect.arrayContaining([
+		expect.objectContaining({ source_foreground_polarity: 'dark', scan_mode: 'area_scan', collections: ['tree-area'] }),
+		expect.objectContaining({ source_foreground_polarity: 'bright', scan_mode: 'line_scan', line_scan_axis: 'x', collections: ['tree-line', 'survey two'] }),
+	]));
+
+	await preview.getByRole('button', { name: 'Back to source browser' }).click();
+	await page.getByRole('button', { name: 'import', exact: true }).click();
+	await page.getByRole('button', { name: 'Add nested', exact: true }).click();
+	await expect(dialog.getByLabel('Scan type')).toHaveValue('line_scan');
+	await expect(dialog.getByLabel('Line scan axis')).toHaveValue('x');
+	await expect(dialog.getByLabel('Source polarity')).toHaveValue('bright');
+	await expect(dialog.getByLabel('Collections')).toHaveValue('');
+	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(summary).toContainText('2 paths queued');
+
 });
 
 test('import preview skips exact source identities and keeps warning dismissal per batch', async ({ page }) => {
@@ -138,12 +187,10 @@ test('import preview skips exact source identities and keeps warning dismissal p
 	await copyFile(sourcePath, join(dirname(sourcePath), secondName));
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
 	await expect(table.getByRole('button', { name: `Source ${firstName}`, exact: true })).toBeVisible();
-	await page.getByRole('button', { name: `Add ${firstName}`, exact: true }).click();
-	await page.getByRole('button', { name: `Add ${secondName}`, exact: true }).click();
-	await page.getByRole('region', { name: 'Import selection summary', exact: true }).getByRole('button', { name: 'Review selected sources', exact: true }).click();
-	const preview = page.getByRole('region', { name: 'Import selection', exact: true });
-	await preview.getByLabel('Scan type', { exact: true }).selectOption('area_scan');
-	await preview.getByLabel('Source polarity', { exact: true }).selectOption('dark');
+	await queuePath(page, firstName);
+	await queuePath(page, secondName);
+	await page.getByRole('region', { name: 'Import queue summary', exact: true }).getByRole('button', { name: 'Review import queue', exact: true }).click();
+	const preview = page.getByRole('region', { name: 'Import queue', exact: true });
 	await expect(preview.getByRole('button', { name: 'Register 2 ready sources', exact: true })).toBeEnabled();
 	const warning = preview.locator('p.warning').filter({ hasText: '1 exact source identity duplicate will be skipped' });
 	await expect(warning).toBeVisible();
@@ -156,11 +203,11 @@ test('import preview skips exact source identities and keeps warning dismissal p
 
 	// A new preview component is a new batch: its warning must be visible
 	// again rather than inheriting a prior batch's dismissal.
-	const summary = page.getByRole('region', { name: 'Import selection summary', exact: true });
+	const summary = page.getByRole('region', { name: 'Import queue summary', exact: true });
 	await summary.getByRole('button', { name: 'Clear', exact: true }).click();
-	await page.getByRole('button', { name: `Add ${firstName}`, exact: true }).click();
-	await page.getByRole('button', { name: `Add ${secondName}`, exact: true }).click();
-	await summary.getByRole('button', { name: 'Review selected sources', exact: true }).click();
-	const nextBatch = page.getByRole('region', { name: 'Import selection', exact: true });
+	await queuePath(page, firstName);
+	await queuePath(page, secondName);
+	await summary.getByRole('button', { name: 'Review import queue', exact: true }).click();
+	const nextBatch = page.getByRole('region', { name: 'Import queue', exact: true });
 	await expect(nextBatch.locator('p.warning').filter({ hasText: '2 exact source identity duplicates will be skipped' })).toBeVisible();
 });

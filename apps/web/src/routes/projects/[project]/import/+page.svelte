@@ -5,9 +5,10 @@
 </script>
 <script lang="ts">
 	import type { Schema } from '@pelagia/api-client';
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
+	import { newRequestId } from '#lib/request-id';
 	import { getWorkspace } from '#lib/workspace.svelte';
 	import WorkbenchPanes from '../../../../lib/workbench/WorkbenchPanes.svelte';
 	import WorkspaceRail from '../../../../lib/workbench/WorkspaceRail.svelte';
@@ -19,7 +20,7 @@
 	import AssetSourceThumbnail from '../../../../lib/process/AssetSourceThumbnail.svelte';
 	import SourceAssetFilmstrip from '../../../../lib/process/SourceAssetFilmstrip.svelte';
 	import SourceContextFields from '../../../../lib/import/SourceContextFields.svelte';
-	import { emptySourceContext, importState, saveImportState, type ImportPath, type SourceContext } from '../../../../lib/import/selection';
+	import { completeSourceContext, emptySourceContext, importImageDefaults, importQueueLimit, importState, restoreImportQueue, saveImportImageDefaults, saveImportState, type ImportPath, type QueuedImportPath, type SourceContext } from '../../../../lib/import/selection';
 	import { formatSourcePolarity } from '../../../../lib/source-polarity';
 	import FinalizedProcessingGuard from '../../../../lib/projects/FinalizedProcessingGuard.svelte';
 	import HelpChip from '../../../../lib/help/HelpChip.svelte';
@@ -30,7 +31,10 @@
 	type RegisteredAsset = AssetSummary & { path: string; checksum: string; media_count: number; scan_mode: SourceContext['scan_mode']; line_scan_axis: SourceContext['line_scan_axis']; source_foreground_polarity: SourceContext['source_foreground_polarity']; frame_count: number; archived: boolean; archived_at: string | null; restorable?: boolean; superseded_by_asset_id?: string | null; supersedes_asset_id?: string | null; source_context_editable: boolean; removable: boolean; removal_action: 'delete' | 'archive' | null; blocking_reason: string | null };
 
 	const workspace = getWorkspace();
-	let context = $state<SourceContext>(emptySourceContext());
+	let pathContext = $state<SourceContext>(emptySourceContext());
+	let pendingPath = $state<ImportPath | null>(null);
+	let includeSubfolders = $state(true);
+	let addPathDialog = $state<HTMLDialogElement>();
 	let browser = $state<SourceBrowsePage | null>(null);
 	// Keep expanded folders in the current authorized browser context.  This is
 	// intentionally an in-memory view cache: source discovery remains the
@@ -45,10 +49,9 @@
 	let filtersOpen = $state(true);
 	let selectionOpen = $state(false);
 	let registrationPreviewOpen = $state(false);
-	let selectedPaths = $state<ImportPath[]>([]);
+	let selectedPaths = $state<QueuedImportPath[]>([]);
 	let batchBusy = $state(false);
 	let focusedPath = $state<string | null>(null);
-	let anchorPath: string | null = null;
 	let importView = $state<'assets' | 'sources'>('assets');
 	let importLifecycleState = $state('');
 	const assetsMutable = $derived(importLifecycleState === 'open');
@@ -107,12 +110,11 @@
 		append(browser?.entries ?? [], 0);
 		return rows;
 	});
-	const hiddenSelected = $derived(selectedPaths.filter((entry) => !visibleEntries.some((row) => row.path === entry.path)).length);
+	const hiddenSelected = $derived(browser?.directory ? selectedPaths.filter((entry) => !visibleEntries.some((row) => row.path === entry.path)).length : 0);
 	const mayRegister = $derived(['editor', 'manager', 'admin'].includes(workspace.project?.role ?? ''));
 	function errorMessage(error: unknown): string {
 		return error instanceof Error ? error.message : 'The server source could not be inspected.';
 	}
-	function newRequestId(): string { return crypto.randomUUID(); }
 
 	function formatBytes(bytes: number): string {
 		if (bytes < 1024) return `${bytes} B`;
@@ -308,7 +310,6 @@
 			browser = page;
 			expandedDirectories = new Map();
 			expandingDirectories = new Set();
-			anchorPath = null;
 		} catch (caught) {
 			if (version === browserVersion && !signal.aborted) browserError = errorMessage(caught);
 		} finally {
@@ -335,9 +336,8 @@
 
 	function chooseSource(path: string): void {
 		focusedPath = path;
-		inspectorOpen = true;
 	}
-	function storeSelection(next: ImportPath[]): void {
+	function storeSelection(next: QueuedImportPath[]): void {
 		selectedPaths = next;
 		selectionOpen = true;
 		if (!next.length) registrationPreviewOpen = false;
@@ -348,49 +348,42 @@
 			// completed results here would make a later re-selection look like the
 			// old batch, including dismissed duplicate warnings.
 			saveImportState(client, next.length
-				? { ...state, paths: next }
-				: { ...state, paths: [], items: [], signature: '', warnings: [], ledger: new Map() });
+				? { ...state, paths: next, discovery: null }
+				: { ...state, paths: [], items: [], signature: '', warnings: [], discovery: null, ledger: new Map() });
 		}
 	}
-	function togglePath(entry: ImportPath): void {
-		if (batchBusy) return;
-		storeSelection(selectedIds.has(entry.path) ? selectedPaths.filter((row) => row.path !== entry.path) : [...selectedPaths, entry]);
-		anchorPath = entry.path;
+	async function openAddPath(entry: ImportPath): Promise<void> {
+		const queued = selectedPaths.find((item) => item.path === entry.path);
+		if (batchBusy || (!queued && selectedPaths.length >= importQueueLimit)) return;
+		pendingPath = entry;
+		pathContext = queued ? { ...queued.context } : importImageDefaults(workspace.server, workspace.user?.id ?? '');
+		includeSubfolders = queued?.recursive ?? true;
+		await tick();
+		if (pendingPath?.path === entry.path && !addPathDialog?.open) addPathDialog?.showModal();
 	}
-	function extendRange(entry: ImportPath): void {
-		const rows = visibleEntries;
-		const start = rows.findIndex((row) => row.path === anchorPath);
-		const end = rows.findIndex((row) => row.path === entry.path);
-		if (start < 0 || end < 0) {
-			if (!selectedIds.has(entry.path)) storeSelection([...selectedPaths, entry]);
-			anchorPath = entry.path;
-			return;
-		}
-		const added = rows.slice(Math.min(start, end), Math.max(start, end) + 1).filter((row) => !selectedIds.has(row.path));
-		storeSelection([...selectedPaths, ...added]);
-	}
-	function activateEntry(event: MouseEvent, entry: ImportPath): void {
-		if (batchBusy) return;
-		if (event.detail > 1) {
-			if (!selectedIds.has(entry.path)) togglePath(entry);
-			return;
-		}
-		chooseSource(entry.path);
-		if (event.shiftKey) extendRange(entry);
-		else anchorPath = entry.path;
+	function addPath(): void {
+		if (!pendingPath || !completeSourceContext(pathContext) || !workspace.client) return;
+		const entry = { ...pendingPath, context: $state.snapshot(pathContext), recursive: pendingPath.is_directory && includeSubfolders };
+		storeSelection(selectedIds.has(entry.path)
+			? selectedPaths.map((item) => item.path === entry.path ? entry : item)
+			: [...selectedPaths, entry]);
+		if (workspace.user) saveImportImageDefaults(workspace.server, workspace.user.id, entry.context);
+		addPathDialog?.close();
 	}
 	function entryKey(event: KeyboardEvent, entry: ImportPath): void {
-		if (event.key === ' ') {
-			event.preventDefault(); if (!event.repeat && !batchBusy) { chooseSource(entry.path); event.shiftKey ? extendRange(entry) : togglePath(entry); }
-		} else if (event.key === 'Enter') {
-			event.preventDefault(); entry.is_directory ? void toggleDirectory(entry) : chooseSource(entry.path);
+		if (event.key === 'Enter' && entry.is_directory) {
+			event.preventDefault();
+			void toggleDirectory(entry);
 		} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 			event.preventDefault();
 			const rows = visibleEntries;
 			const index = rows.findIndex((row) => row.path === entry.path);
 			const next = rows[Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))];
-			if (next) { if (event.shiftKey && !batchBusy) { if (!anchorPath) anchorPath = entry.path; extendRange(next); } chooseSource(next.path); document.getElementById(entryId(next.path))?.focus(); }
-		} else if (event.key === 'Escape' && !batchBusy) { event.preventDefault(); storeSelection([]); anchorPath = null; }
+			if (next) {
+				chooseSource(next.path);
+				document.getElementById(entryId(next.path))?.focus();
+			}
+		}
 	}
 	function entryId(path: string): string { return `import-path-${encodeURIComponent(path)}`; }
 	function entryType(entry: { name: string; is_directory: boolean }): string {
@@ -408,26 +401,28 @@
 	$effect(() => {
 		const client = workspace.client;
 		viewClient = client;
-		importView = client ? (page.url.searchParams.get('view') === 'sources' ? 'sources' : importViews.get(client) ?? 'assets') : 'assets';
+		const nextView = client ? (page.url.searchParams.get('view') === 'sources' ? 'sources' : importViews.get(client) ?? 'assets') : 'assets';
+		importView = nextView;
 		registeredSelectedIds = client ? registeredSelections.get(client) ?? [] : [];
 		registeredSelectionAnchor = null;
 		scopeVersion++;
-		context = client ? untrack(() => importState(client).context) : emptySourceContext();
+		addPathDialog?.close();
+		pendingPath = null;
+		if (client) untrack(() => {
+			if (workspace.user && workspace.project) restoreImportQueue(client, workspace.server, workspace.user.id, workspace.project.id);
+		});
 		browserVersion++;
 		browser = null;
 		browserLoading = false;
 		browserError = null;
-		selectedPaths = client ? untrack(() => importState(client).paths) : [];
-		focusedPath = null; anchorPath = null; batchBusy = false;
+		const paths = client ? untrack(() => importState(client).paths) : [];
+		selectedPaths = paths;
+		focusedPath = null; batchBusy = false;
+		selectionOpen = nextView === 'sources' && paths.length > 0;
 		if (client) untrack(() => { void loadRegisteredAssets(true); if (mayRegister) void browse(); });
 	});
 	$effect(() => { table.sort; table.direction; untrack(() => { if (workspace.client && browser?.directory) void browse(browser.directory); }); });
 	$effect(() => { registeredSearch; showArchivedAssets; registeredSettings.sort; registeredSettings.direction; untrack(() => { if (workspace.client && importView === 'assets') void loadRegisteredAssets(true); }); });
-	$effect(() => {
-		const client = workspace.client;
-		context;
-		if (client) untrack(() => saveImportState(client, { ...importState(client), context }));
-	});
 	const implicitFilmstripFocus = new WeakMap<object, string>();
 	$effect(() => {
 		const client = workspace.client, first = registeredAssets[0];
@@ -456,9 +451,9 @@
 				</WorkspaceRail>
 			{/snippet}
 			{#snippet lower()}
-		<section class="selection-summary" aria-label="Import selection summary">
-					<div><strong>{selectedPaths.length} paths selected</strong><span>{selectedPaths.filter((path) => path.is_directory).length} folders · {selectedPaths.filter((path) => !path.is_directory).length} assets</span></div>
-					<div><button type="button" disabled={!selectedPaths.length || batchBusy} onclick={() => { registrationPreviewOpen = !registrationPreviewOpen; if (registrationPreviewOpen) inspectorOpen = false; }}>{registrationPreviewOpen ? 'Back to sources' : 'Review selected sources'}</button><button class="quiet" type="button" disabled={!selectedPaths.length || batchBusy} onclick={() => { storeSelection([]); anchorPath = null; }}>Clear</button></div>
+		<section class="selection-summary" aria-label="Import queue summary">
+					<div><strong>{selectedPaths.length} {selectedPaths.length === 1 ? 'path' : 'paths'} queued</strong></div>
+					<div><button type="button" disabled={!selectedPaths.length} onclick={() => { registrationPreviewOpen = !registrationPreviewOpen; if (registrationPreviewOpen) inspectorOpen = false; else batchBusy = false; }}>{registrationPreviewOpen ? 'Back to sources' : 'Review import queue'}</button><button class="quiet" type="button" disabled={!selectedPaths.length || batchBusy} onclick={() => { storeSelection([]); }}>Clear</button></div>
 				</section>
 			{/snippet}
 			{#snippet inspector()}
@@ -467,8 +462,8 @@
 					{#if importView === 'assets'}
 						{#if assetDetailLoading}<p class="state">Loading registered asset…</p>{:else if focusedAsset}<dl><div><dt>Filename</dt><dd>{focusedAsset.filename}</dd></div><div><dt>Type</dt><dd>{focusedAsset.kind}</dd></div><div><dt>Source</dt><dd><code>{focusedAsset.path}</code></dd></div><div title="Source media count reported during registration; decoding may yield a different count."><dt>Source frames</dt><dd>{focusedAsset.media_count.toLocaleString()}</dd></div><div title="Frames extracted into the project during processing."><dt>Stored frames</dt><dd>{focusedAsset.frame_count.toLocaleString()}</dd></div><div><dt>Collections</dt><dd>{focusedAsset.collections.join(', ') || 'None'}</dd></div><div><dt>Scan source</dt><dd>{focusedAsset.scan_mode ?? 'Unspecified'}{focusedAsset.line_scan_axis ? ` (${focusedAsset.line_scan_axis})` : ''} · {formatSourcePolarity(focusedAsset.source_foreground_polarity)}</dd></div></dl>{#if correctionReplacementAssetId === focusedAsset.id || focusedAsset.supersedes_asset_id}<p class="state">This registration corrects acquisition facts while preserving the prior scientific history.</p><a class="quiet" href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer?asset_id=${encodeURIComponent(focusedAsset.id)}`)}>Open in Explorer</a>{/if}{#if focusedAsset.archived && !focusedAsset.restorable}<p class="state">This registration was superseded to preserve history and cannot be restored.</p>{#if focusedAsset.superseded_by_asset_id}<a class="quiet" href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/explorer?asset_id=${encodeURIComponent(focusedAsset.superseded_by_asset_id)}`)}>Open corrected source in Explorer</a>{/if}{/if}{#if assetMutationError}<p class="error" role="alert">{assetMutationError}</p>{/if}{#if mayRegister}<div class="inspector-actions">{#if focusedAsset.archived}{#if focusedAsset.restorable !== false}<button class="quiet" type="button" disabled={assetMutationPending} onclick={() => void restoreRegisteredAsset()}>Restore asset</button>{/if}{:else}<button class="quiet" type="button" onclick={() => openEdit(focusedAsset!)}>Edit registration</button><button class="danger" type="button" disabled={!focusedAsset.removable} title={focusedAsset.blocking_reason ?? undefined} onclick={() => openRemove(focusedAsset!)}>{focusedAsset.removal_action === 'archive' ? 'Archive asset' : 'Remove registration'}</button>{/if}</div>{#if !focusedAsset.removable && !focusedAsset.archived}<p class="state">{focusedAsset.blocking_reason ?? 'This registered asset cannot be removed.'}</p>{/if}{/if}{:else}<p class="state">Choose a registered asset to inspect, edit, remove, or restore its registration.</p>{/if}
 					{:else}
-					<p class="state">Select files or folders, then review the discovered sources before registering them.</p>
-					{#if selectedPaths.length}<button class="quiet" type="button" onclick={() => { registrationPreviewOpen = true; inspectorOpen = false; }}>Review selected sources</button>{/if}
+					<p class="state">Use Add to configure a file or folder, then review the import queue before registering.</p>
+					{#if selectedPaths.length}<button class="quiet" type="button" onclick={() => { registrationPreviewOpen = true; inspectorOpen = false; }}>Review import queue</button>{/if}
 					{/if}
 				</section>
 			{/snippet}
@@ -476,12 +471,14 @@
 				<header class="section-heading">
 					<div class="title-row"><h1 id="source-title">{importView === 'assets' ? 'Registered assets' : 'Import sources'}</h1>{#if importView === 'sources'}<HelpChip topic="imports-and-collections" label="Help with importing sources" />{/if}</div>
 					<div class="pane-actions">
-						{#if importView === 'sources'}<span>{selectedPaths.length} selected{hiddenSelected ? ` · ${hiddenSelected} outside this folder` : ''}</span>{:else}<span>{registeredAssets.length} loaded · {registeredMatchingCount} matching</span>{/if}
+						{#if !registrationPreviewOpen || importView === 'assets'}
+						{#if importView === 'sources'}<span>{selectedPaths.length} queued{hiddenSelected ? ` · ${hiddenSelected} outside this folder` : ''}</span>{:else}<span>{registeredAssets.length} loaded · {registeredMatchingCount} matching</span>{/if}
 						{#if !filtersOpen}<button class="quiet" type="button" onclick={() => filtersOpen = true}>Open sidebar</button>{/if}
-						{#if importView === 'sources' && !selectionOpen}<button class="quiet" type="button" onclick={() => selectionOpen = true}>Open import selection</button>{/if}
+						{#if importView === 'sources' && !selectionOpen && selectedPaths.length}<button class="quiet" type="button" onclick={() => selectionOpen = true}>Open import queue</button>{/if}
 						{#if importView === 'assets'}<label class="view-mode">View <select aria-label="Asset view" bind:value={assetBrowseMode}><option value="list">List</option><option value="gallery">Gallery</option><option value="filmstrip">Filmstrip</option></select></label>{/if}
 						<button class="quiet" type="button" disabled={importView === 'sources' ? browserLoading : registeredLoading} onclick={() => importView === 'sources' ? void browse(browser?.directory ?? undefined) : void loadRegisteredAssets(true)}>Refresh</button>
-						{#if !inspectorOpen}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>{importView === 'sources' ? 'Open registration' : 'Open inspector'}</button>{/if}
+						{#if !inspectorOpen && importView === 'assets'}<button class="quiet" type="button" onclick={() => inspectorOpen = true}>Open inspector</button>{/if}
+						{/if}
 					</div>
 				</header>
 				{#if importView === 'assets' && (registeredSearch.trim() || showArchivedAssets)}<div class="active-filter-chips" aria-label="Active import filters">{#if registeredSearch.trim()}<button type="button" onclick={() => registeredSearch = ''}>Search: {registeredSearch.trim()} ×</button>{/if}{#if showArchivedAssets}<button type="button" onclick={() => showArchivedAssets = false}>Archived assets ×</button>{/if}</div>{/if}
@@ -494,46 +491,60 @@
 					{:else if assetBrowseMode === 'filmstrip' && focusedAssetSummary}<div class="asset-filmstrip"><SourceAssetFilmstrip assetId={focusedAssetSummary.id} assetFilename={focusedAssetSummary.filename} frameCount={focusedAssetSummary.media?.frame_count ?? null} bind:frameIndex={assetFrameIndex} assets={filmstripAssets} selectedAssetIds={registeredSelectedIds} client={workspace.client} signal={workspace.signal} label="Registered asset filmstrip" onassetfocus={(id) => { const asset = registeredAssets.find((item) => item.id === id); if (asset) focusAssetCard(asset); }} onassettoggle={(id) => { registeredSelectedIds = registeredSelectedIds.includes(id) ? registeredSelectedIds.filter((value) => value !== id) : [...registeredSelectedIds, id]; }} /></div>
 					{:else}<div class="asset-gallery" aria-label="Registered asset gallery">{#each registeredAssets as asset (asset.id)}<button type="button" class:focused={asset.id === focusedAsset?.id} class:selected={registeredSelectedIds.includes(asset.id)} onclick={() => focusAssetCard(asset)}><AssetSourceThumbnail assetId={asset.id} client={workspace.client} signal={workspace.signal} maxEdge={256} size={150} alt={asset.filename} /><span>{asset.filename}</span><small>{asset.media?.frame_count?.toLocaleString() ?? '—'} frames</small></button>{/each}</div>{/if}
 				{:else if registrationPreviewOpen}
-					<ImportSelectionBasket paths={selectedPaths} autostart bind:context bind:busy={batchBusy}
+					<ImportSelectionBasket paths={selectedPaths} bind:busy={batchBusy}
 						onremove={(path) => storeSelection(selectedPaths.filter((entry) => entry.path !== path))}
-						onclear={() => { storeSelection([]); anchorPath = null; }} onfocus={(entry) => chooseSource(entry.path)} onclose={() => registrationPreviewOpen = false} />
+						onclear={() => storeSelection([])} onedit={openAddPath} onclose={() => { registrationPreviewOpen = false; batchBusy = false; }} />
 				{:else}
 				<div class="table-settings">
 					<TableControls {columns} bind:settings={table} preferenceKey="import.source-table" {sortOptions} showSort={false} />
-						<button class="quiet" type="button" disabled={!visibleEntries.length || batchBusy} onclick={() => storeSelection([...selectedPaths, ...visibleEntries.filter((entry) => !selectedIds.has(entry.path))])}>Select shown</button>
 				</div>
 				{#if browserLoading}<p class="state">Reading configured import locations…</p>{/if}
 				{#if browserError}<p class="error" role="alert">{browserError}</p>{/if}
 				{#if browser?.directory}
-					<div class="browser-path"><nav class="folder-breadcrumbs" aria-label="Source folder" title={browser.directory}>{#each folderBreadcrumbs() as crumb (crumb.path)}<button class="quiet" type="button" aria-label={`Open folder ${crumb.label}`} aria-current={crumb.path === browser.directory ? 'location' : undefined} disabled={crumb.path === browser.directory || browserLoading} onclick={() => void browse(crumb.path)}>{crumb.label}</button><span aria-hidden="true">/</span>{/each}</nav>{#if browser.parent_directory}<button class="quiet" type="button" onclick={() => void browse(browser?.parent_directory ?? undefined)}>Up one folder</button>{/if}<button class="quiet" type="button" onclick={() => togglePath({ path: browser?.directory ?? '', name: browser?.directory?.split('/').filter(Boolean).at(-1) ?? 'folder', is_directory: true })}>Add this folder</button></div>
+					<div class="browser-path"><nav class="folder-breadcrumbs" aria-label="Source folder" title={browser.directory}>{#each folderBreadcrumbs() as crumb (crumb.path)}<button class="quiet" type="button" aria-label={`Open folder ${crumb.label}`} aria-current={crumb.path === browser.directory ? 'location' : undefined} disabled={crumb.path === browser.directory || browserLoading} onclick={() => void browse(crumb.path)}>{crumb.label}</button><span aria-hidden="true">/</span>{/each}</nav>{#if browser.parent_directory}<button class="quiet" type="button" onclick={() => void browse(browser?.parent_directory ?? undefined)}>Up one folder</button>{/if}<button class="quiet" type="button" disabled={batchBusy || (selectedPaths.length >= importQueueLimit && !selectedIds.has(browser.directory))} onclick={() => openAddPath({ path: browser?.directory ?? '', name: browser?.directory?.split('/').filter(Boolean).at(-1) ?? 'folder', is_directory: true })}>Add this folder</button></div>
 					{#if !browser.entries.length && !browserLoading}<p class="state">No visible sources or folders are available here.</p>{/if}
 				{/if}
 				{#if browser?.entries.length}
-					<p class="selection-help">Click to focus. Add or double-click adds a path to the sticky selection. Shift selects a visible range. Use the disclosure arrow to show folder children.</p>
+					<p class="selection-help">Expand folders to browse. Use Add to configure a path for import.</p>
 					<div class="source-table-wrap">
 					<table class="source-table" aria-label="Import source table">
 						<thead><tr>{#each table.columns as id (id)}<th scope="col" aria-sort={sortOptions.some((option) => option.id === id) ? (table.sort === id ? (table.direction === 'asc' ? 'ascending' : 'descending') : 'none') : undefined}>{#if sortOptions.some((option) => option.id === id)}<TableSortButton label={columns.find((column) => column.id === id)?.label ?? id} column={id} sort={table.sort} direction={table.direction} onsort={sortColumn} />{:else}{columns.find((column) => column.id === id)?.label}{/if}</th>{/each}<th scope="col">Actions</th></tr></thead>
 						<tbody>
 						{#each visibleEntries as entry (entry.path)}
 							<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (the source button provides keyboard access) -->
-							<tr data-focusable-row class:selected={selectedIds.has(entry.path)} class:focused={focusedPath === entry.path} onclick={(event) => activateEntry(event, entry)}>
+							<tr data-focusable-row class:selected={selectedIds.has(entry.path)} class:focused={focusedPath === entry.path} onclick={() => chooseSource(entry.path)}>
 								{#each table.columns as id (id)}<td class:numeric={id === 'size'}>
-									{#if id === 'name'}<div class="tree-name" style={`--tree-depth:${entry.depth}`}><button class="disclosure" type="button" aria-label={`${entry.expanded ? 'Collapse' : 'Expand'} ${entry.name}`} aria-expanded={entry.is_directory ? entry.expanded : undefined} disabled={!entry.is_directory || expandingDirectories.has(entry.path)} onclick={(event) => { event.stopPropagation(); void toggleDirectory(entry); }}>{entry.is_directory ? (entry.expanded ? '⌄' : '›') : '·'}</button><button class="entry-name" type="button" id={entryId(entry.path)} aria-label={`Source ${entry.name}`} aria-pressed={selectedIds.has(entry.path)} title={entry.path} onkeydown={(event) => entryKey(event, entry)}>{entry.name}</button></div>
+									{#if id === 'name'}<div class="tree-name" style={`--tree-depth:${entry.depth}`}><button class="disclosure" type="button" aria-label={`${entry.expanded ? 'Collapse' : 'Expand'} ${entry.name}`} aria-expanded={entry.is_directory ? entry.expanded : undefined} disabled={!entry.is_directory || expandingDirectories.has(entry.path)} onclick={(event) => { event.stopPropagation(); void toggleDirectory(entry); }}>{entry.is_directory ? (entry.expanded ? '⌄' : '›') : '·'}</button><button class="entry-name" type="button" id={entryId(entry.path)} aria-label={`Source ${entry.name}`} title={entry.path} onkeydown={(event) => entryKey(event, entry)}>{entry.name}</button></div>
 									{:else if id === 'type'}{entryType(entry)}
 									{:else if id === 'size'}{entry.size_bytes == null ? '—' : formatBytes(entry.size_bytes)}
 									{:else if id === 'modified'}{entry.modified_at ? new Date(entry.modified_at).toLocaleString() : '—'}
 									{:else if id === 'path'}<code>{entry.path}</code>{/if}
 								</td>{/each}
-								<td class="entry-actions"><button class="quiet" type="button" aria-label={`Add ${entry.name}`} onclick={(event) => { event.stopPropagation(); if (!selectedIds.has(entry.path)) togglePath(entry); }}>Add</button></td>
+								<td class="entry-actions"><button class="quiet" type="button" aria-label={`${selectedIds.has(entry.path) ? 'Edit' : 'Add'} ${entry.name}`} disabled={batchBusy || (!selectedIds.has(entry.path) && selectedPaths.length >= importQueueLimit)} onclick={(event) => { event.stopPropagation(); openAddPath(entry); }}>{selectedIds.has(entry.path) ? 'Edit' : 'Add'}</button></td>
 							</tr>
 						{/each}
 						</tbody>
 					</table></div>
 				{/if}
-				{#if browser?.truncated}<p class="state">Showing a limited folder listing. Select shown affects these rows only. Select the folder itself to discover all its supported sources.</p>{/if}
+				{#if selectedPaths.length >= importQueueLimit}<p class="state">The import queue holds up to {importQueueLimit} paths. Review or remove queued paths to add more.</p>{/if}
+				{#if browser?.truncated}<p class="state">Showing a limited folder listing. Add the folder itself to discover all its supported sources.</p>{/if}
 				{/if}
 			</section>
 		</WorkbenchPanes>
+		<dialog bind:this={addPathDialog} aria-labelledby="add-source-title" onclose={() => pendingPath = null}>
+			{#if pendingPath}
+				<form class="asset-dialog" onsubmit={(event) => { event.preventDefault(); addPath(); }}>
+					<header><h2 id="add-source-title">{selectedIds.has(pendingPath.path) ? 'Edit queued path' : 'Add import path'}</h2></header>
+					<p><code>{pendingPath.path}</code></p>
+					<SourceContextFields bind:value={pathContext} requireExplicitAxis />
+					{#if pendingPath.is_directory}<label class="recursive-option"><input type="checkbox" bind:checked={includeSubfolders} /> Include subfolders</label>{/if}
+					<div class="dialog-actions">
+						<button class="quiet" type="button" onclick={() => addPathDialog?.close()}>Cancel</button>
+						<button class="primary" type="submit" disabled={!completeSourceContext(pathContext)}>{selectedIds.has(pendingPath.path) ? 'Save settings' : 'Add to import queue'}</button>
+					</div>
+				</form>
+			{/if}
+		</dialog>
 		<dialog bind:this={editDialog} aria-labelledby="edit-registered-asset-title" oncancel={preventEditDismiss}>
 			<section class="asset-dialog">
 				<header><h2 id="edit-registered-asset-title">{correctingAcquisitionFacts ? 'Correct acquisition facts' : 'Edit registration'}</h2><button class="quiet" type="button" disabled={assetMutationPending} onclick={closeEdit}>Close</button></header>
@@ -569,6 +580,11 @@
 	.source-browser { height: 100%; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 	.section-heading, .pane-actions { display: flex; align-items: center; gap: .5rem; }
 	.section-heading { justify-content: space-between; }
+	.pane-actions { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+	@media (max-width: 600px) {
+		.source-browser > .section-heading { flex-wrap: wrap; row-gap: .4rem; }
+		.pane-actions { justify-content: flex-start; }
+	}
 	header { padding: .5rem .75rem; border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface); }
 	h1, h2 { margin: 0; font-size: var(--wb-font-heading); }
 	.inspector { padding: .65rem .8rem; }
@@ -597,7 +613,7 @@
 	.entry-actions button { min-height: var(--wb-control-compact); padding: .2rem .4rem; margin-right: .3rem; }
 	tbody tr { cursor: pointer; } tbody tr:hover { background: var(--wb-surface-subtle); }
 	tbody tr.focused { background: var(--wb-focused-bg); } tbody tr.selected { background: var(--wb-selection-bg); }
-	.selection-summary { height: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem .75rem; }.selection-summary > div { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }.selection-summary span { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }.selection-summary button { min-height: var(--wb-control-compact); }
+	.selection-summary { height: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem .75rem; }.selection-summary > div { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }.selection-summary button { min-height: var(--wb-control-compact); }
 	dl { display: grid; gap: .45rem; }
 	dl div { display: grid; grid-template-columns: 4.75rem minmax(0, 1fr); gap: .5rem; }
 	dt { color: var(--wb-text-secondary); }
@@ -610,6 +626,8 @@
  .asset-dialog { width: 100%; box-sizing: border-box; border: 0; overflow-wrap: anywhere; background: var(--wb-surface); }
  .asset-dialog header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .75rem; }
  .asset-dialog h2 { margin: 0; }
+ .asset-dialog .recursive-option { display: flex; align-items: center; }
+ .asset-dialog .recursive-option input { width: auto; }
  .asset-dialog :global(fieldset) { min-inline-size: 0; max-width: 100%; box-sizing: border-box; }
  .asset-dialog :global(input), .asset-dialog :global(select) { max-width: 100%; box-sizing: border-box; }
 </style>

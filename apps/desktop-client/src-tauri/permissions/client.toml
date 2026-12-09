@@ -4,6 +4,11 @@ description = "Read the saved API address."
 commands.allow = ["client_preferences"]
 
 [[permission]]
+identifier = "allow-discover-servers"
+description = "Read the administrator-configured Pelagia server directory."
+commands.allow = ["discover_servers"]
+
+[[permission]]
 identifier = "allow-connect"
 description = "Open the workspace at an explicitly selected API endpoint."
 commands.allow = ["connect"]

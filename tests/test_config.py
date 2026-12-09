@@ -86,6 +86,14 @@ def test_core_config_load_applies_queue_retry_env(monkeypatch):
     assert config.queue.retry_backoff_jitter_seconds == 2
 
 
+def test_queue_scheduling_policy_environment_override(monkeypatch):
+    monkeypatch.setenv("PELAGIA_QUEUE_SCHEDULING_POLICY", "fifo")
+    assert CoreConfig.load(local_config_path=None).queue.scheduling_policy == "fifo"
+    monkeypatch.setenv("PELAGIA_QUEUE_SCHEDULING_POLICY", "unknown")
+    with pytest.raises(ValueError, match="queue.scheduling_policy"):
+        CoreConfig.load(local_config_path=None)
+
+
 def test_core_config_load_applies_normalized_api_root_path(monkeypatch):
     monkeypatch.setenv("PELAGIA_API_ROOT_PATH", "pelagia-api/")
 
@@ -248,6 +256,7 @@ def test_core_config_loads_explicit_toml_overrides(tmp_path):
 
         [queue]
         lease_seconds = 42
+        scheduling_policy = "fifo"
 
         [kvstore]
         backend = "kvstore2"
@@ -373,6 +382,7 @@ def test_core_config_loads_explicit_toml_overrides(tmp_path):
     assert config.database.schema_name == "pelagia_custom"
     assert config.database.dsn == "postgresql://postgres:postgres@localhost:5432/pelagia"
     assert config.queue.lease_seconds == 42
+    assert config.queue.scheduling_policy == "fifo"
     assert config.kvstore.backend == "kvstore2"
     assert config.kvstore.root_path.as_posix() == "/tmp/pelagia-kv"
     assert config.kvstore.max_blob_bytes == 12345

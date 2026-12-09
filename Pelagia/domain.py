@@ -62,6 +62,7 @@ class PipelineStage(str, Enum):
     PUBLISH = "publish"
     TRAIN_MODEL = "train_model"
     IO_IMPORT = "io_import"
+    SOURCE_DISCOVERY = "source_discovery"
     TELEMETRY_IMPORT = "telemetry_import"
     IO_EXPORT = "io_export"
     IO_UPLOAD = "io_upload"

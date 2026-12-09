@@ -50,10 +50,9 @@ export class DesktopSession {
 
 export function desktopApiTarget(base: string, path: string, search: string): URL {
   const target = new URL(base);
-  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname);
-  if ((target.protocol !== 'https:' && !(target.protocol === 'http:' && loopback)) ||
+  if ((target.protocol !== 'https:' && target.protocol !== 'http:') ||
       target.username || target.password || target.search || target.hash) {
-    throw new Error('Choose an HTTPS API address or an HTTP loopback API address.');
+    throw new Error('Choose an HTTP or HTTPS API address without credentials, queries or fragments.');
   }
   const prefix = target.pathname.replace(/\/+$/, '');
   target.pathname = `${prefix}/${path.replace(/^\/+/, '')}`;

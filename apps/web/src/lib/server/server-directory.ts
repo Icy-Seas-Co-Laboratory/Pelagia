@@ -24,10 +24,23 @@ export function serverDirectory(personal: ServerEntry[]): ServerEntry[] {
 
 export async function discoveredServerDirectory(personal: ServerEntry[], loader = loadDiscovery) {
   const source = (process.env.PELAGIA_DISCOVERY_URL ?? DEFAULT_DISCOVERY_URL).trim();
-  // Desktop connections must continue through the native authenticated gateway.
-  if (!source || process.env.PELAGIA_DESKTOP_SECRET) return { servers: serverDirectory(personal), discovery: null };
+  const desktop = Boolean(process.env.PELAGIA_DESKTOP_SECRET);
+  const gateway = { name: serverDirectory([]).find((entry) => entry.url === '/api')?.name ?? 'Selected Pelagia server', url: '/api' };
+  if (!source) return { servers: desktop ? [gateway] : serverDirectory(personal), discovery: null };
   const discovery = await loader(source);
   const discovered = discovery.directory?.instances ?? [];
+  if (desktop) {
+    // Discovery supplies labels and public account hints for this endpoint.
+    // Every request still goes through the one native-selected private gateway.
+    const selected = normalizeServerBase(process.env.PELAGIA_DESKTOP_API ?? '');
+    const advertised = discovered.find((entry) => entry.url === selected);
+    return {
+      servers: [advertised ? { ...advertised, url: '/api' } : gateway],
+      discovery: discovery.directory
+        ? { ...discovery, directory: { ...discovery.directory, instances: [] } }
+        : discovery
+    };
+  }
   const configured = serverDirectory([]);
   const hasConfig = Boolean(process.env.PELAGIA_SERVER_DIRECTORY?.trim());
   let servers = hasConfig

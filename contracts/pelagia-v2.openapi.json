@@ -7454,6 +7454,7 @@
           "publish",
           "train_model",
           "io_import",
+          "source_discovery",
           "telemetry_import",
           "io_export",
           "io_upload",
@@ -8134,6 +8135,27 @@
         "title": "PromoteGeneration",
         "type": "object"
       },
+      "QueuedDiscoveryPath": {
+        "additionalProperties": false,
+        "properties": {
+          "recursive": {
+            "default": true,
+            "title": "Recursive",
+            "type": "boolean"
+          },
+          "source_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Source Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path"
+        ],
+        "title": "QueuedDiscoveryPath",
+        "type": "object"
+      },
       "QueuedSelectionFreeze": {
         "properties": {
           "created_at": {
@@ -8192,6 +8214,31 @@
           "created_at"
         ],
         "title": "QueuedSelectionFreeze",
+        "type": "object"
+      },
+      "QueuedSourceDiscoveryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/QueuedDiscoveryPath"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Entries",
+            "type": "array"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "entries"
+        ],
+        "title": "QueuedSourceDiscoveryRequest",
         "type": "object"
       },
       "ReadinessAsset": {
@@ -9644,6 +9691,79 @@
           "warnings"
         ],
         "title": "SourceDiscovery",
+        "type": "object"
+      },
+      "SourceDiscoveryGroup": {
+        "properties": {
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "index",
+          "sources",
+          "warnings"
+        ],
+        "title": "SourceDiscoveryGroup",
+        "type": "object"
+      },
+      "SourceDiscoveryJob": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SourceDiscoveryGroup"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Groups"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "SourceDiscoveryJob",
         "type": "object"
       },
       "SourceDiscoveryRequest": {
@@ -14299,6 +14419,92 @@
           }
         },
         "summary": "Discover Sources",
+        "tags": [
+          "v2",
+          "v2-imports"
+        ]
+      }
+    },
+    "/v2/imports/discovery-jobs": {
+      "post": {
+        "operationId": "queue_source_discovery_v2_imports_discovery_jobs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueuedSourceDiscoveryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceDiscoveryJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Queue Source Discovery",
+        "tags": [
+          "v2",
+          "v2-imports"
+        ]
+      }
+    },
+    "/v2/imports/discovery-jobs/{job_id}": {
+      "get": {
+        "operationId": "source_discovery_status_v2_imports_discovery_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceDiscoveryJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Source Discovery Status",
         "tags": [
           "v2",
           "v2-imports"

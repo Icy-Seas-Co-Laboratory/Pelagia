@@ -514,6 +514,7 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
     preparation_worker = Worker(context, default_handler_registry(), worker_id="browser-source-preparation")
     stop_preparation_worker = Event()
     worker_stages = [
+        PipelineStage.SOURCE_DISCOVERY,
         PipelineStage.EXTRACT_FRAMES,
         PipelineStage.SEGMENT,
         PipelineStage.VERSIONED_ROI_REFINEMENT,
@@ -550,6 +551,8 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
     env.update({
         "PELAGIA_BETA_RESULTS": str(tmp_path / "playwright-results"),
         "PELAGIA_WEB_STATE_DIR": str(tmp_path / "web-state"),
+        "PELAGIA_DISCOVERY_URL": "",
+        "PELAGIA_SERVER_DIRECTORY": "",
         "PELAGIA_REVIEW_SCREENSHOTS": str(artifacts),
         "PELAGIA_REVIEW_PROJECT_KEY": project_key,
         "PELAGIA_REVIEW_GENERATION_ID": generation_id,
@@ -581,7 +584,8 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
         try:
             subprocess.run(
                 ["npm", "run", "test:beta", "-w", "@pelagia/web", "--", "--workers=1", "--grep",
-                 os.getenv("PELAGIA_REVIEW_TEST_GREP", "scientific Review workbench")],
+                 os.getenv("PELAGIA_REVIEW_TEST_GREP", "scientific Review workbench"),
+                 *os.getenv("PELAGIA_REVIEW_TEST_FILES", "").split()],
                 cwd=root, env=env, check=True, timeout=180,
             )
         finally:

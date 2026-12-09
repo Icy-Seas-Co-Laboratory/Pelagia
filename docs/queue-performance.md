@@ -30,6 +30,24 @@ parents. This is sample evidence, not an accuracy guarantee. Sparse project or
 area selections can produce no estimate. See [processing-status.md](processing-status.md)
 for response metadata and client behavior.
 
+## Main queue claim rotation
+
+On December 8, 2026, an isolated local PostgreSQL fixture exercised 20,000 ready
+segmentation jobs across ten projects with ten submitters each. Four client
+threads made 80 single-job claims per policy at the same priority. Timings
+include the database connection, lease, and job event.
+
+| Policy | Median claim latency | p95 claim latency |
+| --- | ---: | ---: |
+| FIFO | 13 ms | 17 ms |
+| Project and submitter rotation | 100 ms | 108 ms |
+
+Rotation serializes claim transactions so workers agree on whose turn is next.
+Handlers still execute concurrently. This fixture measures the claim path
+without a live processing workload. Production latency and throughput remain
+unmeasured. See [Jobs and workers](developer-reference.md#jobs-and-workers) for
+the rollout and FIFO setting.
+
 ## Area index experiment
 
 The production remote area sort exceeded eight seconds. To test the proposed

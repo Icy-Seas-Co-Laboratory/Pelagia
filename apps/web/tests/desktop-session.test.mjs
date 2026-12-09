@@ -31,7 +31,8 @@ test('desktop rejects cross-origin mutation and host confusion; readiness is pri
 test('browser deployments have no desktop gate and upstream paths cannot replace the API origin', () => {
   assert.equal(new DesktopSession('', '').authorize(request('/')), null);
   assert.equal(desktopApiTarget('https://api.example/prefix', '//evil.example/image', '?x=1').href, 'https://api.example/prefix/evil.example/image?x=1');
-  assert.throws(() => desktopApiTarget('http://remote.example', 'x', ''));
+  assert.equal(desktopApiTarget('http://100.64.0.22/pelagia/api', 'health', '').href, 'http://100.64.0.22/pelagia/api/health');
+  assert.throws(() => desktopApiTarget('ftp://remote.example', 'x', ''));
   assert.throws(() => desktopApiTarget('https://user:secret@example.org', 'x', ''));
   assert.throws(() => desktopApiTarget('https://api.example/prefix', '../admin', ''));
   assert.throws(() => desktopApiTarget('https://api.example/prefix', '%2e%2e/admin', ''));

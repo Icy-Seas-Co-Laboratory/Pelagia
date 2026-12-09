@@ -71,14 +71,16 @@ async function importCopiedPng(page: Page): Promise<string> {
 	await copyFile(sourcePath!, copiedPath);
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
 	await page.getByRole('button', { name: `Add ${filename}`, exact: true }).click();
-	const selectionSummary = page.getByRole('region', { name: 'Import selection summary' });
+	const addPath = page.getByRole('dialog', { name: 'Add import path' });
+	await addPath.getByLabel('Scan type').selectOption('area_scan');
+	await addPath.getByLabel('Source polarity').selectOption('dark');
+	await addPath.getByRole('button', { name: 'Add to import queue' }).click();
+	const selectionSummary = page.getByRole('region', { name: 'Import queue summary' });
 	await expect(selectionSummary).toBeVisible();
-	await selectionSummary.getByRole('button', { name: 'Review selected sources', exact: true }).click();
-	await page.getByLabel('Scan type', { exact: true }).selectOption('area_scan');
-	await page.getByLabel('Source polarity', { exact: true }).selectOption('dark');
+	await selectionSummary.getByRole('button', { name: 'Review import queue', exact: true }).click();
 	await expect(page.getByRole('list', { name: 'Import preview results' })).toContainText(filename);
 	await page.getByRole('button', { name: /Register 1 ready sources/ }).click();
-	await expect(page.getByText(/1 registered · 0 ready · 0 errors/)).toBeVisible();
+	await expect(page.getByText(/1 registered · 0 duplicates skipped · 0 ready · 0 errors/)).toBeVisible();
 	return filename;
 }
 

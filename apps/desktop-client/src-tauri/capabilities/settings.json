@@ -3,5 +3,5 @@
   "identifier": "settings",
   "description": "Connection settings only; bounded download permissions for the scientific workspace are granted to its exact private origin at runtime.",
   "windows": ["settings"],
-  "permissions": ["core:default", "allow-client-preferences", "allow-connect"]
+  "permissions": ["core:default", "allow-client-preferences", "allow-discover-servers", "allow-connect"]
 }

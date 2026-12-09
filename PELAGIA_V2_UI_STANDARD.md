@@ -196,11 +196,14 @@ sorting, focus, sticky selection and inspector. Job cards show source previews
 when attributable, otherwise a stage/progress schematic; collection cards show
 coverage and stage summaries. Changing renderer must never submit processing.
 
-Import folders expand children inline. Add and double-click add paths to sticky
-selection; disclosure changes browsing only. The lower pane is a compact path/
-asset selection summary and Preview action. Preview replaces the center with a
-live-updating source list for verification and bulk/per-source scan type, polarity
-and collection editing. Required acquisition facts gate registration.
+Import folders expand children inline. Use **Add** to open a path settings
+dialog for acquisition polarity, area or line scan, the line-scan axis, and
+optional collections. The import queue keeps each path's settings. New Add
+dialogs default to the last confirmed image settings and start with empty
+collections. The lower pane summarizes the queue, and **Review import queue**
+opens the center preview. Source discovery runs in a durable server worker.
+The preview reports discovery, verification, duplicates, and registration
+outcomes.
 
 Explorer presents **ML evidence** as a distinct step after **ROI refinement**,
 with its own full results pane, model selector and Run model action on exact
@@ -316,13 +319,12 @@ action. Asset filenames remain read-only. Browsing existing data remains
 available when the project is finalized; new ingestion respects the lifecycle
 guard. SQLite ROI archives import as explicitly named collections.
 
-Raw-source ingestion has one clear progression: browse/select sources, provide
-required acquisition facts, preview discovery/duplicates/validation, and confirm
-registration. **Preview selection** must visibly start or show the current
-preview, not open an empty pane with a second equivalent Preview action. Show
-loading/errors close to the action. New raw registration requires scan type
-and acquisition polarity; an unchosen placeholder is not a valid Unspecified
-choice. Never invent missing historical facts in imported ROI metadata.
+Raw-source ingestion proceeds from browsing to **Add**, then **Review import
+queue** and registration. Source rows and folder disclosure support navigation.
+The queue can mix paths with different acquisition facts and collections.
+Report queued and active discovery close to the preview. Require an explicit scan
+type and acquisition polarity, plus an axis for line scan, before adding a path.
+Never invent missing historical facts in imported ROI metadata.
 
 Process Tools sit at the bottom of the left task sidebar. Job Queue transitions
 use client navigation and preserve the shared project shell. The desktop Run

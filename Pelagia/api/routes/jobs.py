@@ -233,6 +233,8 @@ if APIRouter is not None:
         auth = require_project_write(request)
         if body.stage == PipelineStage.VERSIONED_ROI_REFINEMENT:
             raise HTTPException(status_code=403, detail="Use a versioned processing run to submit this stage.")
+        if body.stage == PipelineStage.SOURCE_DISCOVERY:
+            raise HTTPException(403, "Use the Import workspace to start source discovery.")
         if body.stage == PipelineStage.STORAGE_REENCODE:
             raise HTTPException(
                 status_code=403,

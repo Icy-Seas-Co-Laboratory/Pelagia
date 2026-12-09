@@ -594,6 +594,7 @@ def test_packaged_migrations_are_discoverable_and_rendered():
         "0072_preset_ml_handoffs",
         "0073_registered_asset_checksum_lookup",
         "0074_preset_ml_checkpoint_roi_lookup",
+        "0075_job_claim_rotation",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered
@@ -602,7 +603,10 @@ def test_packaged_migrations_are_discoverable_and_rendered():
     assert "idx_raw_assets_project_checksum_id" in duplicate_lookup
     assert "(project_id, checksum, id)" in duplicate_lookup
     assert "{schema}" not in duplicate_lookup
-    checkpoint_lookup = postgres.render_migration(migrations[-1], "pelagia_unit")
+    checkpoint_lookup = postgres.render_migration(next(
+        migration for migration in migrations
+        if migration["migration_id"] == "0074_preset_ml_checkpoint_roi_lookup"
+    ), "pelagia_unit")
     assert "idx_versioned_refined_rois_project_checkpoint_roi_order" in checkpoint_lookup
     assert "(project_id, (metadata->>'recipe_checkpoint_id'), roi_index, id)" in checkpoint_lookup
     assert "WHERE metadata->>'recipe_checkpoint_id' IS NOT NULL" in checkpoint_lookup

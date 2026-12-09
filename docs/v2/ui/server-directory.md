@@ -76,8 +76,17 @@ can read the document or login page can read them. **Use advertised demo
 credentials** fills the selected server's form; the user still clicks **Sign in**.
 Switching servers clears both fields. These advertised details are not saved in
 personal-directory cookies or session storage. Private passwords and tokens
-belong outside this document. The desktop application's native Connection menu
-continues to control its gateway; this web discovery does not change it.
+belong outside this document.
+
+The desktop application's native **Connection** window also loads discovery and
+lists advertised servers alongside recent and manual addresses. A directory
+`default: true` applies only to fresh preferences, before a manual or recent
+selection. Discovery failure leaves manual connection available. HTTP VPN/LAN
+endpoints are supported by the native gateway without browser mixed-content
+restrictions. The selected endpoint's name, access hints and public accounts
+appear on the workspace sign-in page; all workspace requests still use the
+private `/api` gateway. Other discovered endpoints cannot bypass that gateway.
+Native preferences retain addresses only, never advertised credentials.
 
 ## Deployment directory
 
@@ -126,6 +135,11 @@ For a Compose deployment behind a separate TLS terminator, set
 [test-instance deployment guide](../deployment.md#test-instance-workspace).
 
 ## Development validation
+
+Run `npm run desktop:test:discovery` after building the web GUI for the native
+Connection-window interaction fixtures and private desktop gateway discovery
+regression. Native IPC behavior also has locked Rust tests under
+`apps/desktop-client/src-tauri`.
 
 Run `npm run test:discovery -w @pelagia/web` for parser, bounded-fetch, caching
 and directory-composition tests. After `npm run build -w @pelagia/web`, run

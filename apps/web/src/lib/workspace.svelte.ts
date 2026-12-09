@@ -1,6 +1,7 @@
 import { appPath } from '#lib/app-path';
 import { PelagiaApiError, PelagiaClient, type Schema } from '@pelagia/api-client';
 import { getContext, setContext } from 'svelte';
+import { clearImportQueues } from './import/selection';
 import { mergeServers, normalizeServerBase, serverFromAddress, type ServerEntry } from './connection-directory';
 
 export type ConnectionState = 'unknown' | 'available' | 'incompatible' | 'unavailable';
@@ -276,6 +277,7 @@ function createWorkspace(directory: ServerEntry[]) {
 		createProject,
 		async logout() {
 			const active = client;
+			if (user) clearImportQueues(server, user.id);
 			clearIdentity();
 			if (active) await active.request('/auth/logout', { method: 'POST', signal: AbortSignal.timeout(3_000) }).catch(() => undefined);
 		}

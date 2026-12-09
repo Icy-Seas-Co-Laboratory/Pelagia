@@ -38,7 +38,10 @@ npm run desktop:client:dev
 Choose an API address, including `/api` if the deployment uses that prefix.
 Sign in through the ordinary Pelagia workspace. **Connection → Connection…**
 switches endpoints; recent API addresses are retained without passwords. An
-HTTP address is accepted only for loopback. Remote APIs require HTTPS.
+HTTP or HTTPS address is accepted, including VPN/LAN APIs without TLS. The
+Connection window lists servers from `https://pelagia.studio/discovery.json`;
+manual entry remains available when discovery fails. The selected server's
+advertised name, access hints and public accounts appear on the sign-in screen.
 
 ```bash
 npm run desktop:server:dev

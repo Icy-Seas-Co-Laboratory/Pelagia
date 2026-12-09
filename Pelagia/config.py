@@ -59,8 +59,11 @@ class QueueConfig:
     retry_backoff_base_seconds: int = 15
     retry_backoff_max_seconds: int = 900
     retry_backoff_jitter_seconds: int = 5
+    scheduling_policy: str = "round_robin"
 
     def __post_init__(self) -> None:
+        if self.scheduling_policy not in {"round_robin", "fifo"}:
+            raise ValueError("queue.scheduling_policy must be round_robin or fifo")
         if not 0 <= self.min_available_memory_fraction < 1:
             raise ValueError("queue.min_available_memory_fraction must be between 0 and 1 (exclusive)")
 
@@ -681,6 +684,7 @@ def _apply_env_overrides(settings: dict[str, Any]) -> None:
     _set_from_env(settings, "queue", "default_priority", "PELAGIA_QUEUE_DEFAULT_PRIORITY", int)
     _set_from_env(settings, "queue", "max_attempts", "PELAGIA_QUEUE_MAX_ATTEMPTS", int)
     _set_from_env(settings, "queue", "max_claim_count", "PELAGIA_QUEUE_MAX_CLAIM_COUNT", int)
+    _set_from_env(settings, "queue", "scheduling_policy", "PELAGIA_QUEUE_SCHEDULING_POLICY")
     _set_from_env(settings, "queue", "lease_seconds", "PELAGIA_QUEUE_LEASE_SECONDS", int)
     _set_from_env(settings, "queue", "heartbeat_interval_seconds", "PELAGIA_QUEUE_HEARTBEAT_SECONDS", int)
     _set_from_env(settings, "queue", "min_available_memory_fraction", "PELAGIA_QUEUE_MIN_AVAILABLE_MEMORY_FRACTION", float)
@@ -976,6 +980,7 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
             default_priority=int(queue.get("default_priority", QueueConfig.default_priority)),
             max_attempts=int(queue.get("max_attempts", QueueConfig.max_attempts)),
             max_claim_count=int(queue.get("max_claim_count", QueueConfig.max_claim_count)),
+            scheduling_policy=str(queue.get("scheduling_policy", QueueConfig.scheduling_policy)),
             lease_seconds=int(queue.get("lease_seconds", QueueConfig.lease_seconds)),
             heartbeat_interval_seconds=int(
                 queue.get("heartbeat_interval_seconds", QueueConfig.heartbeat_interval_seconds)

@@ -68,6 +68,8 @@ REQUIRED_SCHEMA_TABLES = (
     "registry_workspaces",
     "registry_items",
     "processing_jobs",
+    "job_claim_project_turns",
+    "job_claim_user_turns",
     "export_artifacts",
     "processing_job_dependencies",
     "processing_job_dispatches",
@@ -11632,7 +11634,9 @@ class PostgresRepository:
         stages: Sequence[PipelineStage] | None = None,
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
+        """Lease eligible jobs in priority order, rotating projects and their submitters."""
         limit = limit or self.config.queue.max_claim_count
+        round_robin = self.config.queue.scheduling_policy == "round_robin"
         params: list[Any] = []
         stage_clause = ""
         high_watermark = max(0, int(self.config.oracle.max_pending_observations))
@@ -11653,14 +11657,50 @@ class PostgresRepository:
             stage_clause = f"AND jobs.stage IN ({placeholders})"
             params.extend(stage.value for stage in stages)
 
-        params.extend([limit, worker_id, self.config.queue.lease_seconds])
+        turns_join = ""
+        turn_order = ""
+        record_turn = ""
+        if round_robin:
+            # UUIDs survive username changes. Older username-only jobs get
+            # their own lanes, and unattributed work shares one lane per project.
+            submitter = """COALESCE('user:' || NULLIF(jobs.submitted_by_user_id, ''),
+                                      'name:' || NULLIF(jobs.submitted_by_username, ''), 'system')"""
+            turns_join = f"""
+                LEFT JOIN {self.schema}.job_claim_project_turns project_turn
+                  ON project_turn.project_id = jobs.project_id AND project_turn.priority = jobs.priority
+                LEFT JOIN {self.schema}.job_claim_user_turns user_turn
+                  ON user_turn.project_id = jobs.project_id AND user_turn.priority = jobs.priority
+                 AND user_turn.submitter_key = {submitter}
+            """
+            turn_order = "COALESCE(project_turn.last_turn, 0), COALESCE(user_turn.last_turn, 0),"
+            record_turn = f""",
+            turn AS MATERIALIZED (
+                SELECT jobs.project_id, jobs.priority, {submitter} AS submitter_key,
+                       nextval('{self.schema}.job_claim_turn_seq') AS last_turn
+                FROM claimed jobs
+            ), recorded_project AS (
+                INSERT INTO {self.schema}.job_claim_project_turns (project_id, priority, last_turn)
+                SELECT project_id, priority, last_turn FROM turn
+                ON CONFLICT (project_id, priority) DO UPDATE SET last_turn = EXCLUDED.last_turn
+                RETURNING project_id, priority
+            ), recorded_user AS (
+                INSERT INTO {self.schema}.job_claim_user_turns
+                    (project_id, priority, submitter_key, last_turn)
+                SELECT turn.project_id, turn.priority, turn.submitter_key, turn.last_turn
+                FROM turn JOIN recorded_project USING (project_id, priority)
+                ON CONFLICT (project_id, priority, submitter_key)
+                DO UPDATE SET last_turn = EXCLUDED.last_turn
+            )"""
+
+        params.extend([1 if round_robin else limit, worker_id, self.config.queue.lease_seconds])
 
         query = f"""
             WITH candidate AS (
                 SELECT jobs.id
                 FROM {self.schema}.processing_jobs jobs
+                {turns_join}
                 WHERE jobs.status = 'queued'
-                  AND jobs.available_at <= NOW()
+                  AND jobs.available_at <= statement_timestamp()
                   AND jobs.control_reason IS DISTINCT FROM 'dependency_wait:oracle_builder'
                   {capacity_clause}
                   AND (jobs.payload->>'kind' IS DISTINCT FROM 'preset_ml_evidence' OR EXISTS (
@@ -11685,29 +11725,45 @@ class PostgresRepository:
                       WHERE deps.job_id = jobs.id
                         AND upstream.status <> 'succeeded'
                   )
-                ORDER BY jobs.priority ASC, jobs.created_at ASC
+                ORDER BY jobs.priority, {turn_order} jobs.created_at, jobs.id
                 LIMIT %s
-                FOR UPDATE SKIP LOCKED
-            )
-            UPDATE {self.schema}.processing_jobs AS jobs
-            SET
-                status = 'leased',
-                worker_id = %s,
-                lease_token = gen_random_uuid(),
-                lease_expires_at = NOW() + (%s * INTERVAL '1 second'),
-                control_reason = NULL,
-                attempt_count = attempt_count + 1,
-                started_at = COALESCE(started_at, NOW()),
-                updated_at = NOW()
-            FROM candidate
-            WHERE jobs.id = candidate.id
-            RETURNING jobs.*;
+                FOR UPDATE OF jobs SKIP LOCKED
+            ), claimed AS (
+                UPDATE {self.schema}.processing_jobs AS jobs
+                SET
+                    status = 'leased',
+                    worker_id = %s,
+                    lease_token = gen_random_uuid(),
+                    lease_expires_at = statement_timestamp() + (%s * INTERVAL '1 second'),
+                    control_reason = NULL,
+                    attempt_count = attempt_count + 1,
+                    started_at = COALESCE(started_at, statement_timestamp()),
+                    updated_at = statement_timestamp()
+                FROM candidate
+                WHERE jobs.id = candidate.id
+                RETURNING jobs.*
+            ){record_turn}
+            SELECT * FROM claimed ORDER BY priority, created_at, id
         """
 
         with self.connect() as connection:
             with connection.cursor() as cursor:
-                cursor.execute(query, tuple(params))
-                rows = cursor.fetchall()
+                if round_robin:
+                    # Advance both turns in the same short transaction as the
+                    # lease. Concurrent workers must see the previous committed
+                    # turn before selecting another job from the same queue.
+                    cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"{self.schema}:job_claim_rotation",),
+                    )
+                rows = []
+                for _ in range(limit if round_robin else 1):
+                    cursor.execute(query, params)
+                    claimed = cursor.fetchall()
+                    if not claimed:
+                        break
+                    rows.extend(claimed)
                 for row in rows:
                     self._append_job_event(
                         cursor,

@@ -984,7 +984,7 @@ def test_discovery_reports_unreadable_tree_as_actionable_error(postgres_repo, tm
         kwargs["onerror"](PermissionError(13, "Permission denied", str(allowed / "blocked")))
         yield from ()
 
-    monkeypatch.setattr("Pelagia.api.routes.v2_imports.walk", unreadable_walk)
+    monkeypatch.setattr("Pelagia.services.import_discovery.walk", unreadable_walk)
     response = client.post("/v2/imports/discover", headers=headers, json={"source_paths": [str(allowed)]})
     assert response.status_code == 422
     assert "permissions" in response.json()["detail"]
@@ -1053,3 +1053,61 @@ def test_concurrent_exact_checksum_imports_register_only_one_asset(postgres_repo
     assert sorted(response.json()['status'] for response in responses) == ['registered', 'skipped_duplicate']
     assert len({response.json()['asset_id'] for response in responses}) == 1
     assert len(postgres_repo.list_assets(project_id=str(project['id']))) == 1
+
+
+def test_queued_source_discovery_is_durable_idempotent_and_owner_scoped(postgres_repo, tmp_path, monkeypatch):
+    from Pelagia.services import import_discovery
+    from Pelagia.workers.registry import default_handler_registry
+    from Pelagia.workers.worker import Worker
+
+    project = postgres_repo.create_project(f"source-discovery-{uuid4().hex}")
+    other = postgres_repo.create_project(f"source-discovery-other-{uuid4().hex}")
+    root = tmp_path / "media"
+    parent = root / "deployment"
+    _source(parent / "nested")
+    _source(root / "registry-uploads" / "private")
+    _source(tmp_path / "outside")
+    (parent / "external").symlink_to(tmp_path / "outside", target_is_directory=True)
+    (parent / "private.png").symlink_to(root / "registry-uploads" / "private" / "frame_001.png")
+    client = _client(postgres_repo, root)
+    owner = _authorization(postgres_repo, project["id"], "editor")
+    same_project = _authorization(postgres_repo, project["id"], "editor")
+    other_project = _authorization(postgres_repo, other["id"], "editor")
+    real_walk = import_discovery.walk
+
+    def unexpected_walk(*args, **kwargs):
+        pytest.fail("The discovery HTTP request must not walk any directories.")
+
+    monkeypatch.setattr(import_discovery, "walk", unexpected_walk)
+    request = {"request_id": str(uuid4()), "entries": [
+        {"source_path": str(parent), "recursive": True},
+        {"source_path": str(parent), "recursive": False},
+        {"source_path": str(root / "registry-uploads" / "private"), "recursive": True},
+    ]}
+    url = "/v2/imports/discovery-jobs"
+    submitted = client.post(url, headers=owner, json=request)
+    assert submitted.status_code == 202, submitted.text
+    job_id = submitted.json()["id"]
+    assert submitted.json()["status"] == "queued"
+    assert client.post(url, headers=owner, json=request).json()["id"] == job_id
+    assert client.post(url, headers=owner, json={**request, "entries": request["entries"][1:]}).status_code == 409
+    status_url = f"{url}/{job_id}"
+    assert client.get(status_url, headers=same_project).status_code == 404
+    assert client.get(status_url, headers=other_project).status_code == 404
+    assert client.get(status_url, headers=owner).json()["groups"] is None
+
+    monkeypatch.setattr(import_discovery, "walk", real_walk)
+    postgres_repo.config.queue.min_available_memory_fraction = 0
+    worker = Worker(client.app.state.context, default_handler_registry(), worker_id="source-discovery-test")
+    worker.run_once(stages=[PipelineStage.SOURCE_DISCOVERY])
+    response = client.get(status_url, headers=owner)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "succeeded", response.text
+    recursive, shallow, private = response.json()["groups"]
+    assert [(s["source_path"], s["kind"]) for s in recursive["sources"]] == [
+        (str((parent / "nested").resolve()), "image_sequence"),
+    ]
+    assert recursive["warnings"]
+    assert shallow["sources"] == []
+    assert private["sources"] == []
+    assert private["warnings"]

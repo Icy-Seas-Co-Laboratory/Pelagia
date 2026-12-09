@@ -177,7 +177,7 @@ PelagiaView checkout; current source pointers refer to `apps/web`.
 | Frame context and generation comparisons | outstanding | UI standard §5; legacy Explorer/viewer | Correspondence, layer alignment and comparison provenance |
 | Explorer preview and experiment workbench | incomplete | `routes/projects/[project]/explorer`; `processing/memory_recipe.py`; legacy `ExplorerPage.svelte`, `ExplorerModal.svelte` | Manual execution foundation only. Live scheduling, upstream reuse, retained diagnostic context, truthful stage/settings states, ROI evidence and candidate/refinement comparisons remain; see `explorer-capability-review.md` |
 | Process stage state, presets and experiment visibility | incomplete | Explicit preset/revision selector; project preset library; legacy preset controls | Apply remains disabled until the versioned executor, configured graph, correction bindings, Oracle evidence and realistic workload status exist |
-| Import bulk/scientific-context workflow | incomplete | `import/+page.svelte`; legacy `IngestionPage.svelte` | Batch discovery, imagery, telemetry/dataset links and partial failure state |
+| Import bulk/scientific-context workflow | implemented | `import/+page.svelte`; legacy `IngestionPage.svelte` | Per-path Add dialog, durable discovery, and mixed registration. Telemetry and dataset links remain separate. |
 | Export scope/product/transform/format workflow | incomplete | `export/+page.svelte`; legacy export dialogs | Selection visibility, fields, units, transforms/formats and validation |
 | Durable large exports | outstanding | Existing geometry export is bounded | Frozen membership, job progress, retry/cancel, manifest and scale result |
 | Prototype limits replaced by batching/streaming | outstanding | 16-asset and 1,000-geometry limits are known | Measured batch, backpressure and cancellation behavior before cap removal |
@@ -1998,3 +1998,70 @@ and installed-app checks remain in the matrix; no workspace visual behavior
 changes for this version bump. [Release notes](../releases/v0.3.0.md) distinguish
 local validation from pending hosted bundles and retain unsigned-build and
 platform acceptance limits.
+
+### Discovery verification — 2026-12-09
+
+The live discovery document returned successfully and all four instances parsed
+without rejection. A freshly built Node/Svelte web GUI displayed the network
+name, four discovered servers, access hints and all four named demo accounts.
+Twelve discovery regressions and the production-build browser scenario passed
+(including light/dark, 1280/390px, explicit credential fill, endpoint/account
+isolation, personal HTTP entries and unavailable-directory fallback). A second
+browser session without request interception confirmed real endpoint states:
+Plankline-7 Available; Plankline-8 and -9 Incompatible API (capabilities 404).
+The demo failed cross-origin probes from the local test origin.
+
+The public GUI at `https://demo.pelagia.studio/pelagia/` did **not** advertise
+the discovery results: it listed only the configured Pelagia Demo entry, with
+no network name, VPN servers or demo-account chooser. Its same-origin demo
+health/capability requests both returned 200 and it displayed Available. The
+deployed UI build/configuration needs investigation; local source verification
+does not establish that deployment's discovery configuration. At this verification
+point desktop mode explicitly skipped discovery in `discoveredServerDirectory`
+and retained its native Connection menu; the following milestone addresses
+that gap. No login or production configuration change was made.
+
+### Desktop discovery — 2026-12-09
+
+Desktop no longer skips the shared discovery directory. Its native Connection
+window lists advertised servers, descriptions, access hints and defaults, while
+preserving manual and recent addresses. Only fresh preferences may adopt an
+advertised default; user selection takes precedence over asynchronous results.
+Remote HTTP VPN/LAN endpoints are accepted by both native validation and the
+private Node gateway. The settings-only discovery command uses the configured
+HTTPS source with a three-second timeout, no redirects, a 128 KiB body limit
+and at most 100 instances. Native preferences retain addresses only.
+
+The workspace sign-in page displays only the native-selected endpoint's
+advertised metadata and public accounts, mapped to `/api`. Unselected entries
+are omitted from serialized desktop page data. The network summary is retained;
+all API requests still pass through the private, session-protected gateway.
+Discovery failure leaves manual connection available.
+
+Validation: 13 discovery unit regressions, three private-session/gateway tests,
+the production-build desktop discovery browser scenario, and the existing
+hosted-discovery browser scenario passed. The desktop browser scenario checked
+HTTP API-prefix forwarding, private bootstrap, selected account filling, login,
+absence of forwarded cookies and unselected endpoints, and disabled-directory
+fallback. All 20 locked native Rust tests and the Connection-window browser
+regression passed, including saved preferences, delayed results, default
+selection and the 390px layout. Light/dark Connection views were captured.
+Web type checking and production build passed. Packaged native
+end-to-end testing and the separately observed public deployment gap remain
+unverified by these local checks.
+
+### Configured raw imports and background discovery — December 9, 2026
+
+The raw-source browser uses explicit Add dialogs and retains path-specific
+context. The legacy PelagiaView Ingestion page uses a multi-select file browser
+and synchronous recursive analysis. Current v2 follows the Add, Review and
+Register sequence in the UI standard.
+
+Local Chromium and PostgreSQL checks exercised mixed area/line registration,
+image defaults with blank collections for a new path, discovery reattachment
+after reload, response-loss retry, and duplicate detection. Captures covered
+light and dark layouts at 1440 and 1280 pixels and a 390-pixel viewport.
+Registered PNG and video fixtures exercised List, Gallery and Filmstrip.
+Remote deployment and representative large network-mounted trees remain
+unverified. The separate Export history acceptance exposed a repeated-fetch
+loop outside the Import workflow.
