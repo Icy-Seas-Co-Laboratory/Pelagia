@@ -23,7 +23,7 @@
 	type ProductionTarget = { preset_revision_id: string; preset_name: string; preset_revision_number: number; revision: number };
 	type ProgressItem = { group_id: string; id?: string; filename?: string; collection?: string; collections?: ({ id?: string; name: string } | string)[]; metadata?: Record<string, string | number | boolean | null>; user_metadata?: Record<string, string | number | boolean | null>; source_metadata?: Record<string, string | number | boolean | null>; metadata_editable?: boolean; metadata_editability_reason?: string | null; lifecycle_state?: string | null; asset_count?: number; preferred_generation_id?: string | null; production_preset_name?: string | null; stages: Stage[]; target_readiness?: TargetReadiness | null };
 	type MlStage = { state: string; handoff_id: string; producer_job_id: string; consumer_job_id?: string | null; producer_closed: boolean; completed_checkpoints: number; checkpoint_count: number; completed_observations: number; observation_count: number; inference_run_id?: string | null; error_message?: string | null };
-	type Job = { id: string; summary?: string; stage?: string; status: string; job_kind?: string | null; producer_job_id?: string | null; ml_stage?: MlStage | null; asset_id?: string | null; asset_filename?: string | null; control_reason?: string | null; progress?: { percent?: number | null; stage?: string; phase?: string | null; unit?: string | null; current?: { frame_index?: number }; rate?: { available?: boolean; units_per_second?: number | null }; message?: string | null; attempt_current?: boolean; total?: number | null; completed?: number | null }; error_message?: string | null; failure_category?: string | null; attempt_count?: number; max_attempts?: number; available_at?: string | null; updated_at?: string | null; archived?: boolean; generation_id?: string | null; generation_completed_at?: string | null; processing_warnings?: string[] | null; source_frame_count_reported?: number | null; source_frame_count_decoded?: number | null };
+	type Job = { id: string; summary?: string; stage?: string; status: string; job_kind?: string | null; producer_job_id?: string | null; ml_stage?: MlStage | null; asset_id?: string | null; asset_filename?: string | null; control_reason?: string | null; progress?: { percent?: number | null; stage?: string; phase?: string | null; unit?: string | null; current?: { frame_index?: number }; rate?: { available?: boolean; units_per_second?: number | null }; message?: string | null; attempt_current?: boolean; total?: number | null; completed?: number | null }; error_message?: string | null; failure_category?: string | null; attempt_count?: number; max_attempts?: number; available_at?: string | null; created_at?: string | null; started_at?: string | null; finished_at?: string | null; updated_at?: string | null; archived?: boolean; generation_id?: string | null; generation_completed_at?: string | null; processing_warnings?: string[] | null; source_frame_count_reported?: number | null; source_frame_count_decoded?: number | null };
 	type ResultPage<T> = { items: T[]; next_cursor?: string | null; stage_catalog?: string[]; column_catalog?: { id: string; label: string; type: string; field?: string; editable?: boolean; sort_key?: string }[]; comparison_target?: ProductionTarget | null; target_assessment_scope?: 'loaded_assets' | 'asset_pages_only' | null };
 	type Probe = { status: string; checked: boolean; configured?: boolean };
 	type Overview = { as_of: string; health: { status: string; reasons: string[]; api: Probe; database: Probe }; workers: { scope: string; online: number; busy: number }; queue: { total: Record<string, number | unknown>; by_stage: { stage: string; job_count: number }[]; health: Record<string, unknown>; recent_failures: Job[]; retrying_jobs?: Job[]; dependency_waiting_jobs?: Job[] } };
@@ -34,13 +34,15 @@
 	const processContext = $derived(context === 'process');
 	const workspace = getWorkspace();
 	const coreStages = ['preprocessing', 'segmentation', 'roi_refinement'];
+	const queueStatuses = ['queued', 'leased', 'working', 'paused'];
 	const terminal = new Set(['succeeded', 'failed', 'cancelled', 'dead_lettered']);
-	const jobColumns: TableColumn[] = [{ id: 'summary', label: 'Activity', required: true }, { id: 'status', label: 'Status' }, { id: 'asset', label: 'Asset' }, { id: 'progress', label: 'Progress' }, { id: 'updated', label: 'Updated' }];
+	const jobColumns: TableColumn[] = [{ id: 'summary', label: 'Activity' }, { id: 'status', label: 'Status' }, { id: 'asset', label: 'Asset' }, { id: 'progress', label: 'Progress' }, { id: 'updated', label: 'Updated' }];
 	const jobSortOptions = jobColumns.map(({ id, label }) => ({ id, label }));
 	const progressSortOptions = [{ id: 'name', label: 'Entity' }, { id: 'count', label: 'Assets' }];
 	let progressTable = $state<TableSettings>({ columns: ['name', 'count', 'collection', 'production', ...coreStages.map((stage) => `stage:${stage}`)], sort: 'name', direction: 'asc' });
 	let jobsTable = $state<TableSettings>({ columns: ['summary', 'status', 'asset', 'progress', 'updated'], sort: 'updated', direction: 'desc' });
 	let view = $state<'activity' | 'assets' | 'collections' | 'queue' | 'health'>(untrack(() => context === 'process' ? 'queue' : 'activity'));
+	let queuedOnly = $state(false);
 	let displayView = $state<'list' | 'thumbnail' | 'filmstrip'>('list');
 	let search = $state('');
 	let includeArchived = $state(false);
@@ -59,6 +61,7 @@
 	let error = $state('');
 	let focused = $state<Job | ProgressItem | null>(null);
 	let jobDetail = $state<Job | null>(null);
+	let jobClock = $state(Date.now());
 	let jobEvents = $state<Record<string, unknown>[]>([]);
 	let nextEventAfterId = $state<number | null>(null);
 	let detailError = $state('');
@@ -120,9 +123,23 @@
 	const metadataEditingBlocked = $derived(editingProgressItems.some((item) => item.metadata_editable === false));
 	const metadataEditingReason = $derived(editingProgressItems.find((item) => item.metadata_editable === false)?.metadata_editability_reason ?? 'Revert the project to Processing before changing asset metadata.');
 	const focusedJob = $derived(isJob(focused) ? (jobDetail?.id === focused.id ? jobDetail : focused) : null);
+	const jobFocusColumn = $derived(jobsTable.columns.includes('summary') ? 'summary' : jobsTable.columns[0]);
+	const focusedJobFinished = $derived(Boolean(focusedJob && terminal.has(focusedJob.status)));
+	$effect(() => {
+		if (!focusedJob?.id || focusedJobFinished) return;
+		jobClock = Date.now();
+		const timer = window.setInterval(() => { jobClock = Date.now(); }, 1000);
+		return () => window.clearInterval(timer);
+	});
 	const inspectionKey = $derived(isJob(focused) ? `${focused.id}:${focused.updated_at ?? ''}` : '');
 	const hiddenSelectionCount = $derived(selectedJobIds.filter((id) => !sortedJobs.some((job) => job.id === id)).length);
 	const workingCount = $derived(Number(overview?.queue.total.working ?? 0) + Number(overview?.queue.total.leased ?? 0));
+	const waitingCount = $derived(Number(overview?.queue.total.queued ?? 0));
+	const queueJobCount = $derived(queuedOnly ? waitingCount : waitingCount + workingCount + Number(overview?.queue.total.paused ?? 0));
+	const shownJobCount = $derived(activities?.items.length ?? 0);
+	const jobCountLabel = $derived(view === 'queue' && overview && activities
+		? `${shownJobCount.toLocaleString()} of ${Math.max(queueJobCount, shownJobCount).toLocaleString()} jobs shown`
+		: `${shownJobCount.toLocaleString()} loaded`);
 	const attentionCount = $derived(Number(overview?.queue.total.unarchived_failures ?? overview?.queue.total.recorded_failures ?? overview?.queue.total.failed ?? 0) + (overview?.queue.total.unarchived_failures === undefined && overview?.queue.total.recorded_failures === undefined ? Number(overview?.queue.total.dead_lettered ?? 0) : 0));
 	const retryingCount = $derived(Number(overview?.queue.total.retrying ?? overview?.queue.health.retrying_jobs ?? 0));
 	const backoffCount = $derived(Number(overview?.queue.health.retry_backoff_jobs ?? 0));
@@ -130,6 +147,20 @@
 	const latestFailure = $derived(overview?.queue.dependency_waiting_jobs?.[0] ?? overview?.queue.retrying_jobs?.[0] ?? overview?.queue.recent_failures?.[0] ?? null);
 	const recoveryPath = $derived(`/v2/projects/${encodeURIComponent(workspace.project?.id ?? '')}/oracle-builder/recovery` as `/${string}`);
 	function time(value?: string | null) { return value ? new Date(value).toLocaleString() : '—'; }
+	function elapsed(start?: string | null, end?: string | number | null): string {
+		const started = start ? Date.parse(start) : NaN;
+		const ended = typeof end === 'number' ? end : end ? Date.parse(end) : NaN;
+		if (!Number.isFinite(started) || !Number.isFinite(ended) || ended < started) return '—';
+		const seconds = Math.floor((ended - started) / 1000);
+		const parts = [
+			[Math.floor(seconds / 86400), 'd'],
+			[Math.floor(seconds / 3600) % 24, 'h'],
+			[Math.floor(seconds / 60) % 60, 'm'],
+			[seconds % 60, 's'],
+		] as const;
+		return parts.filter(([value]) => value > 0).map(([value, unit]) => `${value}${unit}`).join(' ') || '0s';
+	}
+
 	function percent(value?: number | null) { return typeof value === 'number' && Number.isFinite(value) ? `${Math.max(0, Math.min(100, value)).toFixed(0)}%` : 'Not reported'; }
 	function healthLabel(key: string) { return ({ expired_leases: 'Expired leases', stale_active_jobs: 'Stale active jobs', pending_controls: 'Pending control requests', progress_coverage_percent: 'Jobs reporting progress', oldest_queued_age_seconds: 'Oldest queued job age', retrying_jobs: 'Retrying jobs', retry_backoff_jobs: 'Jobs waiting for retry', terminal_failures: 'Terminal failures', oracle_dependency_waiting: 'Waiting for Oracle Builder' } as Record<string, string>)[key] ?? key.replaceAll('_', ' '); }
 	function healthValue(key: string, value: number) { const formatted = value.toLocaleString(undefined, { maximumFractionDigits: 1 }); return key.endsWith('_percent') ? `${formatted}%` : key.endsWith('_seconds') ? `${formatted} s` : formatted; }
@@ -243,9 +274,9 @@
 		return !row.required && !['complete', 'not_required', 'not_applicable'].includes(row.state) ? `${label} · optional` : label;
 	}
 	function activityUrl(cursor: string | null): `/${string}` {
-		const params = new URLSearchParams({ limit: '50', include_archived: String(includeArchived), sort: jobsTable.sort, direction: jobsTable.direction });
+		const params = new URLSearchParams({ limit: '50', include_archived: String(view === 'activity' && includeArchived), sort: jobsTable.sort, direction: jobsTable.direction });
 		if (cursor) params.set('cursor', cursor);
-		if (view === 'queue') for (const status of ['queued', 'leased', 'working', 'paused']) params.append('status', status);
+		if (view === 'queue') for (const status of queuedOnly ? ['queued'] : queueStatuses) params.append('status', status);
 		return `/v2/dashboard/activities?${params}`;
 	}
 	function progressUrl(cursor: string | null): `/${string}` {
@@ -310,7 +341,7 @@
 	$effect(() => {
 		const client = workspace.client, projectId = workspace.project?.id, userId = workspace.user?.id;
 		try { dismissedNotices = JSON.parse(localStorage.getItem(noticeStorageKey()) ?? '[]'); } catch { dismissedNotices = []; }
-		untrack(() => { if (searchTimer) clearTimeout(searchTimer); search = ''; includeArchived = false; refreshRequest?.abort(); actionRequest?.abort(); overview = null; storageHealth = null; storageLoading = false; storageError = ''; oracleRecovery = null; recoveryError = ''; activities = null; progress = null; focused = null; jobDetail = null; jobEvents = []; nextEventAfterId = null; selectedJobIds = []; jobAnchor = null; selectedProgressIds = []; progressAnchor = null; error = ''; actionError = ''; actionMessage = ''; actionBusy = false; recoveryBusy = false; loading = false; loadedPages = 1; if (client && projectId) void refresh(); });
+		untrack(() => { if (searchTimer) clearTimeout(searchTimer); search = ''; includeArchived = false; queuedOnly = false; refreshRequest?.abort(); actionRequest?.abort(); overview = null; storageHealth = null; storageLoading = false; storageError = ''; oracleRecovery = null; recoveryError = ''; activities = null; progress = null; focused = null; jobDetail = null; jobEvents = []; nextEventAfterId = null; selectedJobIds = []; jobAnchor = null; selectedProgressIds = []; progressAnchor = null; error = ''; actionError = ''; actionMessage = ''; actionBusy = false; recoveryBusy = false; loading = false; loadedPages = 1; if (client && projectId) void refresh(); });
 		const timer = window.setInterval(() => untrack(poll), 15_000);
 		const visible = () => untrack(poll);
 		document.addEventListener('visibilitychange', visible);
@@ -398,7 +429,11 @@
 		else if (forceToggle || wasFocused) selectedJobIds = selectedJobIds.includes(job.id) ? selectedJobIds.filter((id) => id !== job.id) : addSelection(selectedJobIds, [job.id]);
 		if (!event.shiftKey || !sortedJobs.some((item) => item.id === jobAnchor)) jobAnchor = job.id;
 	}
-	function jobKey(event: KeyboardEvent, job: Job) { if (event.key === ' ') { event.preventDefault(); if (!event.repeat) selectJob(job, event, true); } }
+	function jobKey(event: KeyboardEvent, job: Job) {
+		if (event.key !== ' ') return;
+		event.preventDefault();
+		if (!event.repeat) { selectJob(job, event, true); inspectorOpen = true; }
+	}
 	function clearSelection() { selectedJobIds = []; jobAnchor = null; }
 	function selectProgress(item: ProgressItem, event: Pick<MouseEvent, 'shiftKey'>, toggle = false) {
 		const anchor = progressAnchor;
@@ -427,7 +462,15 @@
 	}
 	function setJobSort(column: string): void { jobsTable = { ...jobsTable, sort: column, direction: jobsTable.sort === column && jobsTable.direction === 'asc' ? 'desc' : 'asc' }; }
 	function setProgressSort(column: string): void { progressTable = { ...progressTable, sort: column, direction: progressTable.sort === column && progressTable.direction === 'asc' ? 'desc' : 'asc' }; }
-	function setView(next: typeof view) { if (searchTimer) clearTimeout(searchTimer); view = next; if (next === 'assets' || next === 'collections') progress = null; if (next !== 'assets') { selectedProgressIds = []; progressAnchor = null; } focused = null; jobDetail = null; loadedPages = 1; void refresh(); }
+	function setView(next: typeof view) { if (searchTimer) clearTimeout(searchTimer); view = next; queuedOnly = false; if (next === 'assets' || next === 'collections') progress = null; if (next !== 'assets') { selectedProgressIds = []; progressAnchor = null; } focused = null; jobDetail = null; loadedPages = 1; void refresh(); }
+	function setQueuedOnly(value: boolean): void {
+		queuedOnly = value;
+		activities = null;
+		focused = null;
+		jobDetail = null;
+		jobAnchor = null;
+		filterChanged();
+	}
 	function filterChanged() { loadedPages = 1; void refresh(); }
 	function searchChanged() { if (searchTimer) clearTimeout(searchTimer); searchTimer = setTimeout(filterChanged, 300); }
 	let lastJobSort = untrack(() => `${jobsTable.sort}:${jobsTable.direction}`);
@@ -442,6 +485,13 @@
 	onDestroy(() => { refreshRequest?.abort(); actionRequest?.abort(); if (searchTimer) clearTimeout(searchTimer); });
 </script>
 <section class="status-workbench" aria-labelledby="status-heading">
+	{#snippet jobValue(column: string, job: Job)}
+		{#if column === 'status'}
+			<span title={job.error_message ? displayError(job) : undefined}>{stateLabel(job)}{attemptLabel(job) ? ` · ${attemptLabel(job)}` : ''}{job.archived ? ' · archived' : ''}</span>
+		{:else if column === 'asset'}{job.asset_filename ?? job.asset_id ?? 'Not attributed'}
+		{:else if column === 'progress'}{progressLabelWithFrameRate(job)}
+		{:else}{time(job.updated_at)}{/if}
+	{/snippet}
 	{#snippet filters()}
 		<WorkspaceRail title={processContext ? 'Process workspace' : 'Status workspace'} onclose={() => filtersOpen = false}>
 			<h3 class="rail-label">Browse</h3>
@@ -470,7 +520,11 @@
 				{#if activityNote(focusedJob)}<p class="activity-note">{activityNote(focusedJob)}</p>{/if}
 				{#if focusedJob.generation_id}<p><a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/review?generation=${encodeURIComponent(focusedJob.generation_id)}`)}>View in Review</a></p>{#if !focusedJob.generation_completed_at}<p class="boundary">Committed frame ROIs are retained here. This processing generation is incomplete.</p>{/if}{/if}
 				{#if focusedJob.processing_warnings?.length}<div class="processing-warnings" role="status"><strong>Processing notices</strong>{#each focusedJob.processing_warnings as warning}<p>{warning}</p>{/each}{#if focusedJob.source_frame_count_decoded != null}<p>{focusedJob.source_frame_count_decoded.toLocaleString()} decoded frames · {focusedJob.source_frame_count_reported?.toLocaleString() ?? 'unknown'} reported by container</p>{/if}</div>{/if}
-				<dl><div><dt>State</dt><dd>{stateLabel(focusedJob)}{focusedJob.archived ? ' · archived' : ''}</dd></div>{#if attemptLabel(focusedJob)}<div><dt>Attempt</dt><dd>{attemptLabel(focusedJob)}</dd></div>{/if}<div><dt>Job</dt><dd><code>{focusedJob.id}</code></dd></div><div><dt>Asset</dt><dd>{focusedJob.asset_filename ?? focusedJob.asset_id ?? 'Not attributed to one asset'}</dd></div><div><dt>Progress</dt><dd>{progressLabel(focusedJob)}</dd></div>{#if inspectedFrameRate}<div><dt>Processing rate</dt><dd>{inspectedFrameRate}</dd></div>{/if}{#if focusedJob.ml_stage}<div><dt>ML evidence</dt><dd>{mlLabel(focusedJob)}{#if focusedJob.ml_stage.consumer_job_id && focusedJob.ml_stage.consumer_job_id !== focusedJob.id} · <button class="inline-link" type="button" onclick={() => openMlJob(focusedJob)}>Open ML job</button>{/if}</dd></div>{/if}<div><dt>Updated</dt><dd>{time(focusedJob.updated_at)}</dd></div>{#if focusedJob.error_message}<div><dt>Last recorded error</dt><dd>{displayError(focusedJob)}</dd></div>{/if}</dl>
+				<dl><div><dt>State</dt><dd>{stateLabel(focusedJob)}{focusedJob.archived ? ' · archived' : ''}</dd></div>{#if attemptLabel(focusedJob)}<div><dt>Attempt</dt><dd>{attemptLabel(focusedJob)}</dd></div>{/if}<div><dt>Job</dt><dd><code>{focusedJob.id}</code></dd></div><div><dt>Asset</dt><dd>{focusedJob.asset_filename ?? focusedJob.asset_id ?? 'Not attributed to one asset'}</dd></div><div><dt>Progress</dt><dd>{progressLabel(focusedJob)}</dd></div>{#if inspectedFrameRate}<div><dt>Processing rate</dt><dd>{inspectedFrameRate}</dd></div>{/if}{#if focusedJob.ml_stage}<div><dt>ML evidence</dt><dd>{mlLabel(focusedJob)}{#if focusedJob.ml_stage.consumer_job_id && focusedJob.ml_stage.consumer_job_id !== focusedJob.id} · <button class="inline-link" type="button" onclick={() => openMlJob(focusedJob)}>Open ML job</button>{/if}</dd></div>{/if}<div><dt>Created</dt><dd>{time(focusedJob.created_at)}</dd></div>
+					<div><dt>First claimed</dt><dd>{focusedJob.started_at ? time(focusedJob.started_at) : 'Not claimed'}</dd></div>
+					<div><dt title="Elapsed time from the first worker claim to the recorded finish, including any retries and pauses.">Time to finish</dt><dd>{elapsed(focusedJob.started_at, focusedJob.finished_at)}</dd></div>
+					<div><dt title="Elapsed time from creation to completion for finished jobs, or to now while the job is active.">Total age</dt><dd>{elapsed(focusedJob.created_at, focusedJobFinished ? focusedJob.finished_at : jobClock)}</dd></div>
+					<div><dt>Updated</dt><dd>{time(focusedJob.updated_at)}</dd></div>{#if focusedJob.error_message}<div><dt>Last recorded error</dt><dd>{displayError(focusedJob)}</dd></div>{/if}</dl>
 				{#if isFailureNotice(focusedJob)}<button class="quiet" type="button" onclick={() => noticeDismissed(focusedJob) ? restoreNotice(focusedJob) : dismissNotice(focusedJob)}>{noticeDismissed(focusedJob) ? 'Show job notice' : 'Dismiss job notice'}</button>{/if}
 				{#if canWrite}<div class="job-actions" aria-label="Focused job actions">
 					<button type="button" disabled={actionBusy || terminal.has(focusedJob.status) || focusedJob.status === 'paused' || focusedJob.control_reason?.startsWith('pause_requested:')} onclick={() => jobAction('pause')}>Pause</button>
@@ -507,7 +561,7 @@
 			{#if overview}
 				<dl class="indices" aria-label="Current project queue">
 					<div><dt>Working</dt><dd>{workingCount.toLocaleString()}</dd></div>
-					<div><dt>Waiting</dt><dd>{Number(overview.queue.total.queued ?? 0).toLocaleString()}</dd></div>
+					<div><dt>Waiting</dt><dd>{waitingCount.toLocaleString()}</dd></div>
 					{#if oracleWaitingCount}<div><dt>Waiting for Oracle Builder</dt><dd>{oracleWaitingCount.toLocaleString()}</dd></div>{/if}
 					{#if retryingCount}<div><dt>Retrying</dt><dd>{retryingCount.toLocaleString()}</dd></div>{/if}
 					<div><dt>Paused</dt><dd>{Number(overview.queue.total.paused ?? 0).toLocaleString()}</dd></div>
@@ -524,9 +578,9 @@
 				{:else if recoveryError}<p class="recovery-error" role="status">{recoveryError}</p>
 				{/if}
 			{/if}
-			{#if (jobView && includeArchived) || (progressView && search.trim())}<div class="view-filter-chips" aria-label="Active view filters">
+			{#if view === 'activity' && includeArchived || (progressView && search.trim())}<div class="view-filter-chips" aria-label="Active view filters">
 				{#if progressView && search.trim()}<button type="button" onclick={() => { search = ''; filterChanged(); }}>Search: {search} ×</button>{/if}
-				{#if jobView && includeArchived}<button type="button" onclick={() => { includeArchived = false; filterChanged(); }}>Archived included ×</button>{/if}
+				{#if view === 'activity' && includeArchived}<button type="button" onclick={() => { includeArchived = false; filterChanged(); }}>Archived included ×</button>{/if}
 			</div>{/if}
 			{#if error}<p class="error" role="alert">{error}{overview ? ' The displayed snapshot may be stale.' : ''}</p>{/if}
 			{#if actionMessage}<p class="success" role="status">{actionMessage}</p>{/if}{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
@@ -566,15 +620,26 @@
 					{#if progress?.next_cursor}<button type="button" onclick={() => void refresh(true)} disabled={loading}>Load next progress page</button>{/if}
 				</section>
 			{:else}
-				<section><h2>{view === 'queue' ? 'Queue' : 'Recent activity'} <small class="loaded">{activities?.items.length ?? 0} loaded</small></h2>
+				<section><h2>{view === 'queue' ? queuedOnly ? 'Queued jobs' : 'Queue' : 'Recent activity'} <small class="loaded">{jobCountLabel}</small></h2>
 					{#if selectedJobIds.length}<div class="selection-actions" aria-label="Selected job actions"><span>{selectedJobIds.length} selected{hiddenSelectionCount ? ` · ${hiddenSelectionCount} outside this result page` : ''}</span><button class="quiet" type="button" onclick={clearSelection}>Clear selection</button>{#if canWrite}{#each [['pause', 'Pause selected'], ['resume', 'Resume selected'], ['stop', 'Stop selected'], ['archive', 'Archive selected']] as action}<button type="button" disabled={actionBusy} onclick={() => void applyAction(action[0] as Action, [...selectedJobIds])}>{action[1]}</button>{/each}{/if}</div>{/if}
-					<div class="browser-controls"><ViewModeControl label="Job view" bind:value={displayView} /><TableControls columns={jobColumns} preferenceKey="status.activities" bind:settings={jobsTable} sortOptions={jobSortOptions} showColumns={displayView === 'list'} showSort={displayView !== 'list'} /></div>
+					<div class="browser-controls">
+						{#if view === 'queue'}
+							<label class="queue-scope">Show <select value={queuedOnly ? 'queued' : 'all'} onchange={(event) => setQueuedOnly(event.currentTarget.value === 'queued')}>
+								<option value="all">All queue jobs</option>
+								<option value="queued">Queued only</option>
+							</select></label>
+						{/if}
+						<ViewModeControl label="Job view" bind:value={displayView} /><TableControls columns={jobColumns} preferenceKey="status.activities" bind:settings={jobsTable} sortOptions={jobSortOptions} showColumns={displayView === 'list'} showSort={displayView !== 'list'} /></div>
 					<p class="boundary" title="Click to inspect. Click again or press Space to add or remove it from selection. Shift selects the displayed range.">Selection: Space · Shift range</p>
 					{#if displayView === 'list'}
 					<div class="table-scroll"><table aria-label="Queue activity"><thead><tr>{#each jobsTable.columns as column}<th scope="col" aria-sort={jobSortOptions.some((option) => option.id === column) ? (jobsTable.sort === column ? (jobsTable.direction === 'asc' ? 'ascending' : 'descending') : 'none') : undefined}>{#if jobSortOptions.some((option) => option.id === column)}<TableSortButton label={jobColumns.find((item) => item.id === column)?.label ?? column} {column} sort={jobsTable.sort} direction={jobsTable.direction} onsort={setJobSort} />{:else}{jobColumns.find((item) => item.id === column)?.label}{/if}</th>{/each}</tr></thead><tbody>
 						{#each sortedJobs as job (job.id)}<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-							<tr data-focusable-row data-job-id={job.id} class:focused={focusedJob?.id === job.id} class:selected={selectedJobIds.includes(job.id)} class:retrying={job.status === 'queued' && Boolean(job.error_message)} class:attention={['failed', 'dead_lettered'].includes(job.status)} onclick={(event) => { selectJob(job, event); inspectorOpen = true; }}>{#each jobsTable.columns as column}<td>{#if column === 'summary'}<div class="activity-cell"><button class="row-name" type="button" title={activityLabel(job)} aria-pressed={selectedJobIds.includes(job.id)} onkeydown={(event) => jobKey(event, job)} onclick={(event) => { event.stopPropagation(); selectJob(job, event); inspectorOpen = true; }}>{activityLabel(job)}</button>{#if activityNote(job)}<small class="activity-note">{activityNote(job)}</small>{/if}{#if isFailureNotice(job) && !noticeDismissed(job)}<div class="job-notice"><small class="job-error" title={displayError(job)}>{displayError(job)}</small><button class="notice-close" type="button" aria-label="Dismiss this notice" onclick={(event) => { event.stopPropagation(); dismissNotice(job); }}>×</button></div>{/if}</div>{:else if column === 'status'}<span title={job.error_message ? displayError(job) : undefined}>{stateLabel(job)}{attemptLabel(job) ? ` · ${attemptLabel(job)}` : ''}{job.archived ? ' · archived' : ''}</span>{:else if column === 'asset'}{job.asset_filename ?? job.asset_id ?? 'Not attributed'}{:else if column === 'progress'}{progressLabelWithFrameRate(job)}{:else}{time(job.updated_at)}{/if}</td>{/each}</tr>
-						{:else}<tr><td colspan={jobsTable.columns.length}>{loading ? 'Loading jobs…' : error && !activities ? 'Job activity is unavailable.' : view === 'queue' ? 'No queued, active or paused jobs.' : 'No matching job activity.'}</td></tr>{/each}
+							<tr data-focusable-row data-job-id={job.id} class:focused={focusedJob?.id === job.id} class:selected={selectedJobIds.includes(job.id)} class:retrying={job.status === 'queued' && Boolean(job.error_message)} class:attention={['failed', 'dead_lettered'].includes(job.status)} onclick={(event) => { selectJob(job, event); inspectorOpen = true; }}>{#each jobsTable.columns as column}<td>{#if column === 'summary'}<div class="activity-cell"><button class="row-name" type="button" title={activityLabel(job)} aria-pressed={selectedJobIds.includes(job.id)} onkeydown={(event) => jobKey(event, job)} onclick={(event) => { event.stopPropagation(); selectJob(job, event); inspectorOpen = true; }}>{activityLabel(job)}</button>{#if activityNote(job)}<small class="activity-note">{activityNote(job)}</small>{/if}{#if isFailureNotice(job) && !noticeDismissed(job)}<div class="job-notice"><small class="job-error" title={displayError(job)}>{displayError(job)}</small><button class="notice-close" type="button" aria-label="Dismiss this notice" onclick={(event) => { event.stopPropagation(); dismissNotice(job); }}>×</button></div>{/if}</div>{:else if column === jobFocusColumn}
+								<button class="row-name" type="button" aria-label={`Inspect job ${activityLabel(job)}`} aria-pressed={selectedJobIds.includes(job.id)} onkeydown={(event) => jobKey(event, job)} onclick={(event) => { event.stopPropagation(); selectJob(job, event); inspectorOpen = true; }}>
+									{@render jobValue(column, job)}
+								</button>
+							{:else}{@render jobValue(column, job)}{/if}</td>{/each}</tr>
+						{:else}<tr><td colspan={jobsTable.columns.length}>{loading ? 'Loading jobs…' : error && !activities ? 'Job activity is unavailable.' : view === 'queue' ? queuedOnly ? 'No queued jobs.' : 'No queued, active or paused jobs.' : 'No matching job activity.'}</td></tr>{/each}
 					</tbody></table></div>
 					{:else}
 						<div class="card-browser" class:filmstrip={displayView === 'filmstrip'} role="group" aria-label="Job cards">
@@ -588,10 +653,10 @@
 									<span>{progressLabelWithFrameRate(job)}</span>
 									<small>Updated {time(job.updated_at)}</small>
 								</button>
-							{:else}<p>{loading ? 'Loading jobs…' : error && !activities ? 'Job activity is unavailable.' : view === 'queue' ? 'No queued, active or paused jobs.' : 'No matching job activity.'}</p>{/each}
+							{:else}<p>{loading ? 'Loading jobs…' : error && !activities ? 'Job activity is unavailable.' : view === 'queue' ? queuedOnly ? 'No queued jobs.' : 'No queued, active or paused jobs.' : 'No matching job activity.'}</p>{/each}
 						</div>
 					{/if}
-					{#if activities?.next_cursor}<button type="button" onclick={() => void refresh(true)} disabled={loading}>Load next activity page</button>{/if}
+					{#if activities?.next_cursor}<button type="button" onclick={() => void refresh(true)} disabled={loading}>{view === 'queue' ? 'Load more jobs' : 'Load next activity page'}</button>{/if}
 				</section>
 			{/if}
 		</section>
@@ -621,6 +686,7 @@
 	.oracle-recovery { display: grid; gap: .35rem; padding: .55rem .65rem; margin: .35rem 0; border-left: 3px solid var(--wb-warn); background: color-mix(in srgb, var(--wb-warn) 10%, var(--wb-surface)); }.oracle-recovery > div { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }.oracle-recovery strong { color: var(--wb-text); }.oracle-recovery span, .oracle-recovery small { font-size: var(--wb-font-caption); }.oracle-recovery button { align-self: flex-start; }.recovery-error { font-size: var(--wb-font-caption); }
 	.link-button { min-height: 0; padding: 0; border: 0; background: transparent; color: var(--wb-accent-strong); text-decoration: underline; }
 	.table-scroll { flex: 1; min-height: 0; overflow: auto; border-top: 1px solid var(--wb-divider); }.table-scroll table, .health table { width: 100%; border-collapse: collapse; font-size: var(--wb-font-small); }th, td { padding: .45rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--wb-divider); }.table-scroll th { position: sticky; top: 0; z-index: 1; background: var(--wb-surface-subtle); white-space: nowrap; color: var(--wb-text-secondary); }.table-scroll td { min-width: 7rem; }.table-scroll tbody tr { cursor: pointer; background: var(--wb-surface); }.table-scroll th:first-child { left: 0; z-index: 2; }.table-scroll td:first-child { position: sticky; left: 0; background: inherit; min-width: 11rem; }.table-scroll tbody tr:hover, .table-scroll tbody tr.focused { background: var(--wb-focused-bg); }.table-scroll tbody tr.selected { background: var(--wb-selection-bg); }.table-scroll tbody tr.retrying td:first-child { box-shadow: inset 2px 0 0 var(--wb-warn); }.table-scroll tbody tr.attention td:first-child { box-shadow: inset 2px 0 0 var(--wb-bad); }.activity-cell { display: grid; gap: .15rem; }.activity-note { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); overflow-wrap: anywhere; }.job-error { display: block; max-width: 26rem; overflow: hidden; color: var(--wb-bad); font-size: var(--wb-font-caption); text-overflow: ellipsis; white-space: nowrap; }.row-name { padding: 0; border: 0; background: transparent; color: var(--wb-accent-strong); font: inherit; text-align: left; }.health th { width: 45%; }
+	.queue-scope { display: flex; align-items: center; gap: .3rem; font-size: var(--wb-font-caption); font-weight: 700; }
 	.status-inspector { min-width: 0; padding: .65rem; overflow: auto; }.status-inspector dl { display: grid; gap: .45rem; }.status-inspector dt { font-size: var(--wb-font-caption); color: var(--wb-text-secondary); }.status-inspector dd { margin: .1rem 0 0; overflow-wrap: anywhere; }.status-inspector pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--wb-font-caption); }.events { padding-left: 1.2rem; font-size: var(--wb-font-caption); }.events li { margin-block: .45rem; }.events time, .events span { display: block; color: var(--wb-text-secondary); }.status-center .success { color: var(--wb-good); }.status-center .error { color: var(--wb-bad); }
 	@media (max-width: 700px) {
 		.status-center { overflow-y: auto; }

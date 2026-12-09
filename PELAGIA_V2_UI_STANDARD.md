@@ -190,9 +190,15 @@ The center header is compact and contains the Gallery/List/Filmstrip selector. R
 Process also includes **Job Queue** beside Assets and Presets in the Browse rail.
 It uses the shared operational queue, job inspector, event history and controls
 from Status. Keep Process navigation visible; finished and archived jobs are
-optional history filters. Show the activity summary and current worker message
-when available. Keep the preset and asset in the activity summary and put the
-current one-based frame number in the worker message. Omit internal worker
+optional history filters. Show queued jobs before any worker claims them. The
+queue defaults to all queued, active and paused jobs, shows the number of jobs
+on screen out of the matching total, and offers a Queued only view. Show the
+activity summary and current worker message when available. Activity and
+Asset are independently configurable columns. Keep the preset in Activity,
+the source name in Asset, and the current one-based frame number in the worker
+message. The inspector shows creation time, first claim, elapsed time from
+claim to finish, and total age from creation to finish or the current time.
+Omit internal worker
 stage codes and stage filters. Progress is
 sortable across the queue, with unreported percentages after measured values.
 Show estimated frames per second for current frame-based worker samples.

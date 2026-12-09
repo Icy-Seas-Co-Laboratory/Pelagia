@@ -55,7 +55,7 @@
 	}
 
 	function toggleColumn(column: TableColumn): void {
-		if (column.required) return;
+		if (column.required || (settings.columns.length === 1 && settings.columns.includes(column.id))) return;
 		update({ columns: settings.columns.includes(column.id)
 			? settings.columns.filter((id) => id !== column.id)
 			: [...settings.columns, column.id] });
@@ -100,7 +100,7 @@
 			style:left={`${menuPosition.left}px`} style:top={`${menuPosition.top}px`} style:width={`${menuPosition.width}px`} style:max-height={`${menuPosition.height}px`}>
 			{#each columns as column (column.id)}
 				<div class="column-option">
-					<label><input type="checkbox" checked={settings.columns.includes(column.id)} disabled={column.required} onchange={() => toggleColumn(column)} /> {column.label}</label>
+					<label><input type="checkbox" checked={settings.columns.includes(column.id)} disabled={column.required || (settings.columns.length === 1 && settings.columns.includes(column.id))} onchange={() => toggleColumn(column)} /> {column.label}</label>
 					{#if settings.columns.includes(column.id)}
 						<span class="move-buttons"><button type="button" aria-label={`Move ${column.label} left`} disabled={settings.columns.indexOf(column.id) === 0} onclick={() => move(column.id, -1)}>←</button><button type="button" aria-label={`Move ${column.label} right`} disabled={settings.columns.indexOf(column.id) === settings.columns.length - 1} onclick={() => move(column.id, 1)}>→</button></span>
 					{/if}

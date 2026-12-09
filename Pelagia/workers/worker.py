@@ -18,7 +18,7 @@ from ..storage.postgres import RefinementPublicationLeaseLost
 from ..services.context import AppContext
 from ..services.preset_ml_evidence import PresetMlEvidenceUnavailable
 from ..services.preset_ml_capacity import PresetMlCapacityWait
-from ..services.preset_recipe_execution import RecipeImplementationChangedError
+from ..services.preset_recipe_execution import InvalidRegisteredRecipeError
 from .common import mark_job_frame_stage_failed
 from .memory import available_memory
 from .progress import JobCancellationRequested, JobLeaseLost, JobPauseRequested
@@ -474,16 +474,13 @@ class Worker:
                         "Worker %s lost control before holding Oracle-dependent job %s.",
                         self.worker_id, job_id,
                     )
-            except RecipeImplementationChangedError as exc:
-                # A fingerprint mismatch is deterministic for this immutable
-                # job payload. Retrying would only consume its attempt budget;
-                # users must submit a newly planned preset operation instead.
+            except InvalidRegisteredRecipeError as exc:
                 failed = self._call_claim_aware(
                     self.context.repository.record_failure,
                     job["id"],
                     str(exc),
                     retryable=False,
-                    failure_category="implementation_changed",
+                    failure_category="invalid_recipe_data",
                     worker_id=self.worker_id,
                     lease_token=lease_token,
                 )
@@ -491,7 +488,7 @@ class Worker:
                     mark_job_frame_stage_failed(job, job_context)
                 if failed is None and lease_token:
                     get_core_logger("worker").warning(
-                        "Worker %s lost lease before recording implementation drift for job %s.",
+                        "Worker %s lost lease before recording invalid recipe data for job %s.",
                         self.worker_id,
                         job_id,
                     )

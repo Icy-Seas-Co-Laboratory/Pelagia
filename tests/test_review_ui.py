@@ -364,7 +364,12 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
                 ('{"completed":1,"total":100,"total_known":true,"unit":"frames","stage":"preprocess_frames","phase":"processing","current":{"frame_index":1},"message":"Applying preset Dashboard preset to frame 2","rate_sample":{"completed_delta":1,"elapsed_seconds":0.08}}', working["id"]),
             )
             connection.execute(
-                f"UPDATE {repository.schema}.processing_jobs SET result = %s::jsonb WHERE id = %s",
+                f"""UPDATE {repository.schema}.processing_jobs
+                    SET result = %s::jsonb,
+                        created_at = TIMESTAMPTZ '2026-12-09 18:00:00+00',
+                        started_at = TIMESTAMPTZ '2026-12-09 18:10:00+00',
+                        finished_at = TIMESTAMPTZ '2026-12-09 18:20:05+00'
+                    WHERE id = %s""",
                 ('{"warnings":["Container reported 5 source frames, but decoding produced 3; the decoded frame population was preserved."],"source_frame_count_reported":5,"source_frame_count_decoded":3}', warning["id"]),
             )
             connection.commit()

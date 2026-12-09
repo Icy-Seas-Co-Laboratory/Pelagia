@@ -31,6 +31,7 @@ export function normalizeTableSettings(
 			visible.splice(defaultIndex < 0 ? 0 : Math.min(defaultIndex, visible.length), 0, column.id);
 		}
 	}
+	if (!visible.length && columns.length) visible.push(columns[0].id);
 	const permittedSorts = new Set(sortOptions.map((option) => option.id));
 	const sort = permittedSorts.size && value?.sort && permittedSorts.has(value.sort) ? value.sort : defaults.sort;
 	return { columns: visible, sort, direction: value?.direction === 'asc' || value?.direction === 'desc' ? value.direction : defaults.direction };

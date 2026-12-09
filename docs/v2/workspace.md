@@ -833,8 +833,16 @@ records while preserving selection.
 inside the Process workspace. Assets, Presets and Job Queue share the Browse
 navigation. Include finished jobs to inspect completed/failed history, then Include
 archived jobs when needed. Permissions and job controls are identical to Status.
-Activity shows the job summary and any current worker message. Choose the
-**Progress** column header to sort by completion percentage. Unreported
+**All queue jobs** includes queued, active, and paused jobs. Use **Queued only**
+to see jobs that are waiting to be claimed. The queue shows how many jobs are
+loaded out of the matching total. **Load more jobs** appends the next page.
+The Activity column shows the job summary and any current worker message.
+The asset name has its own column. Show or hide either using the column menu.
+The inspector shows when the job was created and first claimed. **Time to
+finish** measures elapsed wall time from the first claim to the recorded
+finish, including any pauses or retries. **Total age** measures time from
+creation to finish for completed jobs and to the current time for active jobs.
+Choose the **Progress** column header to sort by completion percentage. Unreported
 percentages appear last in both directions. Active frame-based jobs show an
 estimated processing rate in frames per second when a fresh sample is available.
 
@@ -905,7 +913,12 @@ only the changed suffix. Reuse avoids AVI decoding but SHA verification still
 reads registered source bytes. Coverage, damaged-video warnings and fixed
 correction-window semantics remain attached. Legacy jobs without current
 implementation fingerprints stay visible but require a new run before reuse;
-there is no silent legacy blessing. Migration 0059 is applied; integrated ML,
+there is no silent legacy blessing. Workers validate each job against its saved
+preset revision and registered source. A deployment can resume a job from its
+completed checkpoints. New frames record their own implementation. A generation
+with mixed implementation provenance stays available in Review and is excluded
+from exact cross-job stage reuse.
+Migration 0059 is applied; integrated ML,
 browser, and local-service acceptance passed. These checks do not establish
 scientific-model quality, realistic-scale throughput, or full feature parity.
 

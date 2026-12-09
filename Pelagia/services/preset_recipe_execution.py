@@ -22,6 +22,7 @@ from ..processing.frame_preprocess import as_grayscale_array
 from ..processing.classification import CLASSIFICATION_CROP_POLICY
 from ..processing.ingest_analysis import bounded_source_identity, is_bounded_source_identity
 from ..processing.thumbhash import compute_thumbhash
+from ..processing.timing import measure_phase
 from ..processing.ingest import list_image_frame_files
 from ..processing.ingest_background import (
     finalize_mean_background,
@@ -33,6 +34,7 @@ from ..processing.memory_recipe import (
     memory_recipe_capabilities,
 )
 from ..storage.processing_recipe_products import ProcessingRecipeProductRepository
+from ..storage.processing_presets import ProcessingPresetRepository
 from ..utils.serialization import json_ready
 from .context import AppContext
 from .processing_recipe_io import _stage_products
@@ -51,8 +53,8 @@ FFPROBE_OUTPUT_LIMIT = 64 * 1024
 PACKET_FRAME_CODECS = frozenset({"mjpeg", "rawvideo"})
 
 
-class RecipeImplementationChangedError(RuntimeError):
-    """A queued recipe no longer matches its immutable implementation plan."""
+class InvalidRegisteredRecipeError(ValueError):
+    """A job's frozen recipe data fails validation."""
 
 
 def execution_support(settings: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -181,7 +183,8 @@ def _frames(
     if kind == "video":
         if expected and _stat(path) != expected["root"]:
             raise ValueError("Registered source changed between verification and decoding.")
-        capture = cv2.VideoCapture(str(path))
+        with measure_phase("source_open"):
+            capture = cv2.VideoCapture(str(path))
         evidence = diagnostics if diagnostics is not None else {}
         if not capture.isOpened():
             capture.release()
@@ -211,7 +214,8 @@ def _frames(
                 while True:
                     decoder_error: str | None = None
                     try:
-                        ok, image = capture.read()
+                        with measure_phase("source_read_decode"):
+                            ok, image = capture.read()
                     except cv2.error as exc:
                         ok, image = False, None
                         decoder_error = str(exc)
@@ -288,7 +292,8 @@ def _frames(
         for item, expected in zip(paths, stats):
             if _stat(item) != expected:
                 raise ValueError("Image-sequence source changed during execution.")
-            image = cv2.imread(str(item), cv2.IMREAD_UNCHANGED)
+            with measure_phase("source_read_decode"):
+                image = cv2.imread(str(item), cv2.IMREAD_UNCHANGED)
             if image is None:
                 raise ValueError(f"Source image cannot be decoded: {item.name}")
             if _stat(item) != expected:
@@ -610,22 +615,38 @@ def execute_registered_recipe(
         body.get("contract") != CONTRACT
         or str(asset["project_id"]) != project_id
         or str(asset["id"]) != str(job["asset_id"])
+        or str(asset["run_id"]) != str(job["run_id"])
+        or body["binding"] != asset_binding(asset)
     ):
-        raise ValueError("Recipe source scope does not match its job.")
+        raise InvalidRegisteredRecipeError("Frozen recipe source does not match its job.")
     snapshot = body["preset"]
+    revision = ProcessingPresetRepository(repository).get_revision(
+        snapshot["preset_revision_id"], project_id=project_id,
+    )
+    if revision is None or any(
+        snapshot.get(key) != revision[key]
+        for key in ("config_hash", "pipeline_version", "settings", "compatibility")
+    ):
+        raise InvalidRegisteredRecipeError("Frozen recipe data does not match its saved preset revision.")
     validate_asset(asset, snapshot)
     from ..processing.recipe_fingerprints import stage_operation_keys
 
-    stage_keys = stage_operation_keys(
+    stage_inputs = dict(
         source_binding=body["binding"], settings=snapshot["settings"],
         storage_policy=snapshot["storage_policy"],
         pipeline_version=snapshot.get("pipeline_version"),
     )
-    if snapshot.get("stage_fingerprints") is not None and snapshot["stage_fingerprints"] != stage_keys:
-        raise RecipeImplementationChangedError(
-            "Processing implementation changed after this job was planned; "
-            "submit a new preset operation."
-        )
+    stage_keys = stage_operation_keys(**stage_inputs)
+    reuse = body.get("reuse")
+    reuse_matches_implementation = True
+    if reuse:
+        planned_keys = reuse.get("stage_keys") or {}
+        implementation = planned_keys.get("implementation")
+        if not implementation or planned_keys != stage_operation_keys(
+            **stage_inputs, implementation_digest=implementation,
+        ):
+            raise InvalidRegisteredRecipeError("Frozen reuse inputs do not match the saved recipe data.")
+        reuse_matches_implementation = implementation == stage_keys["implementation"]
     current = repository.get_asset(str(asset["id"]), project_id=project_id)
     if (
         current is None
@@ -642,12 +663,12 @@ def execute_registered_recipe(
         control_poll_interval_s=0.25, update_summary=False,
     )
     progress.start("Verifying registered source for preset processing")
-    source_stat = _verify_source(
-        path, str(asset["kind"]), str(asset["checksum"]), progress.checkpoint
-    )
-    if source_revision(path, str(asset["kind"])) != source_stat:
-        raise ValueError("Registered source changed between verification and decoding.")
-    reuse = body.get("reuse")
+    with measure_phase("source_verify"):
+        source_stat = _verify_source(
+            path, str(asset["kind"]), str(asset["checksum"]), progress.checkpoint
+        )
+        if source_revision(path, str(asset["kind"])) != source_stat:
+            raise ValueError("Registered source changed between verification and decoding.")
     reuse_service = None
     if reuse:
         from .recipe_stage_reuse import RecipeStageReuseService
@@ -713,6 +734,7 @@ def execute_registered_recipe(
     ).hexdigest()
     frame_count = product_count = ml_observation_count = 0
     latest_checkpoint = None
+    uniform_stage_keys = reuse_matches_implementation
     review_projection = RecipeObservationProjectionService(repository)
     ml_handoff = _open_ml_handoff(
         context=context,
@@ -731,7 +753,7 @@ def execute_registered_recipe(
         return producer_progress.checkpoint(force=force)
 
     def produce_checkpoints():
-        nonlocal loaded_prefix, ml_observation_count
+        nonlocal loaded_prefix, ml_observation_count, uniform_stage_keys
         try:
             inputs = iter(frame_inputs)
             while True:
@@ -768,14 +790,15 @@ def execute_registered_recipe(
                         or recorded.get("settings") != settings
                         or prior.get("storage_policy") != policy.as_dict()
                         or recorded.get("decoded_array_sha256") != decoded_digest
-                        or (recorded.get("execution_input") or {}).get("decoder")
-                        != decoder
+                        or ((recorded.get("execution_input") or {}).get("decoder") or {}).get("payload_sha256")
+                        != decoder.get("payload_sha256")
                         or (recorded.get("source_revision") or {}).get("manifest_sha256")
                         != revision_digest
                     ):
                         raise ValueError(
                             "Recorded checkpoint differs from this job's frozen recipe/source binding."
                         )
+                    uniform_stage_keys = uniform_stage_keys and recorded.get("stage_fingerprints") == stage_keys
                     projected = review_projection.project_checkpoint(
                         project_id=project_id, checkpoint_id=prior["id"],
                         worker_id=str(job["_worker_id"]), lease_token=str(job["_lease_token"]),
@@ -888,7 +911,8 @@ def execute_registered_recipe(
                     "contract": CONTRACT,
                     "preset_revision_id": snapshot["preset_revision_id"],
                     "settings": settings,
-                    "stage_fingerprints": stage_keys,
+                    "stage_fingerprints": stage_keys if reuse_matches_implementation else None,
+                    "processing_implementation": stage_keys["implementation"],
                     "reused_from_checkpoint_id": str(prefix_checkpoint["id"]) if prefix_checkpoint else None,
                     "reused_through_stage": reuse["through_stage"] if reuse else None,
                     "source_binding": body["binding"],
@@ -1056,6 +1080,7 @@ def execute_registered_recipe(
             ),
             "product_count": product_count,
             "latest_checkpoint_id": latest_checkpoint,
+            "stage_fingerprints": stage_keys if uniform_stage_keys else None,
             "reused_stages": _reused_stages(reuse),
             "executed_stages": [stage for stage in ("preprocessing", "segmentation", "roi_refinement")
                                 if stage in settings and stage not in _reused_stages(reuse)

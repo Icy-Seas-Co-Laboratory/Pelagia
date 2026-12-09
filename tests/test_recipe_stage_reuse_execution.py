@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 
 from Pelagia.domain import PipelineStage
+from Pelagia.processing import recipe_fingerprints
 from Pelagia.services.preset_recipe_execution import queue_asset
 from Pelagia.services.recipe_stage_reuse import RecipeStageReuseService
 from Pelagia.services.processing_populations import ProcessingPopulationService
@@ -37,7 +38,10 @@ def _revision(env, preset, settings):
 
 
 @pytest.mark.parametrize('changed,expected', [('roi_refinement', 'segmentation'), ('segmentation', 'preprocessing')])
-def test_changed_suffix_reads_retained_prefix_without_decoding(postgres_repo, tmp_path, monkeypatch, changed, expected):
+@pytest.mark.parametrize('updated_worker', [False, True])
+def test_changed_suffix_reads_retained_prefix_without_decoding(
+    postgres_repo, tmp_path, monkeypatch, changed, expected, updated_worker,
+):
     env, preset = _setup(postgres_repo, tmp_path)
     first = _run(env, preset['current_revision']['id'])
     assert first['status'] == 'succeeded', first.get('error_message')
@@ -54,8 +58,17 @@ def test_changed_suffix_reads_retained_prefix_without_decoding(postgres_repo, tm
     monkeypatch.setattr('Pelagia.processing.memory_recipe.preprocess_frame_in_memory', forbidden)
     if expected == 'segmentation':
         monkeypatch.setattr('Pelagia.processing.memory_recipe.segment_frame_in_memory', forbidden)
-    second = _run(env, revision['id'])
+    snapshot = ProcessingPopulationService(postgres_repo)._preset_snapshot(env.project_id, str(revision['id']))
+    queued = queue_asset(env.context, project_id=env.project_id,
+                         asset=postgres_repo.get_asset(env.asset_id, project_id=env.project_id),
+                         snapshot=snapshot, request_id=str(uuid4()), actor={})
+    if updated_worker:
+        monkeypatch.setattr(recipe_fingerprints, 'processing_implementation_digest', lambda: 'a' * 64)
+    worker = Worker(env.context, default_handler_registry(), worker_id='suffix-worker')
+    assert worker.run_once(stages=[PipelineStage.SEGMENT]) == 1
+    second = postgres_repo.get_job(str(queued['id']), project_id=env.project_id)
     assert second['status'] == 'succeeded', second.get('error_message')
+    assert (second['result']['stage_fingerprints'] is None) == updated_worker
     reuse = second['payload']['registered_preset_recipe']['reuse']
     assert reuse['through_stage'] == expected
     assert changed in second['result']['executed_stages']

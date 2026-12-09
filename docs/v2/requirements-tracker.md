@@ -1024,6 +1024,7 @@ counts. The dev constraint was audited and validated after the additive migratio
 | Prefix reuse | PostgreSQL/worker tested | Refinement→segmentation and segmentation→preprocessing reuse; preprocessing change invalidates downstream; suffix-only persistence |
 | Source/warning integrity | focused-tested | No AVI decode on reuse, SHA reads source bytes; coverage and fixed-window warnings persist |
 | Legacy-result safety | implemented by policy | Old jobs remain visible but require one current fingerprinted run; no silent blessing |
+| Recipe execution across worker updates | implemented, PostgreSQL worker-tested | Validate frozen preset and source data. Resume saved checkpoints across deployments. Mixed implementations stay visible in Review and are excluded from exact cross-job reuse. |
 | Review inference-run context | implemented, API/browser tested | Explicit cohort context, complete-run default in focused scopes, friendly stage summaries, light/dark/narrow captures |
 | Scientific parity and scale | outstanding | No parity, million-row throughput or production-readiness claim |
 
@@ -1653,3 +1654,24 @@ list, with unreported percentages last in either direction.
 Preset jobs retain the preset and asset in their summary. Source verification
 and the current one-based frame are reported separately. Existing preset job
 titles are recovered from the frozen recipe when the queue reads them.
+
+The queue includes jobs with no worker claim. It shows the loaded count and
+the project total for the current queue scope. The Queued only view and the
+all-jobs view both retain server pagination and sorting.
+
+Activity and Asset are independently optional columns. The inspector reports
+creation, first claim, elapsed time to finish, and total age through finish or
+the current time.
+
+### Shared source read concurrency — December 9, 2026
+
+Preset results separate source verification, open, and decode timings.
+The source benchmark exercised up to 32 independent readers of distinct camera
+files on a single share from both the Mac and the wired Linux worker host.
+Whole-file preset throughput and simultaneous access from multiple hosts remain
+open. [Shared source benchmark](benchmarks/shared-source-reads-2026-12-09.md).
+
+A separate 32-worker prototype tested source read-ahead up to 128 MiB per worker
+while running correction, ROI processing, and encoding. It reduced total input
+wait across the sampled workers without a consistent throughput gain. Encoded
+products matched on repeated inputs. [Read-ahead benchmark](benchmarks/preset-read-ahead-2026-12-09.md).

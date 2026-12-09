@@ -9,15 +9,18 @@ import numpy as np
 import pytest
 
 from Pelagia.domain import PipelineStage
+from Pelagia.processing import recipe_fingerprints
 from Pelagia.services.preset_recipe_execution import _frames, centered_frames, queue_asset
 from Pelagia.services.processing_populations import ProcessingPopulationService
 from Pelagia.services.processing_presets import (
     ProcessingPresetService,
     PRESET_PIPELINE_VERSION,
 )
+from Pelagia.services.processing_readiness import ProcessingReadinessService
 from Pelagia.services.processing_queue import ProcessingSubmissionService
 from Pelagia.services.processing_recipe_io import read_recipe_product
 from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
+from Pelagia.storage.recipe_stage_reuse import RecipeStageReuseRepository
 from Pelagia.workers.registry import default_handler_registry
 from Pelagia.workers.worker import Worker
 from test_postgres import postgres_repo
@@ -368,6 +371,9 @@ def test_preset_population_executes_raw_video_with_frozen_settings_and_keeps_pri
     job = postgres_repo.get_job(job_id, project_id=env.project_id)
     assert job["status"] == "succeeded", job.get("error_message")
     assert job["result"]["frame_count"] == 5
+    phase_counts = job["result"]["timings"]["phase_counts"]
+    assert phase_counts["source_verify"] == phase_counts["source_open"] == 1
+    assert phase_counts["source_read_decode"] == 6  # Five frames and the EOF read.
     assert job["summary"] == f"Apply Streaming fixture to {job['payload']['registered_preset_recipe']['asset']['filename']}"
     progress = [event["payload"]["progress"] for event in postgres_repo.list_job_events(
         project_id=env.project_id, job_id=job_id, ascending=True,
@@ -579,7 +585,116 @@ def test_bounded_sequence_identity_has_one_asset_wide_read_budget_and_folds_all_
     assert bounded_source_identity(source, "image_sequence") != initial
 
 
-def test_recipe_fingerprint_drift_is_a_nonretryable_implementation_change(
+@pytest.mark.parametrize("previous_failure", [False, True])
+def test_recipe_runs_after_worker_update_with_unchanged_job_payload(
+    postgres_repo, tmp_path, monkeypatch, previous_failure,
+):
+    env, preset = _setup(postgres_repo, tmp_path)
+    snapshot = ProcessingPopulationService(postgres_repo)._preset_snapshot(
+        env.project_id, str(preset["current_revision"]["id"]),
+    )
+    asset = postgres_repo.get_asset(env.asset_id, project_id=env.project_id)
+    worker = Worker(env.context, default_handler_registry(), worker_id="changed-worker-test")
+    with monkeypatch.context() as old_build:
+        old_build.setattr(recipe_fingerprints, "processing_implementation_digest", lambda: "a" * 64)
+        job = queue_asset(
+            env.context, project_id=env.project_id, asset=asset, snapshot=snapshot,
+            request_id=str(uuid4()), actor={},
+        )
+    job_id = str(job["id"])
+    planned = job["payload"]["registered_preset_recipe"]
+    if previous_failure:
+        postgres_repo.record_failure(job_id, "Implementation changed", retryable=False,
+                                     failure_category="implementation_changed")
+        assert postgres_repo.retry_job(job_id, project_id=env.project_id)["status"] == "queued"
+
+    assert worker.run_once(stages=[PipelineStage.SEGMENT]) == 1
+    completed = postgres_repo.get_job(job_id, project_id=env.project_id)
+    assert completed["status"] == "succeeded", completed.get("error_message")
+    assert completed["payload"] == job["payload"]
+    current_keys = recipe_fingerprints.stage_operation_keys(
+        source_binding=planned["binding"], settings=snapshot["settings"],
+        storage_policy=snapshot["storage_policy"], pipeline_version=snapshot["pipeline_version"],
+    )
+    products = ProcessingRecipeProductRepository(postgres_repo)
+    saved = products.list_checkpoints(
+        job_id, project_id=env.project_id,
+    )
+    assert len(saved) == 5
+    for item in saved:
+        checkpoint = products.get(item["id"], project_id=env.project_id)
+        assert checkpoint["result_metadata"]["stage_fingerprints"] == current_keys
+    reuse = RecipeStageReuseRepository(postgres_repo).find_longest_prefix(
+        project_id=env.project_id, asset_id=env.asset_id, source_key=current_keys["source"],
+        requested_keys=current_keys,
+    )
+    assert str(reuse["producer_job_id"]) == job_id
+    [assessment] = ProcessingReadinessService(postgres_repo).assess(
+        project_id=env.project_id, asset_ids=[env.asset_id], preset_revision_id=snapshot["preset_revision_id"],
+    )["items"]
+    assert assessment["ready"]
+
+
+def test_recipe_resumes_after_update_and_keeps_saved_checkpoints(postgres_repo, tmp_path, monkeypatch):
+    env, preset = _setup(postgres_repo, tmp_path)
+    snapshot = ProcessingPopulationService(postgres_repo)._preset_snapshot(
+        env.project_id, str(preset["current_revision"]["id"]),
+    )
+    worker = Worker(env.context, default_handler_registry(), worker_id="partly-processed-test")
+    publish = ProcessingRecipeProductRepository.publish
+
+    def interrupt_after_first_frame(self, **kwargs):
+        if kwargs["unit_key"] != "source-frame:0":
+            raise ValueError("Simulated interruption after frame 1")
+        return publish(self, **kwargs)
+
+    with monkeypatch.context() as old_build:
+        old_build.setattr(recipe_fingerprints, "processing_implementation_digest", lambda: "a" * 64)
+        old_build.setattr(ProcessingRecipeProductRepository, "publish", interrupt_after_first_frame)
+        old_build.setattr(cv2, "__version__", "previous-worker-version")
+        job = queue_asset(
+            env.context, project_id=env.project_id,
+            asset=postgres_repo.get_asset(env.asset_id, project_id=env.project_id),
+            snapshot=snapshot, request_id=str(uuid4()), actor={},
+        )
+        assert worker.run_once(stages=[PipelineStage.SEGMENT]) == 1
+
+    job_id = str(job["id"])
+    products = ProcessingRecipeProductRepository(postgres_repo)
+    checkpoints = products.list_checkpoints(job_id, project_id=env.project_id)
+    assert len(checkpoints) == 1
+    if postgres_repo.get_job(job_id, project_id=env.project_id)["status"] == "queued":
+        postgres_repo.record_failure(job_id, "Stop retries", retryable=False)
+    assert postgres_repo.retry_job(job_id, project_id=env.project_id)["status"] == "queued"
+    assert worker.run_once(stages=[PipelineStage.SEGMENT]) == 1
+
+    completed = postgres_repo.get_job(job_id, project_id=env.project_id)
+    assert completed["status"] == "succeeded", completed.get("error_message")
+    assert completed["payload"] == job["payload"]
+    assert completed["result"]["frame_count"] == 5
+    saved = products.list_checkpoints(job_id, project_id=env.project_id)
+    assert len(saved) == 5
+    assert saved[:1] == checkpoints
+    first, last = [products.get(item["id"], project_id=env.project_id) for item in (saved[0], saved[-1])]
+    assert first["result_metadata"]["execution_input"]["decoder"]["version"] == "previous-worker-version"
+    assert last["result_metadata"]["execution_input"]["decoder"]["version"] == cv2.__version__
+    assert first["result_metadata"]["stage_fingerprints"]["implementation"] == "a" * 64
+    keys = last["result_metadata"]["stage_fingerprints"]
+    assert keys["implementation"] == recipe_fingerprints.processing_implementation_digest()
+    reuse = RecipeStageReuseRepository(postgres_repo).find_longest_prefix(
+        project_id=env.project_id, asset_id=env.asset_id, source_key=keys["source"], requested_keys=keys,
+    )
+    assert reuse is None
+    assert completed["result"]["stage_fingerprints"] is None
+    readiness = ProcessingReadinessService(postgres_repo)
+    scope = {"project_id": env.project_id, "asset_ids": [env.asset_id]}
+    assert readiness.assess(**scope)["items"][0]["ready"]
+    with monkeypatch.context() as old_build:
+        old_build.setattr(recipe_fingerprints, "processing_implementation_digest", lambda: "a" * 64)
+        assert not readiness.assess(**scope, preset_revision_id=snapshot["preset_revision_id"])["items"][0]["ready"]
+
+
+def test_recipe_with_invalid_frozen_preset_data_is_rejected(
     postgres_repo, tmp_path,
 ):
     env, preset = _setup(postgres_repo, tmp_path)
@@ -599,8 +714,8 @@ def test_recipe_fingerprint_drift_is_a_nonretryable_implementation_change(
             f"""UPDATE {postgres_repo.schema}.processing_jobs
                 SET payload=jsonb_set(
                     payload,
-                    '{{registered_preset_recipe,preset,stage_fingerprints,roi_refinement}}',
-                    '"drifted-implementation"'::jsonb
+                    '{{registered_preset_recipe,preset,settings,preprocessing,correction_mode}}',
+                    '"mean_background"'::jsonb
                 )
                 WHERE id=%s AND project_id=%s""",
             (job["id"], env.project_id),
@@ -608,13 +723,13 @@ def test_recipe_fingerprint_drift_is_a_nonretryable_implementation_change(
         connection.commit()
 
     assert Worker(
-        env.context, default_handler_registry(), worker_id="fingerprint-drift-test",
+        env.context, default_handler_registry(), worker_id="invalid-recipe-test",
     ).run_once(stages=[PipelineStage.SEGMENT]) == 1
     failed = postgres_repo.get_job(str(job["id"]), project_id=env.project_id)
     assert failed["status"] == "failed"
-    assert failed["failure_category"] == "implementation_changed"
+    assert failed["failure_category"] == "invalid_recipe_data"
     assert failed["attempt_count"] == 1
-    assert "implementation changed" in failed["error_message"].lower()
+    assert "does not match its saved preset revision" in failed["error_message"]
 
 
 def test_sequence_decoder_uses_verified_member_revisions(tmp_path):

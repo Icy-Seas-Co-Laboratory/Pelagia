@@ -34,11 +34,12 @@ class DashboardAssetConflict(ValueError):
     """A requested asset metadata transition is not valid for its durable state."""
 
 
-# Older preset workers overwrote the job summary with transient progress text.
-# Recover the original activity title from the frozen recipe for those rows.
+# Recipe and preparation activity labels omit the separately displayed asset.
+# The frozen recipe also recovers the preset name from older progress summaries.
 _JOB_ACTIVITY_SUMMARY = """COALESCE(
-    'Apply ' || NULLIF(payload #>> '{registered_preset_recipe,preset,name}', '') ||
-    ' to ' || NULLIF(payload #>> '{registered_preset_recipe,asset,filename}', ''),
+    'Apply ' || NULLIF(payload #>> '{registered_preset_recipe,preset,name}', ''),
+    CASE WHEN payload->>'preparation_pipeline' = 'full_frame_extract_segment_v1'
+         THEN 'Prepare registered source' END,
     summary
 )"""
 

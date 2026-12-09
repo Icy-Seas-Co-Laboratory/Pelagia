@@ -42,9 +42,7 @@ class ProcessingReadinessService:
         cohorts = {str(row["asset_id"]): row for row in self.storage.cohorts(project_id=project_id, requests=requests)}
         active_requests = []
         for row in requests:
-            recorded_recipe = (cohorts.get(row["asset_id"]) or {}).get("recipe") or {}
-            recorded_preset = recorded_recipe.get("preset") or {}
-            keys = row["keys"] or recorded_preset.get("stage_fingerprints")
+            keys = row["keys"] or (cohorts.get(row["asset_id"]) or {}).get("stage_fingerprints")
             active_requests.append({"asset_id": row["asset_id"], "keys": keys if keys and keys.get("roi_refinement") else None})
         active = {str(row["asset_id"]): row for row in self.storage.activity(project_id=project_id, requests=active_requests)}
         histories: dict[str, list[dict[str, Any]]] = {}
@@ -90,7 +88,7 @@ class ProcessingReadinessService:
             depth = int(cohort.get("match_depth") or 0) if snapshot else (3 if recipe else 0)
             pending = active.get(identifier)
             target_keys = requested_keys[identifier]
-            cohort_keys = target_keys or recorded.get("stage_fingerprints")
+            cohort_keys = target_keys or cohort.get("stage_fingerprints")
             if pending and cohort_keys and cohort_keys.get("roi_refinement") and (pending.get("keys") or {}).get("roi_refinement") != cohort_keys["roi_refinement"]:
                 pending = None
             pending_ml_matches = bool(pending) and bool((settings.get("ml_evidence") or {}).get("enabled")) and (

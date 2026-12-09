@@ -114,8 +114,9 @@ class RecipeStageReuseRepository:
                       ON prior.consumer_job_id=evidence_job.id AND prior.project_id=evidence_job.project_id
                     WHERE run.project_id=%s AND run.status='complete'
                       AND evidence_job.status='succeeded'
-                      AND evidence_job.payload->'registered_preset_recipe'->'preset'
-                          ->'stage_fingerprints'->>'ml_evidence'=%s
+                      AND COALESCE(evidence_job.result->'stage_fingerprints'->>'ml_evidence',
+                          evidence_job.payload->'registered_preset_recipe'->'preset'
+                          ->'stage_fingerprints'->>'ml_evidence')=%s
                       AND (
                         evidence_job.id=%s OR
                         (prior.producer_job_id=%s AND prior.generation_id=%s)
@@ -165,8 +166,9 @@ class RecipeStageReuseRepository:
                                  AND prior.project_id=evidence_job.project_id
                                 WHERE run.id=%s AND run.project_id=%s AND run.status='complete'
                                   AND evidence_job.status='succeeded'
-                                  AND evidence_job.payload->'registered_preset_recipe'->'preset'
-                                      ->'stage_fingerprints'->>'ml_evidence'=%s
+                                  AND COALESCE(evidence_job.result->'stage_fingerprints'->>'ml_evidence',
+                                      evidence_job.payload->'registered_preset_recipe'->'preset'
+                                      ->'stage_fingerprints'->>'ml_evidence')=%s
                                   AND (evidence_job.id=%s OR (
                                     prior.producer_job_id=%s AND prior.generation_id=%s
                                   ))""",

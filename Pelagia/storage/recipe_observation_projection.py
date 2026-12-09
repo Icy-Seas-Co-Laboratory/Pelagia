@@ -388,16 +388,13 @@ class RecipeObservationProjectionRepository:
         )
         body = dict((job.get("payload") or {}).get("registered_preset_recipe") or {})
         snapshot = dict(body.get("preset") or {})
-        stage_keys = dict(snapshot.get("stage_fingerprints") or {})
-        if {"source", "roi_refinement"}.issubset(stage_keys):
-            if any(
-                dict((row.get("result_metadata") or {}).get("stage_fingerprints") or {})
-                != stage_keys
-                for row in checkpoints
-            ):
-                raise RecipeObservationProjectionError(
-                    "Recipe checkpoint stage fingerprints differ from the frozen job snapshot."
-                )
+        stage_keys = dict((checkpoints[0]["result_metadata"] or {}).get("stage_fingerprints") or {})
+        # A resumed generation can span deployments. Review accepts the complete
+        # population, while cross-job reuse requires uniform recorded provenance.
+        if snapshot.get("stage_fingerprints") and {"source", "roi_refinement"}.issubset(stage_keys) and all(
+            (row["result_metadata"] or {}).get("stage_fingerprints") == stage_keys
+            for row in checkpoints
+        ):
             RecipeStageReuseRepository(self.repository).index_completed_job_in_transaction(
                 cursor, job, stage_keys=stage_keys,
                 source_binding=dict(body.get("binding") or {}),

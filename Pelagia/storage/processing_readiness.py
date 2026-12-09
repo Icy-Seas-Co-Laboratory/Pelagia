@@ -28,7 +28,9 @@ class ProcessingReadinessRepository:
     def cohorts(self, *, project_id: str, requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # One query for the visible page. Compare computation identities rather
         # than names/revision numbers when a target recipe is selected.
-        keys = "job.payload #> '{registered_preset_recipe,preset,stage_fingerprints}'"
+        keys = """(CASE WHEN job.status='succeeded' AND job.result ? 'stage_fingerprints'
+            THEN NULLIF(job.result->'stage_fingerprints', 'null'::jsonb)
+            ELSE job.payload #> '{registered_preset_recipe,preset,stage_fingerprints}' END)"""
         depth = f"""CASE WHEN requested.keys IS NULL AND job.id=requested.preferred_job_id THEN 4
             WHEN {keys}->>'roi_refinement'=requested.keys->>'roi_refinement' THEN 3
             WHEN {keys}->>'segmentation'=requested.keys->>'segmentation' THEN 2
@@ -42,7 +44,7 @@ class ProcessingReadinessRepository:
                 FROM requested LEFT JOIN LATERAL (
                     SELECT job.id AS job_id, job.status::text AS job_status,
                         job.payload->'registered_preset_recipe' AS recipe, job.progress, job.result,
-                        {depth} AS match_depth
+                        {keys} AS stage_fingerprints, {depth} AS match_depth
                     FROM {self.schema}.processing_jobs job
                     WHERE job.project_id=%s AND job.asset_id=requested.asset_id
                       AND (job.payload ? 'registered_preset_recipe' OR job.id=requested.preferred_job_id)

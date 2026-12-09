@@ -70,12 +70,12 @@ test('Process Job Queue shares inspection, history and all three selection views
 	if (fixtureJobs.working) {
 		const working = table.locator(`tr[data-job-id="${fixtureJobs.working}"]`);
 		await expect(working).toContainText('≈ 12.5 frames/s');
-		await expect(working).toContainText('Apply Dashboard preset to');
+		await expect(working.getByRole('button', { name: 'Apply Dashboard preset', exact: true })).toBeVisible();
 		await expect(working).toContainText('Applying preset Dashboard preset to frame 2');
 		await working.click();
 		const details = page.getByRole('region', { name: 'Job inspector' });
 		await expect(details).toContainText('≈ 12.5 frames/s');
-		await expect(details).toContainText('Apply Dashboard preset to');
+		await expect(details.getByRole('heading', { name: 'Apply Dashboard preset', exact: true })).toBeVisible();
 		await expect(details).toContainText('Applying preset Dashboard preset to frame 2');
 		const durable = details.locator('details').filter({ has: page.getByText('Durable job record', { exact: true }) });
 		await durable.locator('summary').click();
@@ -207,6 +207,93 @@ test('Job Queue sorts by progress and displays rates only for active frame work'
 	await expect(inspector).not.toContainText('Processing rate');
 });
 
+test('Job Queue lists every queued job before workers claim them', async ({ page }) => {
+	const encoded = process.env.PELAGIA_REVIEW_DASHBOARD_JOBS;
+	test.skip(!encoded || process.env.PELAGIA_REVIEW_QUEUE_FAILURES === '1', 'Requires the standard dashboard queue fixture.');
+	const { queued, working } = JSON.parse(encoded!) as { queued: string[]; working: string };
+	await signIn(page);
+	await page.goto(`/projects/${project}/process/queue`);
+	const table = page.getByRole('table', { name: 'Queue activity', exact: true });
+	const rows = table.locator('tbody tr[data-job-id]');
+	const scope = page.getByRole('combobox', { name: 'Show', exact: true });
+	const loadMore = page.getByRole('button', { name: 'Load more jobs', exact: true });
+	await expect(scope).toHaveValue('all');
+	await expect(page.getByRole('heading', { name: 'Queue 50 of 53 jobs shown' })).toBeVisible();
+	await expect(table.locator(`tr[data-job-id="${working}"]`)).toBeVisible();
+	await loadMore.click();
+	await expect(page.getByRole('heading', { name: 'Queue 53 of 53 jobs shown' })).toBeVisible();
+	expect(new Set(await rows.evaluateAll((items) => items.map((item) => item.dataset.jobId)))).toEqual(new Set([...queued, working]));
+
+	await scope.selectOption('queued');
+	await expect(page.getByRole('heading', { name: 'Queued jobs 50 of 52 jobs shown' })).toBeVisible();
+	await expect(table.locator(`tr[data-job-id="${working}"]`)).toHaveCount(0);
+	await loadMore.click();
+	await expect(page.getByRole('heading', { name: 'Queued jobs 52 of 52 jobs shown' })).toBeVisible();
+	expect(new Set(await rows.evaluateAll((items) => items.map((item) => item.dataset.jobId)))).toEqual(new Set(queued));
+	await expect(table.locator(`tr[data-job-id="${queued[0]}"]`)).toContainText('Waiting');
+
+	await page.setViewportSize({ width: 390, height: 820 });
+	await theme(page, 'dark');
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'process-queue-waiting-dark-390x820');
+	await scope.selectOption('all');
+	await expect(page.getByRole('heading', { name: 'Queue 50 of 53 jobs shown' })).toBeVisible();
+	await expect(table.locator(`tr[data-job-id="${working}"]`)).toBeVisible();
+});
+
+test('Job Queue activity and asset columns are optional and the inspector shows job timing', async ({ page }) => {
+	const encoded = process.env.PELAGIA_REVIEW_DASHBOARD_JOBS;
+	test.skip(!encoded, 'Requires the dashboard fixture.');
+	const { queued, warning, working } = JSON.parse(encoded!) as { queued: string[]; warning: string; working: string };
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	await page.goto(`/projects/${project}/process/queue`);
+	const table = page.getByRole('table', { name: 'Queue activity', exact: true });
+	const inspector = page.getByRole('region', { name: 'Job inspector', exact: true });
+	const row = (id: string) => table.locator(`tr[data-job-id="${id}"]`);
+	const field = (label: string) => inspector.getByText(label, { exact: true }).locator('..').locator('dd');
+	const workingRow = row(working);
+	await expect(workingRow.getByRole('button', { name: 'Apply Dashboard preset', exact: true })).toBeVisible();
+	await workingRow.click();
+	const asset = await field('Asset').innerText();
+	await expect(workingRow.getByRole('cell').first()).not.toContainText(asset);
+	await expect(workingRow.getByRole('cell', { name: asset, exact: true })).toBeVisible();
+
+	const columns = page.getByRole('button', { name: 'Configure table columns', exact: true });
+	await columns.click();
+	await page.getByRole('checkbox', { name: 'Activity', exact: true }).uncheck();
+	await page.getByRole('checkbox', { name: 'Asset', exact: true }).uncheck();
+	await page.keyboard.press('Escape');
+	await expect(table.getByRole('columnheader', { name: /^Activity/ })).toHaveCount(0);
+	await expect(table.getByRole('columnheader', { name: /^Asset/ })).toHaveCount(0);
+	await page.reload();
+	await expect(table.getByRole('columnheader', { name: /^Activity/ })).toHaveCount(0);
+	await expect(table.getByRole('columnheader', { name: /^Asset/ })).toHaveCount(0);
+
+	await row(queued.at(-1)!).getByRole('button', { name: /^Inspect job/ }).press('Enter');
+	await expect(field('Created')).not.toHaveText('—');
+	await expect(field('First claimed')).toHaveText('Not claimed');
+	await expect(field('Time to finish')).toHaveText('—');
+	await expect(field('Total age')).toHaveText(/\d+[dhms]/);
+
+	await page.getByRole('checkbox', { name: 'Include finished jobs', exact: true }).check();
+	await row(warning).getByRole('button', { name: /^Inspect job/ }).press('Enter');
+	const [createdAt, claimedAt] = await page.evaluate(() => [
+		new Date('2026-12-09T18:00:00Z').toLocaleString(), new Date('2026-12-09T18:10:00Z').toLocaleString(),
+	]);
+	await expect(field('Created')).toHaveText(createdAt);
+	await expect(field('First claimed')).toHaveText(claimedAt);
+	await expect(field('Time to finish')).toHaveText('10m 5s');
+	await expect(field('Total age')).toHaveText('20m 5s');
+	await capture(page, 'process-queue-timing-light-1440x900');
+	await theme(page, 'dark');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await page.getByRole('button', { name: 'Show inspector', exact: true }).click();
+	await expect(field('Total age')).toHaveText('20m 5s');
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'process-queue-timing-dark-390x820');
+});
+
 test('Status is the project landing workspace with bounded activity and progress views', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await signIn(page);
@@ -314,7 +401,7 @@ test('Status controls real queued jobs and preserves archived history', async ({
 	await expect(page.getByText('2 paused; 0 worker pauses requested.', { exact: true })).toBeVisible();
 	await selected.getByRole('button', { name: 'Resume selected', exact: true }).click();
 	await expect(page.getByText('2 jobs resumed.', { exact: true })).toBeVisible();
-	await page.getByRole('button', { name: 'Load next activity page', exact: true }).click();
+	await page.getByRole('button', { name: 'Load more jobs', exact: true }).click();
 	await expect(table.locator('tbody tr[data-job-id]')).toHaveCount(process.env.PELAGIA_REVIEW_QUEUE_FAILURES === '1' ? 56 : 53);
 	await expect(page.getByText(/Automatic refresh is held while additional pages/)).toBeVisible();
 	await expect(selected).toContainText('2 selected');

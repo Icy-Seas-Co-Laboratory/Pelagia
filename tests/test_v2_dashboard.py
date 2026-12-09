@@ -590,11 +590,11 @@ def test_dashboard_recovers_the_preset_activity_title_from_an_older_job(postgres
     response = client.get("/v2/dashboard/activities?sort=summary&direction=asc", headers=headers)
     assert response.status_code == 200, response.text
     assert [item["summary"] for item in response.json()["items"]] == [
-        "Apply Survey preset to sample.avi", "Export samples",
+        "Apply Survey preset", "Export samples",
     ]
     detail = client.get(f"/v2/dashboard/jobs/{job['id']}", headers=headers)
     assert detail.status_code == 200, detail.text
-    assert detail.json()["job"]["summary"] == "Apply Survey preset to sample.avi"
+    assert detail.json()["job"]["summary"] == "Apply Survey preset"
 
 
 def test_dashboard_activity_sort_is_global_and_cursor_is_bound_to_order(postgres_repo):

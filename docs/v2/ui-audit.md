@@ -2129,3 +2129,11 @@ Preset jobs preserve their activity title as progress changes from source
 verification to a one-based frame number. The queue reconstructs the title
 from the frozen recipe for older jobs that stored verification text as their
 summary.
+
+The queue shows the matching job total and exposes a Queued only view for
+unclaimed jobs. Chromium retrieved all 52 unclaimed jobs across two pages,
+checked the same IDs in the combined view, and verified the narrow layout.
+
+Chromium verified independent Activity and Asset column preferences, keyboard
+inspection with both columns hidden, and job timing for queued and completed
+records. Reviewed desktop light and narrow dark captures.
