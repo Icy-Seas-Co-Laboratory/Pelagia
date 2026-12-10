@@ -30,11 +30,19 @@
 	type OracleRecovery = { dependency: 'oracle_builder'; processing_open?: boolean; waiting: number; manual_retry_eligible: number; total_recoverable: number; retried?: number; auto_recovery: { enabled: boolean; poll_seconds: number } };
 	type Inspection = { job: Job; events: Record<string, unknown>[]; next_event_after_id: number | null };
 	type Action = 'pause' | 'resume' | 'retry' | 'stop' | 'archive' | 'unarchive';
+	type JobScope = 'all' | 'queued' | 'history' | 'hide-completed' | 'completed';
 	let { context = 'status' }: { context?: 'status' | 'process' } = $props();
 	const processContext = $derived(context === 'process');
 	const workspace = getWorkspace();
 	const coreStages = ['preprocessing', 'segmentation', 'roi_refinement'];
 	const queueStatuses = ['queued', 'leased', 'working', 'paused'];
+	const statusesByScope: Record<JobScope, string[]> = {
+		all: queueStatuses,
+		queued: ['queued'],
+		history: [],
+		'hide-completed': [...queueStatuses, 'failed', 'cancelled', 'dead_lettered'],
+		completed: ['succeeded'],
+	};
 	const terminal = new Set(['succeeded', 'failed', 'cancelled', 'dead_lettered']);
 	const jobColumns: TableColumn[] = [{ id: 'summary', label: 'Activity' }, { id: 'status', label: 'Status' }, { id: 'asset', label: 'Asset' }, { id: 'progress', label: 'Progress' }, { id: 'updated', label: 'Updated' }];
 	const jobSortOptions = jobColumns.map(({ id, label }) => ({ id, label }));
@@ -42,7 +50,8 @@
 	let progressTable = $state<TableSettings>({ columns: ['name', 'count', 'collection', 'production', ...coreStages.map((stage) => `stage:${stage}`)], sort: 'name', direction: 'asc' });
 	let jobsTable = $state<TableSettings>({ columns: ['summary', 'status', 'asset', 'progress', 'updated'], sort: 'updated', direction: 'desc' });
 	let view = $state<'activity' | 'assets' | 'collections' | 'queue' | 'health'>(untrack(() => context === 'process' ? 'queue' : 'activity'));
-	let queuedOnly = $state(false);
+	let jobScope = $state<JobScope>(untrack(() => context === 'process' ? 'all' : 'history'));
+	const queuedOnly = $derived(jobScope === 'queued');
 	let displayView = $state<'list' | 'thumbnail' | 'filmstrip'>('list');
 	let search = $state('');
 	let includeArchived = $state(false);
@@ -69,6 +78,12 @@
 	let actionMessage = $state('');
 	let actionError = $state('');
 	let actionBusy = $state(false);
+	let stoppedDialog = $state<HTMLDialogElement>();
+	let stoppedJobs = $state<Job[]>([]);
+	let stoppedSelection = $state<string[]>([]);
+	let stoppedCursor = $state<string | null>(null);
+	let stoppedLoading = $state(false);
+	let stoppedError = $state('');
 	let recoveryBusy = $state(false);
 	let selectedJobIds = $state<string[]>([]);
 	let jobAnchor = $state<string | null>(null);
@@ -77,6 +92,7 @@
 	let dismissedNotices = $state<string[]>([]);
 	let refreshRequest: AbortController | null = null;
 	let actionRequest: AbortController | null = null;
+	let stoppedRequest: AbortController | null = null;
 	let searchTimer: ReturnType<typeof setTimeout> | undefined;
 	const isJob = (value: Job | ProgressItem | null): value is Job => Boolean(value && 'status' in value);
 	const canWrite = $derived(['editor', 'manager', 'admin'].includes(workspace.project?.role ?? ''));
@@ -276,7 +292,7 @@
 	function activityUrl(cursor: string | null): `/${string}` {
 		const params = new URLSearchParams({ limit: '50', include_archived: String(view === 'activity' && includeArchived), sort: jobsTable.sort, direction: jobsTable.direction });
 		if (cursor) params.set('cursor', cursor);
-		if (view === 'queue') for (const status of queuedOnly ? ['queued'] : queueStatuses) params.append('status', status);
+		for (const status of statusesByScope[jobScope]) params.append('status', status);
 		return `/v2/dashboard/activities?${params}`;
 	}
 	function progressUrl(cursor: string | null): `/${string}` {
@@ -340,13 +356,14 @@
 	function poll() { if (!document.hidden && !loading && !storageLoading && !actionBusy && loadedPages === 1) void refresh(); }
 	$effect(() => {
 		const client = workspace.client, projectId = workspace.project?.id, userId = workspace.user?.id;
+		untrack(() => stoppedDialog?.close());
 		try { dismissedNotices = JSON.parse(localStorage.getItem(noticeStorageKey()) ?? '[]'); } catch { dismissedNotices = []; }
-		untrack(() => { if (searchTimer) clearTimeout(searchTimer); search = ''; includeArchived = false; queuedOnly = false; refreshRequest?.abort(); actionRequest?.abort(); overview = null; storageHealth = null; storageLoading = false; storageError = ''; oracleRecovery = null; recoveryError = ''; activities = null; progress = null; focused = null; jobDetail = null; jobEvents = []; nextEventAfterId = null; selectedJobIds = []; jobAnchor = null; selectedProgressIds = []; progressAnchor = null; error = ''; actionError = ''; actionMessage = ''; actionBusy = false; recoveryBusy = false; loading = false; loadedPages = 1; if (client && projectId) void refresh(); });
+		untrack(() => { if (searchTimer) clearTimeout(searchTimer); search = ''; includeArchived = false; jobScope = view === 'queue' ? 'all' : 'history'; refreshRequest?.abort(); actionRequest?.abort(); overview = null; storageHealth = null; storageLoading = false; storageError = ''; oracleRecovery = null; recoveryError = ''; activities = null; progress = null; focused = null; jobDetail = null; jobEvents = []; nextEventAfterId = null; selectedJobIds = []; jobAnchor = null; selectedProgressIds = []; progressAnchor = null; error = ''; actionError = ''; actionMessage = ''; actionBusy = false; recoveryBusy = false; loading = false; loadedPages = 1; if (client && projectId) void refresh(); });
 		const timer = window.setInterval(() => untrack(poll), 15_000);
 		const visible = () => untrack(poll);
 		document.addEventListener('visibilitychange', visible);
 		void userId;
-		return () => { refreshRequest?.abort(); actionRequest?.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
+		return () => { refreshRequest?.abort(); actionRequest?.abort(); stoppedRequest?.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
 	});
 	$effect(() => {
 		const key = inspectionKey, client = workspace.client, projectId = workspace.project?.id;
@@ -395,7 +412,9 @@
 					for (const outcome of outcomes) if (outcome.status === 'fulfilled') succeeded += 1; else failed.push(outcome.reason instanceof Error ? outcome.reason.message : 'Job action failed');
 				}
 				if (!current()) return;
-				actionMessage = `${succeeded}/${ids.length} ${action} actions recorded.`;
+				actionMessage = action === 'retry'
+					? `${succeeded} of ${ids.length} jobs queued for retry.`
+					: `${succeeded}/${ids.length} ${action} actions recorded.`;
 				if (failed.length) actionError = `${failed.length} actions failed: ${[...new Set(failed)].join('; ')}`;
 			}
 			await refresh();
@@ -407,6 +426,52 @@
 		finally { if (current()) actionBusy = false; }
 	}
 	function jobAction(action: Action) { if (focusedJob) void applyAction(action, [focusedJob.id]); }
+	async function loadStoppedJobs(more = false) {
+		const client = workspace.client;
+		if (!client || !stoppedDialog?.open || (more && !stoppedCursor)) return;
+		stoppedRequest?.abort();
+		const control = stoppedRequest = new AbortController();
+		const signal = AbortSignal.any([control.signal, workspace.signal]);
+		const current = () => !signal.aborted && workspace.client === client;
+		const params = new URLSearchParams({ limit: '50', include_archived: 'false' });
+		params.append('status', 'failed');
+		params.append('status', 'dead_lettered');
+		if (more && stoppedCursor) params.set('cursor', stoppedCursor);
+		stoppedLoading = true;
+		stoppedError = '';
+		try {
+			const result = await client.request<ResultPage<Job>>(`/v2/dashboard/activities?${params}`, { signal, cache: 'no-store' });
+			if (!current()) return;
+			const jobs = new Map((more ? stoppedJobs : []).map((job) => [job.id, job]));
+			for (const job of result.items) jobs.set(job.id, job);
+			stoppedJobs = [...jobs.values()];
+			stoppedSelection = stoppedSelection.filter((id) => jobs.has(id));
+			stoppedCursor = result.next_cursor ?? null;
+		} catch (reason) {
+			if (current()) stoppedError = reason instanceof Error ? reason.message : 'Stopped jobs are unavailable.';
+		} finally {
+			if (current()) stoppedLoading = false;
+		}
+	}
+	function openStoppedJobs() {
+		if (!stoppedDialog || actionBusy) return;
+		stoppedJobs = [];
+		stoppedSelection = [];
+		stoppedCursor = null;
+		actionMessage = '';
+		actionError = '';
+		stoppedDialog.showModal();
+		void loadStoppedJobs();
+	}
+	async function retryStoppedJobs() {
+		const dialog = stoppedDialog;
+		const client = workspace.client;
+		await applyAction('retry', [...stoppedSelection]);
+		if (dialog?.open && workspace.client === client) {
+			stoppedSelection = [];
+			await loadStoppedJobs();
+		}
+	}
 	async function retryOracleBuilderJobs() {
 		const client = workspace.client, projectId = workspace.project?.id, recovery = oracleRecovery;
 		if (!client || !projectId || !recovery || !canWrite || recoveryBusy || recovery.total_recoverable <= 0 || recovery.processing_open === false) return;
@@ -462,9 +527,22 @@
 	}
 	function setJobSort(column: string): void { jobsTable = { ...jobsTable, sort: column, direction: jobsTable.sort === column && jobsTable.direction === 'asc' ? 'desc' : 'asc' }; }
 	function setProgressSort(column: string): void { progressTable = { ...progressTable, sort: column, direction: progressTable.sort === column && progressTable.direction === 'asc' ? 'desc' : 'asc' }; }
-	function setView(next: typeof view) { if (searchTimer) clearTimeout(searchTimer); view = next; queuedOnly = false; if (next === 'assets' || next === 'collections') progress = null; if (next !== 'assets') { selectedProgressIds = []; progressAnchor = null; } focused = null; jobDetail = null; loadedPages = 1; void refresh(); }
-	function setQueuedOnly(value: boolean): void {
-		queuedOnly = value;
+	function setView(next: typeof view) {
+		if (searchTimer) clearTimeout(searchTimer);
+		if (next !== 'assets') { selectedProgressIds = []; progressAnchor = null; }
+		if (next === 'activity' || next === 'queue') {
+			setJobScope(next === 'queue' ? 'all' : 'history');
+			return;
+		}
+		view = next;
+		if (next === 'assets' || next === 'collections') progress = null;
+		focused = null;
+		jobDetail = null;
+		filterChanged();
+	}
+	function setJobScope(scope: JobScope): void {
+		view = scope === 'all' || scope === 'queued' ? 'queue' : 'activity';
+		jobScope = scope;
 		activities = null;
 		focused = null;
 		jobDetail = null;
@@ -565,7 +643,10 @@
 					{#if oracleWaitingCount}<div><dt>Waiting for Oracle Builder</dt><dd>{oracleWaitingCount.toLocaleString()}</dd></div>{/if}
 					{#if retryingCount}<div><dt>Retrying</dt><dd>{retryingCount.toLocaleString()}</dd></div>{/if}
 					<div><dt>Paused</dt><dd>{Number(overview.queue.total.paused ?? 0).toLocaleString()}</dd></div>
-					<div class:attention={attentionCount > 0}><dt title="Unarchived failed jobs and exhausted retries, including jobs hidden by the current filters.">Needs attention</dt><dd>{attentionCount.toLocaleString()}</dd></div>
+					<div class="attention-summary" class:attention={attentionCount > 0}>
+						<dt><button class="link-button" type="button" aria-haspopup="dialog" aria-describedby="needs-attention-count" disabled={actionBusy} onclick={openStoppedJobs}>Needs attention</button></dt>
+						<dd id="needs-attention-count">{attentionCount.toLocaleString()}</dd>
+					</div>
 					<div><dt>API</dt><dd>{overview.health.api.status === 'available' ? 'Connected' : overview.health.api.status}</dd></div>
 					<div class="workers"><dt>Workers</dt><dd>{overview.workers.online.toLocaleString()} online · {overview.workers.busy.toLocaleString()} active <small title="Worker activity covers the server; job counts above are limited to this project.">(server)</small></dd></div>
 				</dl>
@@ -623,12 +704,13 @@
 				<section><h2>{view === 'queue' ? queuedOnly ? 'Queued jobs' : 'Queue' : 'Recent activity'} <small class="loaded">{jobCountLabel}</small></h2>
 					{#if selectedJobIds.length}<div class="selection-actions" aria-label="Selected job actions"><span>{selectedJobIds.length} selected{hiddenSelectionCount ? ` · ${hiddenSelectionCount} outside this result page` : ''}</span><button class="quiet" type="button" onclick={clearSelection}>Clear selection</button>{#if canWrite}{#each [['pause', 'Pause selected'], ['resume', 'Resume selected'], ['stop', 'Stop selected'], ['archive', 'Archive selected']] as action}<button type="button" disabled={actionBusy} onclick={() => void applyAction(action[0] as Action, [...selectedJobIds])}>{action[1]}</button>{/each}{/if}</div>{/if}
 					<div class="browser-controls">
-						{#if view === 'queue'}
-							<label class="queue-scope">Show <select value={queuedOnly ? 'queued' : 'all'} onchange={(event) => setQueuedOnly(event.currentTarget.value === 'queued')}>
-								<option value="all">All queue jobs</option>
-								<option value="queued">Queued only</option>
-							</select></label>
-						{/if}
+						<label class="queue-scope">Show <select value={jobScope} onchange={(event) => setJobScope(event.currentTarget.value as JobScope)}>
+							<option value="all">All queue jobs</option>
+							<option value="queued">Queued only</option>
+							<option value="hide-completed">Hide completed jobs</option>
+							<option value="completed">Completed jobs only</option>
+							<option value="history">All jobs</option>
+						</select></label>
 						<ViewModeControl label="Job view" bind:value={displayView} /><TableControls columns={jobColumns} preferenceKey="status.activities" bind:settings={jobsTable} sortOptions={jobSortOptions} showColumns={displayView === 'list'} showSort={displayView !== 'list'} /></div>
 					<p class="boundary" title="Click to inspect. Click again or press Space to add or remove it from selection. Shift selects the displayed range.">Selection: Space · Shift range</p>
 					{#if displayView === 'list'}
@@ -661,9 +743,61 @@
 			{/if}
 		</section>
 	</WorkbenchPanes>
+	<dialog class="stopped-dialog" bind:this={stoppedDialog} aria-labelledby="stopped-jobs-title"
+		onclose={() => stoppedRequest?.abort()} oncancel={(event) => { if (actionBusy) event.preventDefault(); }}>
+		<header>
+			<h2 id="stopped-jobs-title">Jobs needing attention</h2>
+			<button class="quiet" type="button" disabled={actionBusy} onclick={() => stoppedDialog?.close()}>Close</button>
+		</header>
+		<p>Failed jobs and jobs that exhausted their retries in this project.</p>
+		{#if !canWrite}<p>Retrying jobs requires project write permission.</p>{/if}
+		{#if stoppedError}<p class="error" role="alert">{stoppedError} <button class="quiet" type="button" onclick={() => void loadStoppedJobs()}>Reload jobs</button></p>{/if}
+		{#if stoppedLoading}<p role="status">Loading stopped jobs…</p>
+		{:else if !stoppedError && !stoppedJobs.length}<p>No jobs need attention.</p>{/if}
+		{#if stoppedJobs.length}
+			<ul class="stopped-list" aria-label="Stopped jobs">
+				{#each stoppedJobs as job (job.id)}
+					<li data-job-id={job.id}>
+						{#if canWrite}<input type="checkbox" aria-label={`Select ${activityLabel(job)}${job.asset_filename ? ` for ${job.asset_filename}` : ''}`}
+							disabled={actionBusy || stoppedLoading} checked={stoppedSelection.includes(job.id)}
+							onchange={(event) => stoppedSelection = event.currentTarget.checked ? [...stoppedSelection, job.id] : stoppedSelection.filter((id) => id !== job.id)} />{/if}
+						<div>
+							<strong>{activityLabel(job)}</strong>
+							<small>{job.status === 'dead_lettered' ? 'Retries exhausted' : 'Failed'}{job.asset_filename ? ` · ${job.asset_filename}` : ''}{attemptLabel(job) ? ` · ${attemptLabel(job)}` : ''}</small>
+							{#if job.error_message}<small>{displayError(job)}</small>{/if}
+						</div>
+					</li>
+				{/each}
+			</ul>
+			{#if stoppedCursor}<button class="quiet" type="button" disabled={stoppedLoading || actionBusy} onclick={() => void loadStoppedJobs(true)}>Load more stopped jobs</button>{/if}
+		{/if}
+		{#if actionMessage}<p role="status">{actionMessage}</p>{/if}
+		{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
+		{#if canWrite}
+			<footer>
+				<button class="quiet" type="button" disabled={!stoppedJobs.length || actionBusy || stoppedLoading}
+					onclick={() => stoppedSelection = stoppedSelection.length === stoppedJobs.length ? [] : stoppedJobs.map((job) => job.id)}>{stoppedSelection.length && stoppedSelection.length === stoppedJobs.length ? 'Clear selection' : 'Select loaded jobs'}</button>
+				<button type="button" disabled={!stoppedSelection.length || actionBusy || stoppedLoading}
+					onclick={() => void retryStoppedJobs()}>{actionBusy ? 'Retrying…' : 'Retry stopped jobs'}{!actionBusy && stoppedSelection.length ? ` (${stoppedSelection.length})` : ''}</button>
+			</footer>
+		{/if}
+	</dialog>
 </section>
 
 <style>
+	.attention-summary { position: relative; }
+	.attention-summary button::after { content: ''; position: absolute; inset: 0; }
+	.indices .attention button { color: var(--wb-bad); }
+	.stopped-dialog { width: min(36rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 1rem; border: 1px solid var(--wb-divider-strong); border-radius: .4rem; background: var(--wb-surface); color: var(--wb-text); }
+	.stopped-dialog::backdrop { background: rgb(15 30 34 / .5); }
+	.stopped-dialog header, .stopped-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+	.stopped-dialog h2 { margin: 0; font-size: var(--wb-font-title); }
+	.stopped-dialog .error { color: var(--wb-bad); }
+	.stopped-dialog footer { margin-top: .75rem; }
+	.stopped-list { list-style: none; margin: .5rem 0; padding: 0; max-height: 45dvh; overflow: auto; }
+	.stopped-list li { display: flex; gap: .5rem; align-items: flex-start; padding: .45rem .2rem; border-top: 1px solid var(--wb-divider); overflow-wrap: anywhere; }
+	.stopped-list input { flex: none; }
+	.stopped-list small { display: block; color: var(--wb-text-secondary); }
 	.job-notice{display:flex;align-items:start;gap:.3rem;min-width:0}.job-notice .job-error{flex:1;min-width:0}.notice-close{flex:0 0 auto;min-height:1.25rem;line-height:1;padding:0 .25rem;background:transparent;border:0;color:var(--wb-text-secondary)}
 	.view-filter-chips{display:flex;gap:.3rem;flex-wrap:wrap;padding:.4rem 0}.view-filter-chips button{font-size:var(--wb-font-caption)}
 	.status-workbench { height: 100%; min-height: 0; }.status-center { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding: .7rem; }

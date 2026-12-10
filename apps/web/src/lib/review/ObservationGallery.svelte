@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, type Snippet } from 'svelte';
 	import type { PelagiaClient } from '@pelagia/api-client';
 	import ObservationThumbnail from './ObservationThumbnail.svelte';
 	import { loadGalleryDisplayPreferences, saveGalleryDisplayPreferences, type GalleryDisplayMode } from './galleryDisplayPreferences';
@@ -32,6 +32,8 @@
 		inverted = false,
 		showSources = false,
 		showAnnotations = false,
+		showImageSize = false,
+		pagination,
 		onfocus,
 		onselect,
 		oninspect,
@@ -45,6 +47,8 @@
 		showSources?: boolean;
 		/** Registry can show the current human assertion inside each image-first tile. */
 		showAnnotations?: boolean;
+		showImageSize?: boolean;
+		pagination?: Snippet;
 		onfocus: (id: string) => void;
 		onselect: (id: string, action: 'toggle' | 'range', anchorId?: string) => void;
 		oninspect: (id: string) => void;
@@ -200,19 +204,6 @@
 </script>
 
 <section class="gallery" aria-label="ROI gallery">
-	<div class="tools gallery-footer">
-		<fieldset aria-label="ROI gallery packing">
-			<legend>Tile display</legend>
-			<label><input type="radio" name="packing" value="fit" bind:group={mode} /> Fit tiles</label>
-			<label title={hasDimensions ? undefined : 'Source image dimensions are not available for the loaded observations.'}><input type="radio" name="packing" value="original" bind:group={mode} disabled={!hasDimensions} /> 1:1 pixels</label>
-		</fieldset>
-		<div class="scale-control">
-			<label for="roi-gallery-scale">Scale</label>
-			<input id="roi-gallery-scale" aria-label="Gallery scale" type="range" min="0.5" max="3" step="0.1" value={scale} oninput={(event) => void setScale(Number(event.currentTarget.value))} />
-			<output for="roi-gallery-scale">{scalePercent}%</output>
-			<button type="button" onclick={() => void setScale(1)} disabled={scale === 1}>Reset</button>
-		</div>
-	</div>
 	{#if mode === 'original' && hasFallbackTiles}
 		<p class="dimension-note">Tiles without recorded source dimensions use a fit fallback.</p>
 	{/if}
@@ -223,25 +214,41 @@
 			{#each observations as observation (observation.id)}
 				{@const size = displaySize(observation)}
 				<div data-observation-id={observation.id} class:original-tile={mode === 'original'} class="tile-shell" style={mode === 'original' ? `width:${size.width + 2}px; height:${size.height + 2}px` : undefined}>
-					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} annotationFirst={showAnnotations} annotationLabel={showAnnotations ? observation.current_annotation?.label_name : undefined} annotationStatus={showAnnotations ? observation.current_annotation?.status : undefined} modelDecision={modelDecision(observation)} modelConfidence={modelConfidence(observation)} descriptorSummary={observation.tags?.map((tag) => tag.name).join(', ')} reviewDecision={observation.review_decision?.status} evidenceDisagreement={observation.model_evidence ? evidenceAgreement({ refinement_id: observation.id, candidate_id: observation.id, roi_index: 0, status: 'ok', input_sha256: observation.model_evidence.input_sha256, decision: observation.model_evidence.decision ?? undefined, evidence: observation.model_evidence.evidence ?? undefined }) === 'disagree' : false} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onfocus={() => onfocus(observation.id)} onselect={(event) => tileSelect(observation.id, event)} oninspect={() => inspect(observation)} onnavigate={(event) => void focusByKeyboard(observation.id, event)} />
+					<ObservationThumbnail observationId={observation.id} domId={tileDomId(observation.id)} roiIndex={observation.roi_index} source={showSources ? observation.asset_filename : undefined} area={observation.area} {showImageSize} imageWidth={positiveDimension(observation.image_width)} imageHeight={positiveDimension(observation.image_height)} requestOriginal={mode === 'original' && !size.fallback} annotationFirst={showAnnotations} annotationLabel={showAnnotations ? observation.current_annotation?.label_name : undefined} annotationStatus={showAnnotations ? observation.current_annotation?.status : undefined} modelDecision={modelDecision(observation)} modelConfidence={modelConfidence(observation)} descriptorSummary={observation.tags?.map((tag) => tag.name).join(', ')} reviewDecision={observation.review_decision?.status} evidenceDisagreement={observation.model_evidence ? evidenceAgreement({ refinement_id: observation.id, candidate_id: observation.id, roi_index: 0, status: 'ok', input_sha256: observation.model_evidence.input_sha256, decision: observation.model_evidence.decision ?? undefined, evidence: observation.model_evidence.evidence ?? undefined }) === 'disagree' : false} {client} {signal} selected={selectedIds.has(observation.id)} focused={focusedId === observation.id} tabbable={keyboardTarget === observation.id} {inverted} compact={mode === 'original'} onfocus={() => onfocus(observation.id)} onselect={(event) => tileSelect(observation.id, event)} oninspect={() => inspect(observation)} onnavigate={(event) => void focusByKeyboard(observation.id, event)} />
 					{#if mode === 'original' && size.fallback}<span class="dimension-fallback">dimensions unavailable</span>{/if}
 				</div>
 			{/each}
 		</div>
 	</div>
+	<footer class="gallery-footer" aria-label="ROI gallery controls">
+		<div class="display-controls">
+			<fieldset aria-label="ROI gallery packing">
+				<legend>Tile display</legend>
+				<label><input type="radio" name="packing" value="fit" bind:group={mode} /> Fit tiles</label>
+				<label title={hasDimensions ? undefined : 'Source image dimensions are not available for the loaded observations.'}><input type="radio" name="packing" value="original" bind:group={mode} disabled={!hasDimensions} /> 1:1 pixels</label>
+			</fieldset>
+			<div class="scale-control">
+				<input id="roi-gallery-scale" aria-label="Gallery scale" type="range" min="0.5" max="3" step="0.1" value={scale} oninput={(event) => void setScale(Number(event.currentTarget.value))} />
+				<output for="roi-gallery-scale">{scalePercent}%</output>
+				<button type="button" title="Reset gallery scale" onclick={() => void setScale(1)} disabled={scale === 1}>Reset</button>
+			</div>
+		</div>
+		{@render pagination?.()}
+	</footer>
 </section>
 
 <style>
 	.gallery { box-sizing: border-box; width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--wb-bg); color: var(--wb-text); }
-	.tools { flex: none; min-height: 2.8rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .45rem 1rem; padding: .35rem .6rem; background: var(--wb-surface, #17242e); }.gallery-footer { order: 2; border-top: 1px solid var(--wb-divider-strong, #40505b); }
-	fieldset { display: flex; min-width: 0; flex-wrap: wrap; gap: .25rem .6rem; align-items: center; padding: 0; border: 0; margin: 0; font-size: var(--wb-font-caption, .78rem); }
+	.gallery-footer, .display-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .15rem .45rem; }
+	.gallery-footer { flex: none; justify-content: space-between; padding: .15rem .4rem; background: var(--wb-surface); border-top: 1px solid var(--wb-divider); font-size: var(--wb-font-caption); }
+	fieldset { display: flex; min-width: 0; flex-wrap: wrap; gap: .2rem .5rem; align-items: center; padding: 0; border: 0; margin: 0; font-size: inherit; }
 	legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-	label { display: inline-flex; align-items: center; gap: .3rem; }
+	label { display: inline-flex; align-items: center; gap: .2rem; white-space: nowrap; }
 	input { accent-color: var(--wb-accent, #5dc7d9); }
-	.scale-control { display: flex; align-items: center; gap: .4rem; font-size: var(--wb-font-caption); }
-	.scale-control input[type=range] { width: min(11rem, 26vw); min-height: 1.6rem; padding: 0; }
-	.scale-control output { min-width: 2.9rem; color: var(--wb-accent, #5dc7d9); font: 700 .75rem ui-monospace, SFMono-Regular, monospace; }
-	.scale-control button { padding: .18rem .38rem; }
+	.scale-control { display: flex; align-items: center; gap: .25rem; }
+	.scale-control input[type=range] { width: clamp(3.75rem, 10vw, 5.5rem); min-height: var(--wb-control-compact); padding: 0; }
+	.scale-control output { min-width: 4ch; color: var(--wb-accent); font-variant-numeric: tabular-nums; }
+	.scale-control button { min-height: var(--wb-control-compact); padding: .1rem .35rem; font-size: inherit; }
 	.dimension-note { flex: none; margin: 0; padding: .3rem .6rem; border-top: 1px solid var(--wb-divider, #30404c); background: color-mix(in srgb, var(--wb-warning, #e6af55) 12%, var(--wb-surface, #17242e)); color: var(--wb-text-secondary, #b2c1c9); font-size: var(--wb-font-caption, .78rem); }
 	.scroll-region { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: .6rem; }
 	.scroll-region:focus-visible { outline-offset: -2px; }
@@ -254,5 +261,4 @@
 	.tile-shell.original-tile :global(.image-stage) { aspect-ratio: auto; height: 100%; }
 	.tile-shell.original-tile :global(img) { image-rendering: auto; }
 	.dimension-fallback { position: absolute; left: .25rem; bottom: .2rem; padding: .08rem .2rem; background: var(--wb-surface-raised); color: var(--wb-text-secondary); font-size: .67rem; }
-	@media (max-width: 650px) { .tools { align-items: flex-start; } }
 </style>

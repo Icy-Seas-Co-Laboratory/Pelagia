@@ -29,6 +29,62 @@ async function theme(page: Page, color: 'light' | 'dark') {
 	await page.getByRole('button', { name: 'Close preferences' }).click();
 }
 
+test('Review orders by ROI image size across pages and shares one compact gallery footer', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	const footer = page.getByLabel('ROI gallery controls', { exact: true });
+	const pages = footer.getByRole('navigation', { name: 'Observation pages', exact: true });
+	await expect(pages.getByText('Page 1 · 100 shown', { exact: true })).toBeVisible();
+	const mode = (await footer.getByLabel('Fit tiles').boundingBox())!;
+	const paging = (await pages.getByLabel('ROIs per page').boundingBox())!;
+	expect(Math.abs(mode.y + mode.height / 2 - paging.y - paging.height / 2)).toBeLessThan(5);
+
+	const sizeResponse = (direction: 'asc' | 'desc', afterCursor = false) => page.waitForResponse((response) => {
+		const request = response.request();
+		if (request.method() !== 'POST' || !new URL(request.url()).pathname.endsWith('/v2/query/observations')) return false;
+		const query = request.postDataJSON();
+		return query.sort === 'image_area' && query.direction === direction && Boolean(query.cursor) === afterCursor;
+	});
+	const sizes = (data: { observations: { image_width: number; image_height: number }[] }) =>
+		data.observations.map((roi) => roi.image_width * roi.image_height);
+	const first = sizeResponse('asc');
+	await page.getByRole('button', { name: 'Order view', exact: true }).click();
+	await page.getByRole('button', { name: 'ROI image size', exact: true }).click();
+	const ascending = sizes(await (await first).json());
+	expect(new Set(ascending).size).toBeGreaterThan(1);
+	expect(ascending).toEqual([...ascending].sort((a, b) => a - b));
+	await expect(page.getByTitle('ROI image size (width × height)', { exact: true }).first()).toHaveText(`${ascending[0].toLocaleString()} px²`);
+	const next = sizeResponse('asc', true);
+	await pages.getByRole('button', { name: 'Next page', exact: true }).click();
+	const second = sizes(await (await next).json());
+	expect(second[0]).toBeGreaterThanOrEqual(ascending.at(-1)!);
+	expect(second).toEqual([...second].sort((a, b) => a - b));
+	await expect(pages.getByText('Page 2 · 100 shown', { exact: true })).toBeVisible();
+	await theme(page, 'light');
+	await capture(page, 'review-compact-footer-light-1440');
+
+	await page.getByRole('button', { name: 'Table', exact: true }).click();
+	const sizeHeader = page.getByRole('columnheader', { name: /^ROI image size/ });
+	const reversed = sizeResponse('desc');
+	await sizeHeader.getByRole('button').click();
+	const descending = sizes(await (await reversed).json());
+	expect(descending).toEqual([...descending].sort((a, b) => b - a));
+	await expect(sizeHeader).toHaveAttribute('aria-sort', 'descending');
+
+	await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+	await theme(page, 'dark');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await expect(pages.getByLabel('ROIs per page')).toBeVisible();
+	const darkMode = (await footer.getByLabel('Fit tiles').boundingBox())!;
+	const darkPaging = (await pages.getByLabel('ROIs per page').boundingBox())!;
+	expect(Math.abs(darkMode.y + darkMode.height / 2 - darkPaging.y - darkPaging.height / 2)).toBeLessThan(5);
+	await capture(page, 'review-compact-footer-dark-1280');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expect(pages.getByRole('button', { name: 'Next page', exact: true })).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+	await capture(page, 'review-compact-footer-dark-390');
+});
+
 test('scientific Review v2 global pages, linked filters and finalized analysis lifecycle', async ({ page }) => {
 	test.setTimeout(150_000);
 	await page.setViewportSize({ width: 1440, height: 900 });
@@ -45,9 +101,9 @@ test('scientific Review v2 global pages, linked filters and finalized analysis l
 		if (request.method() !== 'POST' || !new URL(request.url()).pathname.endsWith('/v2/query/observations')) return false;
 		return request.postDataJSON().sort === 'area';
 	}, { timeout: 10_000 });
-	await page.getByRole('columnheader').getByRole('button', { name: /^Area \(px²\)/ }).click();
+	await page.getByRole('columnheader').getByRole('button', { name: /^Mask area \(px²\)/ }).click();
 	await sorted;
-	await expect(page.getByRole('columnheader').filter({ has: page.getByRole('button', { name: /^Area \(px²\)/ }) })).toHaveAttribute('aria-sort', 'ascending');
+	await expect(page.getByRole('columnheader').filter({ has: page.getByRole('button', { name: /^Mask area \(px²\)/ }) })).toHaveAttribute('aria-sort', 'ascending');
 	await page.getByRole('button', { name: 'Shuffle matching ROIs', exact: true }).click();
 	await page.getByLabel('Random seed').fill('42');
 	await page.getByRole('button', { name: 'Plot', exact: true }).click();

@@ -10,6 +10,7 @@
 		roiIndex = null,
 		source,
 		area,
+		showImageSize = false,
 		imageWidth = null,
 		imageHeight = null,
 		annotationLabel,
@@ -36,6 +37,7 @@
 		roiIndex?: number | null;
 		source?: string;
 		area: number | null;
+		showImageSize?: boolean;
 		imageWidth?: number | null;
 		imageHeight?: number | null;
 		annotationLabel?: string | null;
@@ -57,6 +59,8 @@
 		oninspect?: () => void;
 		onnavigate: (event: KeyboardEvent) => void;
 	} = $props();
+
+	const displayedArea = $derived(showImageSize ? (imageWidth && imageHeight ? imageWidth * imageHeight : null) : area);
 
 	let host = $state<HTMLElement>();
 	let visible = $state(false);
@@ -155,7 +159,7 @@
 	{#if !compact}
 		<span class="caption">
 			{#if annotationFirst}<strong>{annotationLabel || modelDecision || 'Unlabeled'}</strong>{#if annotationLabel || modelDecision}<small class="label-origin">{annotationLabel ? 'DATA' : 'ML'}</small>{/if}{:else}<strong>ROI {roiIndex ?? observationId.slice(-8)}</strong>{/if}
-			{#if area !== null && !annotationFirst}<small>{area.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²</small>{/if}
+			{#if displayedArea !== null && !annotationFirst}<small title={showImageSize ? 'ROI image size (width × height)' : 'Mask area'}>{displayedArea.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²</small>{/if}
 			{#if source && !annotationFirst}<small class="source" title={source}>{source}</small>{/if}
 			{#if annotationLabel && !annotationFirst}<small class="annotation" title={annotationLabel}>{annotationLabel}{annotationStatus ? ` · ${annotationStatus}` : ''}</small>{/if}
 		</span>

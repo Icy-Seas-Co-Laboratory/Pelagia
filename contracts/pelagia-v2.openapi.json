@@ -6800,6 +6800,7 @@
             "enum": [
               "recorded",
               "area",
+              "image_area",
               "source",
               "method",
               "annotation",
@@ -8246,6 +8247,175 @@
           "generations"
         ],
         "title": "ProcessingRun",
+        "type": "object"
+      },
+      "ProcessingSummary": {
+        "properties": {
+          "asset_count": {
+            "minimum": 0.0,
+            "title": "Asset Count",
+            "type": "integer"
+          },
+          "ready_count": {
+            "minimum": 0.0,
+            "title": "Ready Count",
+            "type": "integer"
+          },
+          "stages": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Stages",
+            "type": "object"
+          }
+        },
+        "required": [
+          "asset_count",
+          "ready_count",
+          "stages"
+        ],
+        "title": "ProcessingSummary",
+        "type": "object"
+      },
+      "ProcessingSummaryCollection": {
+        "properties": {
+          "asset_count": {
+            "minimum": 0.0,
+            "title": "Asset Count",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ready_count": {
+            "minimum": 0.0,
+            "title": "Ready Count",
+            "type": "integer"
+          },
+          "stages": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Stages",
+            "type": "object"
+          }
+        },
+        "required": [
+          "asset_count",
+          "ready_count",
+          "stages",
+          "name"
+        ],
+        "title": "ProcessingSummaryCollection",
+        "type": "object"
+      },
+      "ProcessingSummaryComparison": {
+        "properties": {
+          "preset_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Name"
+          },
+          "preset_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Revision Id"
+          },
+          "preset_revision_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Revision Number"
+          },
+          "source": {
+            "enum": [
+              "explicit_revision",
+              "project_production_target",
+              "recorded_production"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "target_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Key"
+          },
+          "target_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Revision"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "ProcessingSummaryComparison",
+        "type": "object"
+      },
+      "ProcessingSummaryPage": {
+        "properties": {
+          "collections": {
+            "items": {
+              "$ref": "#/components/schemas/ProcessingSummaryCollection"
+            },
+            "title": "Collections",
+            "type": "array"
+          },
+          "comparison": {
+            "$ref": "#/components/schemas/ProcessingSummaryComparison"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ProcessingSummary"
+          }
+        },
+        "required": [
+          "project",
+          "collections",
+          "comparison"
+        ],
+        "title": "ProcessingSummaryPage",
         "type": "object"
       },
       "ProfilePreference": {
@@ -13628,6 +13798,87 @@
           }
         },
         "summary": "Processing Status",
+        "tags": [
+          "v2",
+          "v2-dashboard"
+        ]
+      }
+    },
+    "/v2/dashboard/processing-summary": {
+      "get": {
+        "description": "A bounded asset population chunk for Process readiness rollups.",
+        "operationId": "processing_summary_v2_dashboard_processing_summary_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "preset_revision_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Preset Revision Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 250,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessingSummaryPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Processing Summary",
         "tags": [
           "v2",
           "v2-dashboard"

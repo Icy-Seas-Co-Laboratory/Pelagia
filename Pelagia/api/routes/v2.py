@@ -221,7 +221,7 @@ else:
         next_after_id: UUID | None
 
     class ObservationQuery(ObservationScope):
-        sort: Literal["recorded", "area", "source", "method", "annotation", "ml_label", "ml_confidence", "prototype_similarity", "random"] = "recorded"
+        sort: Literal["recorded", "area", "image_area", "source", "method", "annotation", "ml_label", "ml_confidence", "prototype_similarity", "random"] = "recorded"
         direction: Literal["asc", "desc"] | None = None
         random_seed: int = Field(default=0, ge=0, le=2_147_483_647)
         cursor: str | None = Field(default=None, max_length=2048)
@@ -387,6 +387,7 @@ else:
         annotation = row.get("current_annotation") or {}
         if sort == "recorded": key: Any = row["created_at"].isoformat()
         elif sort == "area": key = row["area"]
+        elif sort == "image_area": key = row.get("image_sort_area")
         elif sort == "source": key = row["asset_filename"]
         elif sort == "method": key = row["refinement_method"]
         elif sort == "annotation": key = annotation.get("label_name")

@@ -658,6 +658,12 @@ Status recipe-stage cohorts follow the preferred generation where selected,
 and return its generation and preset name for the UI; otherwise they use latest
 attributable work.
 
+`GET /v2/dashboard/processing-summary` returns a bounded chunk of the same
+readiness assessment as per-step completion counts, aggregated for the project
+and its collection memberships. Send an optional `preset_revision_id` and
+continue with `next_cursor` until it is null. Add the counts from each chunk for
+full totals. The cursor is scoped to the project and the selected comparison.
+
 List ordering is applied before pagination. Asset queries (`GET /v2/assets`)
 accept `sort=id|filename|kind|size|frames|created_at` and `direction=asc|desc`
 (defaults `id`, `asc`); `after_id` refers to the selected ordering, with stable

@@ -692,7 +692,7 @@
 		await reload({ ...query, cursor: pageCursors[index] ?? undefined });
 	}
 	function changeSort(key: string, direction: 'asc' | 'desc'): void { sortOrder = key as typeof sortOrder; sortDirection = direction; }
-	const orderOptions = [{ id: 'recorded', label: 'Record order' }, { id: 'area', label: 'Area' }, { id: 'source', label: 'Source' }, { id: 'method', label: 'Method' }, { id: 'annotation', label: 'Human label' }, { id: 'ml_label', label: 'Classifier label' }, { id: 'ml_confidence', label: 'Classifier confidence' }, { id: 'prototype_similarity', label: 'Prototype similarity' }, { id: 'random', label: 'Random' }];
+	const orderOptions = [{ id: 'recorded', label: 'Record order' }, { id: 'image_area', label: 'ROI image size' }, { id: 'area', label: 'Mask area' }, { id: 'source', label: 'Source' }, { id: 'method', label: 'Method' }, { id: 'annotation', label: 'Human label' }, { id: 'ml_label', label: 'Classifier label' }, { id: 'ml_confidence', label: 'Classifier confidence' }, { id: 'prototype_similarity', label: 'Prototype similarity' }, { id: 'random', label: 'Random' }];
 	async function chooseCollection(id: string | null, name = ''): Promise<void> {
 		collectionFilterId = id ?? ''; collectionFilterName = name; collectionDraft = '';
 		const url = new URL(page.url.href);
@@ -976,36 +976,37 @@
 					<p class="notice" role="status">Loading observations…</p>
 				{:else if observations.length === 0}
 					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' || activeAnalysis || plots.some((plot) => plot.bounds) ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : population === 'production' ? 'No production-preferred observations in this scope. Choose All completed retained results to inspect completed historical generations.' : 'No completed retained observations in this scope.'}</p>
-				{:else if viewMode === 'gallery' || viewMode === 'plot'}
+				{/if}
+				{#if viewMode !== 'table'}
 					<div class="renderer">
-						<ObservationGallery observations={displayObservations} client={workspace.client} signal={workspace.signal} showSources={!generationId && !assetId}
-							focusedId={selectedObservationId} {selectedIds} inverted={workspace.invertImages}
-							onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
-					</div>
-				{:else if viewMode === 'registry'}
-					<div class="renderer">
-						<ObservationGallery observations={displayObservations} client={workspace.client} signal={workspace.signal} showSources={!generationId && !assetId} showAnnotations
+						<ObservationGallery observations={displayObservations} client={workspace.client} signal={workspace.signal} showSources={!generationId && !assetId} showAnnotations={viewMode === 'registry'} showImageSize={sortOrder === 'image_area'} {pagination}
 							focusedId={selectedObservationId} {selectedIds} inverted={workspace.invertImages}
 							onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
 					</div>
 				{:else}
-					<div class="renderer">
-						<ObservationTable sort={sortOrder} direction={sortDirection} onsort={changeSort} observations={displayObservations} client={workspace.client} signal={workspace.signal} {selectedIds}
-							focusedId={selectedObservationId} inverted={workspace.invertImages}
-							onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
-					</div>
+					{#if !loading && !error && observations.length}
+						<div class="renderer">
+							<ObservationTable sort={sortOrder} direction={sortDirection} onsort={changeSort} observations={displayObservations} client={workspace.client} signal={workspace.signal} {selectedIds}
+								focusedId={selectedObservationId} inverted={workspace.invertImages}
+								onfocus={focusObservation} onselect={changeSelection} oninspect={openImageViewer} />
+						</div>
+					{/if}
+					<div class="table-footer">{@render pagination()}</div>
 				{/if}
-				<div class="paging" aria-label="Observation pages">
-					<label>ROIs per page<select aria-label="ROIs per page" bind:value={pageSize}><option value={100}>100</option><option value={250}>250</option></select></label>
-					<button type="button" disabled={loading || pageIndex === 0} onclick={() => void goToPage(pageIndex - 1)}>Previous page</button>
-					<span>Page {pageIndex + 1} · {observations.length} shown</span>
-					<button type="button" disabled={loading || !nextCursor} onclick={() => void goToPage(pageIndex + 1)}>Next page</button>
-				</div>
 			</div>
 
 		</WorkbenchPanes>
 	{/if}
 </section>
+
+{#snippet pagination()}
+	<nav class="paging" aria-label="Observation pages">
+		<select aria-label="ROIs per page" bind:value={pageSize}><option value={100}>100 / page</option><option value={250}>250 / page</option></select>
+		<button type="button" aria-label="Previous page" title="Previous page" disabled={loading || pageIndex === 0} onclick={() => void goToPage(pageIndex - 1)}>‹</button>
+		<span>Page {pageIndex + 1} · {observations.length} shown</span>
+		<button type="button" aria-label="Next page" title="Next page" disabled={loading || !nextCursor} onclick={() => void goToPage(pageIndex + 1)}>›</button>
+	</nav>
+{/snippet}
 
 {#snippet inspector()}
 	<div class="inspector" class:annotation-inspector={viewMode === 'registry'} aria-label="Selected observation" role="complementary">
@@ -1174,9 +1175,13 @@
 	.plot-strip[hidden] { display: none; }
 	.plot-strip { display: contents; }
 	.plot-view > .renderer { min-height: min(140px, 19vh); }
-	.plot-view > .paging, .plot-view > .page-filter-chips { flex: 0 0 auto; }
+	.plot-view > .page-filter-chips { flex: 0 0 auto; }
 	.plot-view > .page-filter-chips .filter-chips { max-height: 4.8rem; }
-	.paging { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .35rem; padding: .45rem; border-top: 1px solid var(--wb-divider); }
+	.table-footer { flex: none; margin-top: auto; display: flex; justify-content: flex-end; padding: .15rem .4rem; border-top: 1px solid var(--wb-divider); background: var(--wb-surface); }
+	.paging { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .3rem; font-size: var(--wb-font-caption); }
+	.paging select { min-height: var(--wb-control-compact); padding-block: .1rem; font-size: inherit; }
+	.paging button { width: var(--wb-control-compact); padding: 0; font-size: 1.15em; }
+	.paging span { white-space: nowrap; }
 	.inspector-actions { flex-wrap: wrap; justify-content: space-between; }
 	.selection-summary { font-size: var(--wb-font-small); margin-top: .6rem; }
 	.selection-summary p { margin-top: .3rem; color: var(--wb-text-secondary); }

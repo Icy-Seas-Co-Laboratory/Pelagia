@@ -59,6 +59,12 @@ Mode and contextual-tool contracts:
 
 Implement one shared renderer with typed item adapters. V1 parity: Fit tiles mode uniformly sized cells (contain images without cropping or distortion), Original pixels mode maintaining relative source-pixel dimensions under a common scale, plus continuous scale control. Annotate is the annotation image tile view; use the separate Review Table renderer for tabular data. Put removable applied-filter chips above results. Fit tiles, 1:1 pixels and scale live in the bottom image-view footer and persist across paging and view changes; omit Normalize height. ROI tiles and inspector previews show a source-pixel scale bar when geometry is known; do not invent physical calibration. V1 reference range 0.5–3x, 1x reset, base tile ~150px; treat these as initial defaults, allow tuning with actual usage. Original-pixel mode must not quietly normalize size; distinguish source-pixel scale from physical calibration. Use sensible packing, scrolling for oversize items, and viewport-bounded rendering. Avoid overlapping or silently clipped tiles. Preserve a visible item/selection anchor during scale changes. Scale control should not trigger per-pixel API requests. Image rendering should occupy most of tile area. Compact metadata strip (frame/ROI, label/evidence as relevant); optional overlays/labels; no large padded cards. Hover, keyboard focus, selection, and focused inspection visually distinguishable; no layout shift on hover. Single-click a tile, row, or plot point to focus it for inspection. Double-click or press Space to toggle selection. Shift-click adds the inclusive range from the selection anchor in the current displayed order in every selectable list, table and gallery. Preserve sticky selections outside the range and outside the current filter/page; a missing anchor starts a new range at the clicked item. Shift with an arrow extends a range in the current order where supported. Enter opens the full image viewer where available. In Process, double-click or use Space on an asset to toggle its run-basket membership. Document conventions and make keyboard selection possible. Persistent selection independent of filters; display hidden selected count if needed. Bulk 'all matching' uses server-side frozen selection, not just visible items. Virtualize or paginate efficiently; use proxy images at appropriate dimensions, lazy decode and bounded concurrency, full-res on inspection/explicit original-pixel request. Stable keys include exact immutable generation and payload identity; stale requests must not leak across project changes. Avoid one Konva stage per tile; lightweight image elements and appropriate simple overlays for galleries. Loading placeholders maintain geometry; individual failures are retriable without blanking the entire grid.
 
+Keep the gallery display controls and ROI pagination in one compact footer.
+Let the controls wrap within the results pane on narrow screens. Review's ROI
+image size sorts by raster width × height across all matching pages. Mask area
+is a separate sort. Show the corresponding image size on gallery tiles when
+image-size ordering is selected.
+
 ## 5. Shared scientific image viewer and inspector
 
 One rendering contract with thumbnail, static preview, interactive viewer and editing modes; reuse validated v1 projection logic and Konva where appropriate. Full-screen or near-full-screen inspection modal over the existing workspace: prominent image stage, compact tool strip, optional right information/tool pane, lower related-image filmstrip or context, next/previous navigation. Provide fit, 1:1, zoom in/out, pointer-centered wheel zoom, pan/drag, reset, source-pixel readout, line measurement, display inversion, optional contrast controls, raw/preprocessed/candidate/refined variants where available. Provide original/annotated/masked downloads explicitly. Full provenance should include source frame and relevant exact record IDs. Support keyboard shortcuts, Esc, focus trap/return, unsaved-edit confirmation. Preserve viewer state sensibly across adjacent items; reset on source changes where geometry differs. Do not render toolbars as oversized floating buttons.
@@ -187,12 +193,19 @@ acquisition metadata, collections and checksum; metadata also supplies meaningfu
 configurable table columns. Lists retain sorting and shared Shift selection.
 The center header is compact and contains the Gallery/List/Filmstrip selector. Results and inspector content have their own vertical scroll owners. The Run basket is a single status bar aligned to the bottom of the center pane. Show the selected asset count and **Preview run**. The dialog lists selected assets, allows individual removal or clearing the basket, and contains the preset and revision selectors and **Queue run**.
 
+Process **Processing steps** offers Assets, Collections, and Project views.
+Collection and project summaries show completed asset counts for each step
+against the complete registered population. Use the same preset comparison as
+the asset rows and identify the comparison in the summary.
+
 Process also includes **Job Queue** beside Assets and Presets in the Browse rail.
 It uses the shared operational queue, job inspector, event history and controls
 from Status. Keep Process navigation visible; finished and archived jobs are
 optional history filters. Show queued jobs before any worker claims them. The
-queue defaults to all queued, active and paused jobs, shows the number of jobs
-on screen out of the matching total, and offers a Queued only view. Show the
+queue defaults to all queued, active and paused jobs and shows the number of jobs
+on screen out of the matching total. The Show filter offers Queued only,
+Hide completed jobs, Completed jobs only, and All jobs. Hide completed jobs
+retains failures and cancellations. Apply the filter before sorting and paging. Show the
 activity summary and current worker message when available. Activity and
 Asset are independently configurable columns. Keep the preset in Activity,
 the source name in Asset, and the current one-based frame number in the worker
@@ -377,6 +390,8 @@ A reachable API is **API connected**, not a claim that processing is healthy.
 Show server-wide online/active worker counts separately from project-wide job
 counts. Working includes leased/starting jobs. Needs attention includes failed
 and exhausted jobs, independent of result paging and finished-job visibility.
+Open the Needs attention dialog to review those jobs and their recorded errors.
+Project editors can select jobs and use **Retry stopped jobs** to requeue them.
 Queued retries show their error, attempt count and scheduled retry rather than a
 stale progress phase or an unexplained Unknown. Surface a concise current-project
 error summary with inspection/history actions.

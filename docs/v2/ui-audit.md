@@ -135,7 +135,7 @@ is exercised; it does not imply completion of the broader scientific contract.
 | Gallery, Table and selection | Fit/1:1 and persistent scale footer; sortable table headers and column gear; shared focus/selection | Relative pixel dimensions, scaling and dense scientific navigation | Physical calibration needs recorded data; large-catalog rendering/latency gates remain |
 | Scientific image inspection | Shared viewer with mask, coordinates, measurement, scale bars and asynchronous identity guards | Rich image inspection and exact coordinate spaces | Dedicated viewer regressions cover image swaps; broad scientific overlay acceptance remains incremental |
 | Asset and collection filmstrip | One thumbnail per asset; large preview and per-asset frame scrubber; compact run basket | Filmstrip and focused frame navigation | ROI-only collections do not imply recoverable source frames; further long-collection loading tests remain |
-| Processing | Immutable presets, recipe-aware bounded stage readiness, reuse preview, Production result promotion, optional ML and finalized-project guard | Processing workflow and exact scientific settings | Global gap-filtered planning and large-workload recovery remain; readiness is bounded to the assessed page |
+| Processing | Immutable presets, recipe-aware asset readiness, collection and project completion summaries, reuse preview, Production result promotion, optional ML and finalized-project guard | Processing workflow and exact scientific settings | Global gap-filtered planning and large-workload recovery remain |
 | Annotate (formerly Registry) | Image tiles, taxonomy/review filtering, human labeling/shortcuts, controlled descriptor chips, model-source evidence and disagreement, batch tools | Registry taxonomy, annotation, evidence and tag entry | Similarity-driven annotation and full legacy taxonomy/count parity remain incremental |
 | Export and ROI import | Selected geometry and training archive workflows, lossless metadata roundtrip; collection import; clear Review selection entry | Registry SQLite/training dataset transfer | General transformation/format wizard and large durable geometry exports remain incomplete |
 | Plot and project postprocessing | Multiple rectangular scalar filters; manifested 32D PCA and ID-only Euclidean neighbors after project finalization | Feature-space, clustering and embedding workflows | UMAP/density and neighbor-driven exploration remain future work; 100M postprocessing unmeasured |
@@ -2137,3 +2137,29 @@ checked the same IDs in the combined view, and verified the narrow layout.
 Chromium verified independent Activity and Asset column preferences, keyboard
 inspection with both columns hidden, and job timing for queued and completed
 records. Reviewed desktop light and narrow dark captures.
+
+Chromium verified completed-job filtering from the shared Show control in
+Process Job Queue and Status Activity. The hidden-completion scope retained
+failures and applied to the next server page. Reviewed the desktop light and
+narrow dark layouts.
+
+### Review ROI size and gallery controls — December 9, 2026
+
+Restored width × height ordering from PelagiaView's distinct image-size and
+mask-area options. Chromium verified ascending paging from Gallery and
+descending ordering from Table. The gallery footer keeps scaling and
+pagination together. Reviewed light desktop and dark desktop and narrow layouts.
+
+### Processing completion summaries — December 9, 2026
+
+Collections and Project views share the Processing steps completion rules.
+Chromium verified collection and project totals across multiple result pages
+while the asset search matched zero rows. Reviewed desktop light and narrow
+dark layouts. Large live project performance remains unmeasured.
+
+### Retry stopped jobs — December 9, 2026
+
+The shared Status and Job Queue summary opens a paged dialog with failure
+details and selection. Chromium verified retrying a selected job through the
+existing API while leaving the other job in the dialog. Reviewed desktop light
+and narrow dark layouts.

@@ -25,6 +25,33 @@ class ProcessingReadinessRepository:
                   AND NOT (asset.metadata ? 'asset_archive')""", (project_id, asset_ids))
             return cursor.fetchall()
 
+    def summary_asset_page(
+        self, *, project_id: str, limit: int, after_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return a stable, bounded population page for readiness rollups.
+
+        Collection membership deliberately comes from ``raw_assets`` rather
+        than frame status rows: readiness is an asset-level view and assets
+        without decoded frames must still appear as incomplete work.
+        """
+        bounded_limit = min(max(1, int(limit)), 250)
+        clauses = ["asset.project_id=%s", "NOT (asset.metadata ? 'asset_archive')"]
+        params: list[Any] = [project_id]
+        if after_id is not None:
+            clauses.append("asset.id > %s::uuid")
+            params.append(after_id)
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT asset.id, asset.collections
+                    FROM {self.schema}.raw_assets asset
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY asset.id ASC
+                    LIMIT %s""",
+                (*params, bounded_limit + 1),
+            )
+            rows = cursor.fetchall()
+        return rows[:bounded_limit], len(rows) > bounded_limit
+
     def cohorts(self, *, project_id: str, requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # One query for the visible page. Compare computation identities rather
         # than names/revision numbers when a target recipe is selected.

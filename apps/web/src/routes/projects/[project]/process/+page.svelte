@@ -31,6 +31,7 @@
 	import ProductionTargetPanel from '../../../../lib/presets/ProductionTargetPanel.svelte';
 	import type { ProductionPresetTarget } from '../../../../lib/presets/productionTarget';
 	import ProcessingReadiness from '../../../../lib/process/ProcessingReadiness.svelte';
+	import ProcessingSummary from '../../../../lib/process/ProcessingSummary.svelte';
 	import FinalizedProcessingGuard from '../../../../lib/projects/FinalizedProcessingGuard.svelte';
 	import type { TableColumn, TableSettings } from '../../../../lib/workbench/tablePreferences';
 	import { isRowFocusClick } from '../../../../lib/workbench/tableRows';
@@ -93,6 +94,8 @@
 	let populationStatusOpen = $state(false);
 	let focusedAssetId = $state<string | null>(null);
 	let browserMode = $state<'assets' | 'collections' | 'presets' | 'progress'>('assets');
+	let progressView = $state<'asset' | 'collection' | 'project'>('asset');
+	const assetBrowser = $derived(browserMode === 'assets' || (browserMode === 'progress' && progressView === 'asset'));
 	let processLifecycleState = $state('');
 	let assessedPresetRevisionId = $state('');
 	let readinessRevision = $state(0);
@@ -700,7 +703,7 @@
 		const newScope = projectId ? `${workspace.server}:${projectId}` : null;
 		scopeVersion += 1;
 		presetRequest?.abort(); presetQueryVersion += 1;
-		presets = []; presetsLoading = false; presetsError = null; focusedPresetId = null; browserMode = 'assets'; assessedPresetRevisionId = ''; processLifecycleState = ''; populationState = '';
+		presets = []; presetsLoading = false; presetsError = null; focusedPresetId = null; browserMode = 'assets'; progressView = 'asset'; assessedPresetRevisionId = ''; processLifecycleState = ''; populationState = '';
 		collections = []; collectionsError = null; collectionsLoading = false; focusedCollectionId = null; nextCollectionPage = null;
 		collectionAdding = false; collectionAddMessage = ''; collectionAddError = ''; populationStatusOpen = false;
 		stopPolling();
@@ -800,7 +803,7 @@
 				<h3 class="rail-label">Browse</h3>
 				<ProcessBrowseNavigation projectKey={project.project_key} active={browserMode} assetCount={matchingCount} presetCount={presets.length || undefined} onbrowse={chooseBrowser} />
 				{#if runId}<a href="#processing-run">Run inspection</a>{/if}
-				{#if browserMode === 'assets' || browserMode === 'progress'}
+				{#if assetBrowser}
 				<h3 class="rail-label">Scope</h3>
 				<div class="rail-scope" aria-label="Asset population">
 					<label><input type="radio" name="asset-scope" value="project" bind:group={assetScope} /> Project population</label>
@@ -822,7 +825,7 @@
 		{#snippet inspector()}
 			<div class="pane-heading"><h2>Processing inspector</h2><button class="secondary" type="button" aria-label="Close inspector" onclick={() => inspectorOpen = false}>×</button></div>
 			<div class="inspector-scroll">
-			{#if (browserMode === 'assets' || browserMode === 'progress') && focusedAsset}
+			{#if assetBrowser && focusedAsset}
 				<div class="inspector-image"><AssetSourceThumbnail assetId={focusedAsset.id} client={workspace.client} signal={lifetime.signal} alt={`First frame of ${focusedAsset.filename}`} size={250} maxEdge={focusedPreviewMaxEdge} /></div>
 				<dl class="asset-details"><div><dt>Source asset</dt><dd>{focusedAsset.filename}</dd></div><div><dt>Kind</dt><dd>{focusedAsset.kind}</dd></div><div><dt>Size</dt><dd>{formatBytes(focusedAsset.size_bytes)}</dd></div><div><dt>Collections</dt><dd>{focusedAsset.collections.length ? focusedAsset.collections.join(', ') : '—'}</dd></div><div><dt>Acquisition</dt><dd><code>{focusedAsset.acquisition_run_id ?? '—'}</code></dd></div><div><dt>Preferred refinement</dt><dd>{focusedAsset.preferred_generation_id ? 'Available' : 'None'}</dd></div><div><dt>Frame rate</dt><dd>{formatHertz(focusedAsset.media?.frame_rate_hz)}</dd></div><div><dt>Scan rate</dt><dd>{formatHertz(focusedAsset.media?.scan_rate_hz)}</dd></div><div><dt>Duration</dt><dd>{formatSeconds(focusedAsset.media?.duration_seconds)}</dd></div><div><dt>Color mode</dt><dd>{focusedAsset.media?.color_mode ?? '—'}</dd></div>{#if focusedSourceGeometry}<div><dt>Frame dimensions</dt><dd>{focusedSourceGeometry.width_px} × {focusedSourceGeometry.height_px} px · {focusedSourceGeometry.channels} channel{focusedSourceGeometry.channels === 1 ? '' : 's'} · {focusedSourceGeometry.dtype}</dd></div><div><dt>Frames</dt><dd>{focusedSourceGeometry.frame_count ?? focusedAsset.media?.frame_count ?? 'Unavailable'}</dd></div><div><dt>Scan mode</dt><dd>{focusedSourceGeometry.scan_mode ? `${focusedSourceGeometry.scan_mode.replace('_', ' ')}${focusedSourceGeometry.line_scan_axis ? ` (${focusedSourceGeometry.line_scan_axis}-axis)` : ''}` : focusedAsset.media?.scan_mode?.replace('_', ' ') ?? 'Unavailable'}</dd></div><div><dt>Foreground polarity</dt><dd>{focusedSourceGeometry.source_foreground_polarity ?? focusedAsset.media?.source_foreground_polarity ?? 'Unavailable'}</dd></div><div><dt>Registered source identity</dt><dd><code>{focusedSourceGeometry.checksum}</code></dd></div>{:else}<div><dt>Frame metadata</dt><dd>{focusedSourceMetadataStatus === 'unavailable' ? 'Unavailable: the registered source could not be decoded.' : 'Loading from registered source…'}</dd></div>{/if}</dl>
 			{:else if browserMode === 'collections' && focusedCollection}<dl class="asset-details"><div><dt>Collection</dt><dd>{focusedCollection.name}</dd></div><div><dt>Source assets</dt><dd>{focusedCollection.asset_count}</dd></div><div><dt>Source frames</dt><dd>{focusedCollection.source_frame_count?.toLocaleString() ?? 'Unavailable'}</dd></div><div><dt>Preview</dt><dd>{collectionFilmstripAvailable ? 'Source filmstrip available' : 'ROI-only collection; inspect in Annotate'}</dd></div></dl><p class="inspector-action">
@@ -833,7 +836,8 @@
 				{#if collectionAddMessage}<p class="state" role="status">{collectionAddMessage}</p>{/if}
 				{#if collectionAddError}<p class="error" role="alert">{collectionAddError}</p>{/if}
 			{:else if browserMode === 'presets' && focusedPreset}<dl class="asset-details"><div><dt>Preset</dt><dd>{focusedPreset.name}</dd></div><div><dt>Revision</dt><dd>v{focusedPreset.current_revision.revision_number}</dd></div><div><dt>Pipeline</dt><dd>{focusedPreset.current_revision.pipeline_version}</dd></div><div><dt>Stages</dt><dd>{presetSchematic(focusedPreset).join(', ') || 'None'}</dd></div><div><dt>Created</dt><dd>{new Date(focusedPreset.current_revision.created_at).toLocaleString()}</dd></div></dl><p class="inspector-action"><a class="secondary" href={appPath(`/projects/${encodeURIComponent(project.project_key)}/explorer?preset_revision_id=${encodeURIComponent(focusedPreset.current_revision.id)}`)}>Open in Explorer</a></p>
-			{:else}<p class="state">Choose a {browserMode === 'assets' || browserMode === 'progress' ? 'source asset' : browserMode === 'collections' ? 'collection' : 'preset'} to inspect it.</p>{/if}
+			{:else if browserMode === 'progress' && progressView !== 'asset'}<p class="state">Switch to the Assets view to inspect an individual source.</p>
+			{:else}<p class="state">Choose a {assetBrowser ? 'source asset' : browserMode === 'collections' ? 'collection' : 'preset'} to inspect it.</p>{/if}
 			{#if runId}<section class="compact-run-status" aria-live="polite"><h3>Current run</h3><code>{runId}</code>{#if runError}<p class="error-text">{runError}</p>{:else if !activeRun}<p class="state">Loading status…</p>{:else}<p class:success={runComplete} class:warning={!runComplete}>{runComplete ? 'Complete' : runTerminal ? 'Finished with issues' : 'In progress'}</p><p class="state">{activeRun.generations.length} generation{activeRun.generations.length === 1 ? '' : 's'}</p>{/if}<a href={appPath(`/projects/${encodeURIComponent(project?.project_key ?? '')}/review?run=${encodeURIComponent(runId)}`)}>Review run results</a></section>{/if}
 			</div>
 		{/snippet}
@@ -845,12 +849,16 @@
 			{:else}
 			<section id="process-assets" class="assets" aria-label={browserMode === 'progress' ? 'Processing completion' : browserMode === 'assets' ? 'Asset selection' : browserMode === 'collections' ? 'Collection selection' : 'Preset selection'}>
 				<header class="browser-heading">
-					<div class="browser-title"><h2>{browserMode === 'progress' ? 'Processing steps' : browserMode === 'assets' ? 'Assets' : browserMode === 'collections' ? 'Collections' : 'Presets'}</h2><span>{browserMode === 'assets' || browserMode === 'progress' ? `${assets.length} loaded · ${matchingCount} matching` : browserMode === 'collections' ? `${collections.length} project collections` : `${presets.length} saved presets`}</span></div>
+					<div class="browser-title"><h2>{browserMode === 'progress' ? 'Processing steps' : browserMode === 'assets' ? 'Assets' : browserMode === 'collections' ? 'Collections' : 'Presets'}</h2>{#if assetBrowser}<span>{assets.length} loaded · {matchingCount} matching</span>{:else if browserMode === 'collections'}<span>{collections.length} project collections</span>{:else if browserMode === 'presets'}<span>{presets.length} saved presets</span>{/if}</div>
 					<div class="pane-actions">
 						{#if !filtersOpen}<button class="secondary" type="button" onclick={() => filtersOpen = true}>Open sidebar</button>{/if}
 						{#if browserMode === 'assets'}
 							<ViewModeControl label="Asset view" thumbnailLabel="Gallery" bind:value={assetView} />
 							<TableControls columns={assetTableColumns} preferenceKey="process.asset-table" bind:settings={assetTableSettings} sortOptions={assetSortOptions} showColumns={assetView === 'list'} showSort={assetView !== 'list'} />
+						{:else if browserMode === 'progress'}
+							<label class="summary-control">Summarize by <select aria-label="Processing steps view" bind:value={progressView}>
+								<option value="asset">Assets</option><option value="collection">Collections</option><option value="project">Project</option>
+							</select></label>
 						{:else if browserMode === 'presets'}
 							<ViewModeControl label="Preset view" thumbnailLabel="Gallery" bind:value={presetView} />
 							<TableControls columns={presetTableColumns} preferenceKey="process.preset-table" bind:settings={presetTableSettings} sortOptions={presetSortOptions} showColumns={presetView === 'list'} showSort={presetView !== 'list'} />
@@ -863,7 +871,7 @@
 						{#if populationState}<button class="secondary" type="button" onclick={() => populationStatusOpen = true}>Run status</button>{/if}
 					</div>
 				</header>
-				{#if (browserMode === 'assets' || browserMode === 'progress') && (assetSearch || assetKind !== 'all' || assetScope === 'production')}
+				{#if assetBrowser && (assetSearch || assetKind !== 'all' || assetScope === 'production')}
 				<div class="view-filter-chips" aria-label="Active view filters">
 					{#if assetSearch}<button type="button" onclick={() => assetSearch = ''}>Search: {assetSearch} ×</button>{/if}
 					{#if assetKind !== 'all'}<button type="button" onclick={() => assetKind = 'all'}>Kind: {assetKind} ×</button>{/if}
@@ -871,8 +879,12 @@
 				</div>{/if}
 				<div class="browser-results" class:filmstrip-mode={browserMode === 'assets' ? assetView === 'filmstrip' : browserMode === 'collections' && collectionView === 'filmstrip'}>
 				{#if browserMode === 'progress'}
+					{#if progressView === 'asset'}
 					<ProcessingReadiness selectedIds={sortedAssets.filter((asset)=>assetSelected(asset.id)).map((asset)=>asset.id)} onassetfocus={(id,event,order)=>{if(event.shiftKey)selectAssetRange(id,order);else assetSelectionAnchor=id;}} onassettoggle={(id)=>toggleAsset(id)} refreshKey={readinessRevision} polling={['accepted', 'queued', 'planning', 'running'].includes(populationState)} client={workspace.client} signal={workspace.signal} assets={sortedAssets} hasMore={Boolean(nextAfterId)} {loadingMore} onloadmore={() => loadAssets(false)} sort={assetTableSettings.sort} direction={assetTableSettings.direction} onsort={() => assetTableSettings = { ...assetTableSettings, sort: 'filename', direction: assetTableSettings.sort === 'filename' && assetTableSettings.direction === 'asc' ? 'desc' : 'asc' }} presetRevisionId={assessedPresetRevisionId} {mayWrite} mayManage={mayPromote} projectOpen={processLifecycleState === 'open'} onfocus={(id) => { focusedAssetId = id; inspectorOpen = true; }} onselect={(ids) => { matchingSelection = null; basket = ids; if (scope) saveBasket(scope, basket); }} onpreferred={() => void loadAssets(true)} />
-					{:else if browserMode === 'presets'}
+					{:else}
+						<ProcessingSummary client={workspace.client} signal={workspace.signal} view={progressView} refreshKey={readinessRevision} presetRevisionId={assessedPresetRevisionId} />
+					{/if}
+				{:else if browserMode === 'presets'}
 					{#if presetsLoading}<p class="state">Loading saved presets…</p>{:else if presetsError}<p class="error" role="alert">{presetsError}</p>{:else}<ProductionTargetPanel client={workspace.client} signal={workspace.signal} {presets} target={productionPresetTarget} mayManage={mayPromote} onchange={(target) => { productionPresetTarget = target; readinessRevision++; }} />{#if !presets.length}<p class="state">No saved presets. Create one in Explorer.</p>{:else if presetView === 'list'}<div class="asset-table"><table aria-label="Processing presets"><thead><tr>{#each presetTableSettings.columns as column (column)}<th scope="col" aria-sort={presetTableSettings.sort === column ? (presetTableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label={presetTableColumns.find((item) => item.id === column)?.label ?? column} {column} sort={presetTableSettings.sort} direction={presetTableSettings.direction} onsort={(id) => presetTableSettings = { ...presetTableSettings, sort: id, direction: presetTableSettings.sort === id && presetTableSettings.direction === 'asc' ? 'desc' : 'asc' }} /></th>{/each}</tr></thead><tbody>{#each sortedPresets as preset (preset.id)}<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (the preset name button provides keyboard activation) --><tr data-focusable-row class:focused={focusedPresetId === preset.id} onclick={() => focusedPresetId = preset.id}>{#each presetTableSettings.columns as column (column)}{#if column === 'name'}<td><button class="asset-name" type="button" onclick={() => focusedPresetId = preset.id}>{preset.name}</button></td>{:else if column === 'revision'}<td>v{preset.current_revision.revision_number}</td>{:else if column === 'pipeline'}<td>{preset.current_revision.pipeline_version}</td>{:else if column === 'stages'}<td>{presetSchematic(preset).join(', ') || '—'}</td>{:else if column === 'compatibility'}<td>{presetCompatibility(preset)}</td>{:else if column === 'created'}<td>{new Date(preset.current_revision.created_at).toLocaleString()}</td>{/if}{/each}</tr>{/each}</tbody></table></div>{:else}<div class:filmstrip={presetView === 'filmstrip'} class="card-browser" aria-label="Preset cards">{#each sortedPresets as preset (preset.id)}<button class:focused={focusedPresetId === preset.id} class="preset-card" type="button" onclick={() => focusedPresetId = preset.id}><div class="preset-schematic" class:name-thumbnail={presetView === 'thumbnail'}><strong>{preset.name}</strong>{#if presetView === 'filmstrip'}{#each presetSchematic(preset) as stage}<span>{stage}</span>{/each}{/if}</div><small>Revision {preset.current_revision.revision_number} · {preset.current_revision.pipeline_version}</small></button>{/each}</div>{/if}{/if}
 				{:else if browserMode === 'collections'}
 					{#if collectionsLoading && !collections.length}<p class="state">Loading project collections…</p>
@@ -1059,6 +1071,7 @@
 	.run-status { margin-top: .65rem; }
 	.run-actions { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; }
 	.pane-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+	.summary-control { display: flex; align-items: center; gap: .35rem; font-size: var(--wb-font-caption); }
 	.rail-label { margin: 0 0 .35rem; color: var(--wb-text-secondary); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; }
 	.rail-nav { display: grid; gap: .25rem; margin-bottom: .9rem; }
 	.process-rail-content { display: flex; flex-direction: column; height: 100%; min-height: 0; }

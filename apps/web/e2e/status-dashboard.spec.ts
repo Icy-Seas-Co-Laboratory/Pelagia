@@ -241,6 +241,48 @@ test('Job Queue lists every queued job before workers claim them', async ({ page
 	await expect(table.locator(`tr[data-job-id="${working}"]`)).toBeVisible();
 });
 
+test('Job Queue can hide completed jobs while keeping failures across pages', async ({ page }) => {
+	const encoded = process.env.PELAGIA_REVIEW_DASHBOARD_JOBS;
+	test.skip(!encoded, 'Requires the dashboard fixture.');
+	const { queued, failed, warning } = JSON.parse(encoded!) as { queued: string[]; failed: string; warning: string };
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	await page.goto(`/projects/${project}/process/queue`);
+	const table = page.getByRole('table', { name: 'Queue activity', exact: true });
+	const scope = page.getByRole('combobox', { name: 'Show', exact: true });
+	const completed = table.locator(`tr[data-job-id="${warning}"]`);
+	const failure = table.locator(`tr[data-job-id="${failed}"]`);
+	await scope.selectOption({ label: 'Completed jobs only' });
+	await expect(completed).toBeVisible();
+	await expect(failure).toHaveCount(0);
+	await scope.selectOption({ label: 'All jobs' });
+	await expect(completed).toBeVisible();
+	await expect(failure).toBeVisible();
+
+	await scope.selectOption({ label: 'Hide completed jobs' });
+	const nextPage = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return url.pathname.endsWith('/v2/dashboard/activities') && url.searchParams.has('cursor')
+			&& url.searchParams.getAll('status').includes('failed') && !url.searchParams.getAll('status').includes('succeeded');
+	});
+	await expect(failure).toBeVisible();
+	await expect(completed).toHaveCount(0);
+	await page.getByRole('button', { name: 'Load next activity page', exact: true }).click();
+	expect((await nextPage).ok()).toBeTruthy();
+	await expect(table.locator(`tr[data-job-id="${queued[0]}"]`)).toBeVisible();
+	await expect(completed).toHaveCount(0);
+	await capture(page, 'process-queue-hide-completed-light-1440x900');
+
+	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Status', exact: true }).click();
+	await theme(page, 'dark');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await scope.selectOption({ label: 'Hide completed jobs' });
+	await expect(failure).toBeVisible();
+	await expect(completed).toHaveCount(0);
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'status-hide-completed-dark-390x820');
+});
+
 test('Job Queue activity and asset columns are optional and the inspector shows job timing', async ({ page }) => {
 	const encoded = process.env.PELAGIA_REVIEW_DASHBOARD_JOBS;
 	test.skip(!encoded, 'Requires the dashboard fixture.');
@@ -486,11 +528,65 @@ test('Status is readable by viewers while operational controls remain protected'
 	await expect(page.getByText('Job controls require project write permission.', { exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Archive', exact: true })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Needs attention', exact: true }).click();
+	const stopped = page.getByRole('dialog', { name: 'Jobs needing attention' });
+	await expect(stopped.getByRole('list', { name: 'Stopped jobs' })).toBeVisible();
+	await expect(stopped.getByRole('button', { name: 'Retry stopped jobs' })).toHaveCount(0);
+	await stopped.getByRole('button', { name: 'Close', exact: true }).click();
 	await page.getByRole('button', { name: 'Assets', exact: true }).click();
-	await page.getByRole('table', { name: 'Asset stage progress' }).locator('tbody tr').first().click();
+	await page.getByRole('table', { name: 'Asset stage progress' }).locator('tbody tr[data-asset-id]').first().press('Space');
 	await expect(page.getByRole('region', { name: 'Asset metadata editor' }).getByLabel('Collections')).toBeDisabled();
 	await page.getByRole('button', { name: 'Health', exact: true }).click();
 	await expect(page.getByRole('region', { name: 'End-user health', exact: true })).toContainText('server-wide');
+});
+
+test('Needs attention retries selected stopped jobs across activity pages', async ({ page }) => {
+	const { failed, dead_lettered, retry } = JSON.parse(process.env.PELAGIA_REVIEW_DASHBOARD_JOBS ?? '{}') as Record<string, string>;
+	test.skip(!dead_lettered, 'Requires the queue failure fixture.');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page);
+	await page.goto(`/projects/${project}/process/queue`);
+	const mainTable = page.getByRole('table', { name: 'Queue activity', exact: true });
+	await expect(mainTable.locator(`[data-job-id="${failed}"]`)).toHaveCount(0);
+	await page.route('**/api/v2/dashboard/activities?**', async (route) => {
+		const url = new URL(route.request().url());
+		if (!url.searchParams.getAll('status').includes('dead_lettered')) return route.continue();
+		url.searchParams.set('limit', '1');
+		await route.fulfill({ response: await route.fetch({ url: url.href }) });
+	});
+	const trigger = page.getByRole('button', { name: 'Needs attention', exact: true });
+	await trigger.click();
+	const dialog = page.getByRole('dialog', { name: 'Jobs needing attention' });
+	const stopped = dialog.getByRole('list', { name: 'Stopped jobs' });
+	await expect(stopped.getByRole('listitem')).toHaveCount(1);
+	await expect(dialog.getByRole('button', { name: 'Retry stopped jobs' })).toBeDisabled();
+	await dialog.getByRole('button', { name: 'Load more stopped jobs' }).click();
+	await expect(stopped.getByRole('listitem')).toHaveCount(2);
+	await expect(stopped.locator(`[data-job-id="${retry}"]`)).toHaveCount(0);
+	await expect(stopped.locator(`[data-job-id="${dead_lettered}"]`)).toContainText('Retries exhausted');
+	await expect(stopped.locator(`[data-job-id="${dead_lettered}"]`)).toContainText('Connection refused');
+	await capture(page, 'needs-attention-dialog-light-1440x900');
+	await page.keyboard.press('Escape');
+	await expect(trigger).toBeFocused();
+
+	await theme(page, 'dark');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await trigger.click();
+	await dialog.getByRole('button', { name: 'Load more stopped jobs' }).click();
+	await stopped.locator(`[data-job-id="${dead_lettered}"]`).getByRole('checkbox').check();
+	await capture(page, 'needs-attention-dialog-dark-1280x800');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'needs-attention-dialog-dark-390x820');
+	const requests: string[] = [];
+	page.on('request', (request) => {
+		if (request.method() === 'POST' && request.url().endsWith('/retry')) requests.push(request.url());
+	});
+	await dialog.getByRole('button', { name: 'Retry stopped jobs (1)', exact: true }).click();
+	await expect(dialog.getByText('1 of 1 jobs queued for retry.', { exact: true })).toBeVisible();
+	await expect(stopped.locator(`[data-job-id="${dead_lettered}"]`)).toHaveCount(0);
+	await expect(stopped.locator(`[data-job-id="${failed}"]`)).toContainText('Failed');
+	expect(requests.map((url) => new URL(url).pathname)).toEqual([`/api/jobs/${dead_lettered}/retry`]);
 });
 
 test('Status asset metadata editing keeps bulk updates scoped and column choices persistent', async ({ page }) => {

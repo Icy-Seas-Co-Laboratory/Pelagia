@@ -359,7 +359,11 @@ ID, then assign it in the inspector. Configure 1–9 shortcuts and Auto-advance 
 repeated annotation. Gallery, Table, Plot and Registry retain the same selection.
 Use the separate Table renderer for rows; Registry has no List subview.
 
-The bottom gallery footer contains Fit tiles, 1:1 pixels and scale. Fit tiles
+The compact gallery footer groups Fit tiles, 1:1 pixels, scale and pagination.
+Choose **ROI image size** in the Order menu or Table header to sort by the
+crop's width × height across all matching pages. Enable the column from the
+table gear if it is hidden. **Mask area** orders the recorded object area.
+Fit tiles
 contain the whole image; pixel mode preserves relative native dimensions under
 one zoom factor, with explicit proxy/fallback indicators. Display preferences
 persist across pages and image views. Pixel scale bars use the contained ROI
@@ -825,6 +829,11 @@ Only terminal jobs can be archived; restore before retrying. Archive history
 retains authenticated actors and reasons, and never deletes products or jobs.
 Historical failure totals remain recorded after archival.
 
+Click **Needs attention** in Status or Job Queue to review failed jobs and
+jobs that exhausted their retries. Select the jobs to requeue and choose
+**Retry stopped jobs**. The dialog lists unarchived failures across the project,
+including jobs hidden by the current queue view.
+
 Tables have configurable columns. Job activity sorting applies across all
 matching jobs. Data pages are bounded server-side, and Load next page appends
 records while preserving selection.
@@ -834,7 +843,10 @@ inside the Process workspace. Assets, Presets and Job Queue share the Browse
 navigation. Include finished jobs to inspect completed/failed history, then Include
 archived jobs when needed. Permissions and job controls are identical to Status.
 **All queue jobs** includes queued, active, and paused jobs. Use **Queued only**
-to see jobs that are waiting to be claimed. The queue shows how many jobs are
+to see jobs that are waiting to be claimed. In Job Queue or Status Activity,
+choose **Hide completed jobs** from **Show** to keep failures and cancellations
+in the list. **Completed jobs only** and **All jobs** show successful jobs again.
+The filter applies across all result pages. The queue shows how many jobs are
 loaded out of the matching total. **Load more jobs** appends the next page.
 The Activity column shows the job summary and any current worker message.
 The asset name has its own column. Show or hide either using the column menu.
@@ -924,6 +936,15 @@ scientific-model quality, realistic-scale throughput, or full feature parity.
 
 Validated acceptance: baseline processing → add ML in Explorer without changing upstream settings → apply with the same ROI IDs and generation → repeat without another inference run. Review can pin an inference run independently of human annotations; focused scopes prefer completed evidence. Source checksums and cached-product hashes are still verified, so reuse avoids analysis and AVI decoding rather than all storage reads. The local Oracle workflow was also checked with one real 2048 × 2048 retained frame and 69 ROIs in an isolated schema.
 
+
+### Processing steps summaries
+
+In **Process → Processing steps**, choose **Collections** or **Project** from
+**Summarize by**. Each step shows how many registered assets have completed it.
+The summaries use the same preset comparison as the Assets view and include
+all registered, unarchived assets, including assets beyond the loaded list.
+An asset assigned to multiple collections counts in each of those collections
+and once in the project. Use **Refresh totals** to check progress again.
 
 ### Process Run basket
 

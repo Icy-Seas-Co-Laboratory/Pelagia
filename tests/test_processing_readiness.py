@@ -49,6 +49,65 @@ def test_processing_readiness_missing_scheduled_optional_and_project_isolation(p
     assert client.post(url, headers=headers, json={"asset_ids": [asset_id] * 251}).status_code == 422
 
 
+def test_processing_summary_rolls_up_bounded_readiness_chunks_by_collection(postgres_repo):
+    project = postgres_repo.create_project(f"readiness-summary-{uuid4()}")
+    other = postgres_repo.create_project(f"readiness-summary-other-{uuid4()}")
+    headers = _authorization(postgres_repo, project["id"], "viewer")
+    client = _client(postgres_repo)
+    _, first, _ = _asset(postgres_repo, str(project["id"]), collection="alpha")
+    _, second, _ = _asset(postgres_repo, str(project["id"]), collection="beta")
+    _, archived, _ = _asset(postgres_repo, str(project["id"]), collection="hidden")
+    _asset(postgres_repo, str(other["id"]), collection="foreign")
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.raw_assets SET collections=%s WHERE id=%s",
+            (["alpha", "shared"], first),
+        )
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.raw_assets SET collections=%s WHERE id=%s",
+            (["beta", "shared"], second),
+        )
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.raw_assets SET metadata=metadata || "
+            "'{\"asset_archive\":{}}'::jsonb WHERE id=%s",
+            (archived,),
+        )
+        connection.commit()
+
+    first_page = client.get("/v2/dashboard/processing-summary?limit=1", headers=headers)
+    assert first_page.status_code == 200, first_page.text
+    first_payload = first_page.json()
+    assert first_payload["project"]["asset_count"] == 1
+    assert first_payload["project"]["ready_count"] == 0
+    assert first_payload["project"]["stages"]["source"] == 1
+    assert first_payload["project"]["stages"]["segmentation"] == 0
+    assert first_payload["next_cursor"]
+
+    second_page = client.get(
+        f"/v2/dashboard/processing-summary?limit=1&cursor={first_payload['next_cursor']}",
+        headers=headers,
+    )
+    assert second_page.status_code == 200, second_page.text
+    second_payload = second_page.json()
+    assert second_payload["project"]["asset_count"] == 1
+    # A cursor cannot be reused with a different comparison request, which
+    # prevents clients from folding target-readiness chunks together.
+    changed = client.get(
+        f"/v2/dashboard/processing-summary?cursor={first_payload['next_cursor']}"
+        f"&preset_revision_id={uuid4()}", headers=headers,
+    )
+    assert changed.status_code == 422
+
+    chunks = [first_payload, second_payload]
+    project_total = sum(chunk["project"]["asset_count"] for chunk in chunks)
+    collection_totals: dict[str, int] = {}
+    for chunk in chunks:
+        for collection in chunk["collections"]:
+            collection_totals[collection["name"]] = collection_totals.get(collection["name"], 0) + collection["asset_count"]
+    assert project_total == 2
+    assert collection_totals == {"alpha": 1, "beta": 1, "shared": 2}
+
+
 def test_processing_readiness_complete_optional_ml_and_target_prefix(postgres_repo, tmp_path, monkeypatch):
     environment, job = _completed_recipe(postgres_repo, tmp_path)
     service = ProcessingReadinessService(postgres_repo)

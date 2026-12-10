@@ -63,7 +63,7 @@
 	let scale = $state(1);
 	let preferenceReady = $state(false);
 	let tableSettings = $state<TableSettings>({
-		columns: untrack(() => workflow === 'registry' ? ['preview', 'id', 'source', 'annotation', 'actions'] : ['preview', 'source', 'method', 'area']),
+		columns: untrack(() => workflow === 'registry' ? ['preview', 'id', 'source', 'annotation', 'actions'] : ['preview', 'source', 'method', 'area', 'image_area']),
 		sort: 'recorded', direction: 'asc',
 	});
 	let selectionAnchor = $state<string | null>(null);
@@ -71,7 +71,8 @@
 		{ id: 'preview', label: 'ROI preview', required: true },
 		{ id: 'source', label: 'Source' },
 		{ id: 'method', label: 'Method' },
-		{ id: 'area', label: 'Area (px²)' },
+		{ id: 'area', label: 'Mask area (px²)' },
+		{ id: 'image_area', label: 'ROI image size' },
 		{ id: 'model_decision', label: 'ML decision' },
 		{ id: 'model_confidence', label: 'ML confidence' },
 		{ id: 'id', label: 'Observation ID' },
@@ -85,14 +86,16 @@
 		{ id: 'model_confidence', label: 'ML confidence' },
 		{ id: 'actions', label: 'Actions' },
 		{ id: 'method', label: 'Method' },
-		{ id: 'area', label: 'Area (px²)' },
+		{ id: 'area', label: 'Mask area (px²)' },
+		{ id: 'image_area', label: 'ROI image size' },
 	];
 	const tableColumns = $derived(workflow === 'registry' ? registryColumns : reviewColumns);
 	const sortOptions = [
 		{ id: 'recorded', label: 'Query order' },
 		{ id: 'source', label: 'Source' },
 		{ id: 'method', label: 'Method' },
-		{ id: 'area', label: 'Area (px²)' },
+		{ id: 'area', label: 'Mask area (px²)' },
+		{ id: 'image_area', label: 'ROI image size' },
 		{ id: 'annotation', label: 'Human annotation' },
 		{ id: 'model_decision', label: 'ML decision' },
 		{ id: 'model_confidence', label: 'ML confidence' },
@@ -223,7 +226,8 @@
 				{#if column === 'preview'}<th scope="col">ROI preview</th>
 				{:else if column === 'source'}<th scope="col" aria-sort={tableSettings.sort === 'source' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label="Source" column="source" sort={tableSettings.sort} direction={tableSettings.direction} onsort={setSort} /></th>
 				{:else if column === 'method'}<th scope="col" aria-sort={tableSettings.sort === 'method' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label="Method" column="method" sort={tableSettings.sort} direction={tableSettings.direction} onsort={setSort} /></th>
-				{:else if column === 'area'}<th class="area" scope="col" aria-sort={tableSettings.sort === 'area' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label="Area (px²)" column="area" sort={tableSettings.sort} direction={tableSettings.direction} onsort={setSort} /></th>
+				{:else if column === 'area'}<th class="area" scope="col" aria-sort={tableSettings.sort === 'area' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label="Mask area (px²)" column="area" sort={tableSettings.sort} direction={tableSettings.direction} onsort={setSort} /></th>
+				{:else if column === 'image_area'}<th scope="col" title="Sort by image width × height in pixels" aria-sort={tableSettings.sort === 'image_area' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label="ROI image size" column="image_area" sort={tableSettings.sort} direction={tableSettings.direction} onsort={setSort} /></th>
 				{:else if column === 'id'}<th scope="col">{workflow === 'registry' ? 'Observation' : 'Observation ID'}</th>
 				{:else if column === 'annotation'}<th scope="col" aria-sort={tableSettings.sort === 'annotation' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label="Human annotation" column="annotation" sort={tableSettings.sort} direction={tableSettings.direction} onsort={setSort} /></th>
 				{:else if column === 'model_decision'}<th scope="col" aria-sort={tableSettings.sort === 'model_decision' ? (tableSettings.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><TableSortButton label="ML decision" column="model_decision" sort={tableSettings.sort} direction={tableSettings.direction} onsort={setSort} /></th>
@@ -244,6 +248,7 @@
 							{:else if column === 'source'}<td class:registry-source={workflow === 'registry'} title={observation.asset_filename}>{#if workflow === 'registry'}<strong>{observation.asset_filename}</strong><span>{dimensions(observation) ?? 'Crop dimensions unavailable'}{#if observation.area !== null} · {observation.area.toLocaleString(undefined, { maximumFractionDigits: 2 })} px²{/if} · {observation.refinement_method}</span>{:else}{observation.asset_filename}{/if}</td>
 							{:else if column === 'method'}<td>{observation.refinement_method}</td>
 							{:else if column === 'area'}<td class="area" data-area={observation.area ?? undefined}>{observation.area?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? '—'}</td>
+							{:else if column === 'image_area'}<td class="image-size">{dimensions(observation) ?? '—'}</td>
 							{:else if column === 'id'}<td class="identifier">{#if workflow === 'registry'}<strong>{observationTitle(observation)}</strong>{/if}<code title={observation.id}>{observation.id}</code></td>
 							{:else if column === 'annotation'}<td class="annotation"><strong class:empty={!observation.current_annotation?.label_name}>{annotationText(observation)}</strong>{#if observation.current_annotation?.actor_username}<span>{observation.current_annotation.actor_username}{#if observation.current_annotation.created_at} · {new Date(observation.current_annotation.created_at).toLocaleString()}{/if}</span>{/if}</td>
 							{:else if column === 'model_decision'}<td class="model-evidence">{#if modelDecision(observation)}<span class="ml-tag">ML</span> {modelDecision(observation)}{:else}—{/if}</td>
@@ -269,6 +274,7 @@
 	th { position: sticky; top: 0; z-index: 1; background: var(--wb-surface-raised); color: var(--wb-text-secondary); font-size: var(--wb-font-caption); text-align: left; }
 	th, td { padding: .35rem .5rem; border-bottom: 1px solid var(--wb-divider); vertical-align: middle; }
 	.preview-cell { width: max(5.5rem, calc(var(--preview-size) + .9rem)); }
+	.image-size { white-space: nowrap; font-variant-numeric: tabular-nums; }
 	td { overflow-wrap: anywhere; }
 	.area { text-align: right; font-variant-numeric: tabular-nums; }
 	.identifier { max-width: 14rem; font-size: .85em; overflow-wrap: anywhere; }

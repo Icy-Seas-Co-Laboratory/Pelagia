@@ -1663,6 +1663,16 @@ Activity and Asset are independently optional columns. The inspector reports
 creation, first claim, elapsed time to finish, and total age through finish or
 the current time.
 
+The shared Show control can hide completed jobs, show completed jobs only, or
+show all jobs. The server applies these scopes across all result pages. Hiding
+completed jobs retains failures and cancellations.
+
+### Review ROI size and gallery controls — December 9, 2026
+
+Review can sort by ROI image dimensions across server pages in Gallery and
+Table. Mask area remains a separate sort. Gallery display controls and
+pagination share a compact footer that wraps at narrow widths.
+
 ### Shared source read concurrency — December 9, 2026
 
 Preset results separate source verification, open, and decode timings.
@@ -1675,3 +1685,16 @@ A separate 32-worker prototype tested source read-ahead up to 128 MiB per worker
 while running correction, ROI processing, and encoding. It reduced total input
 wait across the sampled workers without a consistent throughput gain. Encoded
 products matched on repeated inputs. [Read-ahead benchmark](benchmarks/preset-read-ahead-2026-12-09.md).
+
+### Processing completion summaries — December 9, 2026
+
+Process > Processing steps offers Assets, Collections, and Project views.
+The summary views assess every unarchived project asset in bounded pages and
+show completed and total asset counts for each operation and Ready for Review.
+They use the selected preset comparison or the current Production comparison.
+
+### Retry stopped jobs — December 9, 2026
+
+The Needs attention summary opens a project-wide list of unarchived failed
+jobs and jobs with exhausted retries. Project editors can select jobs from
+multiple pages and requeue them through the existing audited retry operation.

@@ -150,6 +150,32 @@ class ProcessingAssessmentRequest(BaseModel):
     preset_revision_id: UUID | None = None
 
 
+class ProcessingSummary(BaseModel):
+    asset_count: int = Field(ge=0)
+    ready_count: int = Field(ge=0)
+    stages: dict[str, int]
+
+
+class ProcessingSummaryCollection(ProcessingSummary):
+    name: str
+
+
+class ProcessingSummaryComparison(BaseModel):
+    source: Literal["explicit_revision", "project_production_target", "recorded_production"]
+    target_key: str | None = None
+    preset_revision_id: str | None = None
+    target_revision: int | None = None
+    preset_name: str | None = None
+    preset_revision_number: int | None = None
+
+
+class ProcessingSummaryPage(BaseModel):
+    project: ProcessingSummary
+    collections: list[ProcessingSummaryCollection]
+    next_cursor: str | None = None
+    comparison: ProcessingSummaryComparison
+
+
 class CollectionMetadataChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -184,6 +210,30 @@ def processing_status(request: Request, body: ProcessingAssessmentRequest) -> di
         ))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Asset unavailable in this project.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/processing-summary", response_model=ProcessingSummaryPage)
+def processing_summary(
+    request: Request,
+    preset_revision_id: UUID | None = None,
+    cursor: str | None = Query(default=None, max_length=2_048),
+    limit: int = Query(default=100, ge=1, le=250),
+) -> dict[str, Any]:
+    """A bounded asset population chunk for Process readiness rollups."""
+    from ...services.processing_readiness import ProcessingReadinessService
+
+    auth = require_project_read(request)
+    try:
+        return as_response(ProcessingReadinessService(get_repository(request)).summary(
+            project_id=auth.project_id,
+            preset_revision_id=str(preset_revision_id) if preset_revision_id else None,
+            cursor=cursor,
+            limit=limit,
+        ))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Preset revision is unavailable in this project.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

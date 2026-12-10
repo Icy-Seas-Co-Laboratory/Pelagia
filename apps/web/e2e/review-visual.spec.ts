@@ -465,24 +465,32 @@ test('scientific Review workbench preserves selection through configurable table
 	await page.getByRole('navigation', { name: 'Workspace modes' }).getByRole('link', { name: 'Review' }).click();
 	await page.getByRole('button', { name: 'Table', exact: true }).click();
 	const table = page.getByRole('table', { name: 'Observation table' });
-	await expect(table.getByRole('button', { name: /^ROI / })).toHaveCount(100);
+	const buttons = table.locator('tbody').getByRole('button', { name: /^ROI / });
+	await expect(buttons).toHaveCount(100);
 	let queryRequests = 0;
 	page.on('request', (request) => { if (request.url().endsWith('/v2/query/observations')) queryRequests++; });
 	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
 	await page.getByRole('checkbox', { name: 'Source', exact: true }).uncheck();
-	await page.getByRole('button', { name: 'Move Area (px²) left', exact: true }).click();
+	await page.getByRole('button', { name: 'Move Mask area (px²) left', exact: true }).click();
 	await page.getByRole('button', { name: 'Configure table columns', exact: true }).click();
-	await expect(table.getByRole('columnheader').nth(1)).toContainText('Area');
-	await table.getByRole('columnheader', { name: /Area/ }).getByRole('button').click();
-	await table.getByRole('columnheader', { name: /Area/ }).getByRole('button').click();
-	await expect(table.getByRole('columnheader', { name: /Area/ })).toHaveAttribute('aria-sort', 'descending');
-	const buttons = table.getByRole('button', { name: /^ROI / });
+	await expect(table.getByRole('columnheader').nth(1)).toContainText('Mask area');
+	expect(queryRequests).toBe(0);
+	for (const direction of ['asc', 'desc']) {
+		const ordered = page.waitForResponse((response) => {
+			const request = response.request();
+			return request.url().endsWith('/v2/query/observations') && request.method() === 'POST'
+				&& request.postDataJSON().sort === 'area' && request.postDataJSON().direction === direction;
+		});
+		await table.getByRole('columnheader', { name: /Mask area/ }).getByRole('button').click();
+		expect((await ordered).ok()).toBeTruthy();
+	}
+	await expect(table.getByRole('columnheader', { name: /Mask area/ })).toHaveAttribute('aria-sort', 'descending');
 	const expected = await buttons.evaluateAll((rows) => rows.slice(0, 3).map((row) => row.getAttribute('aria-label')));
 	await buttons.first().press('Space');
 	await buttons.nth(2).press('Shift+Space');
 	await expect(table.getByRole('button', { pressed: true })).toHaveCount(3);
 	for (const label of expected) await expect(table.getByRole('button', { name: label!, exact: true })).toHaveAttribute('aria-pressed', 'true');
-	expect(queryRequests).toBe(0);
+	expect(queryRequests).toBe(2);
 });
 
 test('scientific Review workbench searches the whole Production project', async ({ page }) => {

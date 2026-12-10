@@ -532,6 +532,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/dashboard/processing-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Processing Summary
+         * @description A bounded asset population chunk for Process readiness rollups.
+         */
+        get: operations["processing_summary_v2_dashboard_processing_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/dashboard/progress": {
         parameters: {
             query?: never;
@@ -4533,7 +4553,7 @@ export interface components {
              * @default recorded
              * @enum {string}
              */
-            sort: "recorded" | "area" | "source" | "method" | "annotation" | "ml_label" | "ml_confidence" | "prototype_similarity" | "random";
+            sort: "recorded" | "area" | "image_area" | "source" | "method" | "annotation" | "ml_label" | "ml_confidence" | "prototype_similarity" | "random";
             /** Tag Ids All */
             tag_ids_all?: string[];
             /** Tag Ids Any */
@@ -5001,6 +5021,57 @@ export interface components {
             resolved_config: {
                 [key: string]: unknown;
             };
+        };
+        /** ProcessingSummary */
+        ProcessingSummary: {
+            /** Asset Count */
+            asset_count: number;
+            /** Ready Count */
+            ready_count: number;
+            /** Stages */
+            stages: {
+                [key: string]: number;
+            };
+        };
+        /** ProcessingSummaryCollection */
+        ProcessingSummaryCollection: {
+            /** Asset Count */
+            asset_count: number;
+            /** Name */
+            name: string;
+            /** Ready Count */
+            ready_count: number;
+            /** Stages */
+            stages: {
+                [key: string]: number;
+            };
+        };
+        /** ProcessingSummaryComparison */
+        ProcessingSummaryComparison: {
+            /** Preset Name */
+            preset_name?: string | null;
+            /** Preset Revision Id */
+            preset_revision_id?: string | null;
+            /** Preset Revision Number */
+            preset_revision_number?: number | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "explicit_revision" | "project_production_target" | "recorded_production";
+            /** Target Key */
+            target_key?: string | null;
+            /** Target Revision */
+            target_revision?: number | null;
+        };
+        /** ProcessingSummaryPage */
+        ProcessingSummaryPage: {
+            /** Collections */
+            collections: components["schemas"]["ProcessingSummaryCollection"][];
+            comparison: components["schemas"]["ProcessingSummaryComparison"];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            project: components["schemas"]["ProcessingSummary"];
         };
         /** ProfilePreference */
         ProfilePreference: {
@@ -7414,6 +7485,39 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    processing_summary_v2_dashboard_processing_summary_get: {
+        parameters: {
+            query?: {
+                preset_revision_id?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProcessingSummaryPage"];
                 };
             };
             /** @description Validation Error */

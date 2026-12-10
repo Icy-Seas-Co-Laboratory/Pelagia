@@ -1,6 +1,8 @@
 """Describe recorded processing and actionable gaps without scheduling work."""
 from __future__ import annotations
 
+import base64
+import json
 from typing import Any
 
 from ..processing.recipe_fingerprints import stage_operation_keys
@@ -19,7 +21,10 @@ class ProcessingReadinessService:
         self.repository = repository
         self.storage = ProcessingReadinessRepository(repository)
 
-    def assess(self, *, project_id: str, asset_ids: list[str], preset_revision_id: str | None = None) -> dict[str, Any]:
+    def assess(
+        self, *, project_id: str, asset_ids: list[str], preset_revision_id: str | None = None,
+        summary_only: bool = False,
+    ) -> dict[str, Any]:
         assets = self.storage.assets(project_id=project_id, asset_ids=asset_ids)
         if len(assets) != len(set(asset_ids)):
             raise KeyError("An asset is unavailable in this project.")
@@ -40,14 +45,17 @@ class ProcessingReadinessService:
             requests.append({"asset_id": str(asset["id"]), "preferred_job_id": str(asset["preferred_job_id"]) if asset["preferred_job_id"] else None,
                 "preferred_generation_id": str(asset["preferred_generation_id"]) if asset["preferred_generation_id"] else None, "keys": keys})
         cohorts = {str(row["asset_id"]): row for row in self.storage.cohorts(project_id=project_id, requests=requests)}
-        active_requests = []
-        for row in requests:
-            keys = row["keys"] or (cohorts.get(row["asset_id"]) or {}).get("stage_fingerprints")
-            active_requests.append({"asset_id": row["asset_id"], "keys": keys if keys and keys.get("roi_refinement") else None})
-        active = {str(row["asset_id"]): row for row in self.storage.activity(project_id=project_id, requests=active_requests)}
+        active: dict[str, dict[str, Any]] = {}
+        if not summary_only:
+            active_requests = []
+            for row in requests:
+                keys = row["keys"] or (cohorts.get(row["asset_id"]) or {}).get("stage_fingerprints")
+                active_requests.append({"asset_id": row["asset_id"], "keys": keys if keys and keys.get("roi_refinement") else None})
+            active = {str(row["asset_id"]): row for row in self.storage.activity(project_id=project_id, requests=active_requests)}
         histories: dict[str, list[dict[str, Any]]] = {}
-        for row in self.storage.generations(project_id=project_id, asset_ids=asset_ids):
-            histories.setdefault(str(row["asset_id"]), []).append(row)
+        if not summary_only:
+            for row in self.storage.generations(project_id=project_id, asset_ids=asset_ids):
+                histories.setdefault(str(row["asset_id"]), []).append(row)
         requested_keys = {row["asset_id"]: row["keys"] for row in requests}
         coverage_requests = []
         target_ml = ((snapshot or {}).get("settings") or {}).get("ml_evidence") or {}
@@ -66,17 +74,19 @@ class ProcessingReadinessService:
         ml_coverage = {str(row["asset_id"]): row for row in self.storage.ml_coverage(
             project_id=project_id, requests=coverage_requests,
         )}
-        handoff_requests = []
-        for asset in assets:
-            identifier = str(asset["id"])
-            cohort = cohorts.get(identifier) or {}
-            recorded = ((cohort.get("recipe") or {}).get("preset") or {})
-            model = ((snapshot or recorded).get("settings") or {}).get("ml_evidence") or {}
-            if model.get("enabled"):
-                handoff_requests.append({"asset_id": identifier, "job_id": str(cohort["job_id"]) if cohort.get("job_id") else None,
-                    "generation_id": str(cohort["generation_id"]) if cohort.get("generation_id") else None,
-                    "model_ref": model.get("model_ref"), "fingerprint": model.get("model_fingerprint_sha256")})
-        handoffs = PresetMlStatusRepository(self.repository).assets(project_id=project_id, requests=handoff_requests)
+        handoffs: dict[str, dict[str, Any]] = {}
+        if not summary_only:
+            handoff_requests = []
+            for asset in assets:
+                identifier = str(asset["id"])
+                cohort = cohorts.get(identifier) or {}
+                recorded = ((cohort.get("recipe") or {}).get("preset") or {})
+                model = ((snapshot or recorded).get("settings") or {}).get("ml_evidence") or {}
+                if model.get("enabled"):
+                    handoff_requests.append({"asset_id": identifier, "job_id": str(cohort["job_id"]) if cohort.get("job_id") else None,
+                        "generation_id": str(cohort["generation_id"]) if cohort.get("generation_id") else None,
+                        "model_ref": model.get("model_ref"), "fingerprint": model.get("model_fingerprint_sha256")})
+            handoffs = PresetMlStatusRepository(self.repository).assets(project_id=project_id, requests=handoff_requests)
         items = []
         for asset in assets:
             identifier = str(asset["id"])
@@ -172,4 +182,117 @@ class ProcessingReadinessService:
             "comparison": comparison,
             "scope": "requested_assets",
             "ml_required": False,
+        }
+
+    @staticmethod
+    def _summary_cursor_encode(payload: dict[str, Any]) -> str:
+        encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        return base64.urlsafe_b64encode(encoded).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def _summary_cursor_decode(cursor: str | None) -> dict[str, Any]:
+        if cursor is None:
+            return {}
+        try:
+            decoded = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+            payload = json.loads(decoded)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Invalid processing summary cursor.") from exc
+        if not isinstance(payload, dict) or payload.get("v") != 1:
+            raise ValueError("Invalid processing summary cursor.")
+        return payload
+
+    @staticmethod
+    def _empty_summary() -> dict[str, Any]:
+        return {
+            "asset_count": 0,
+            "ready_count": 0,
+            "stages": {
+                "source": 0,
+                **{stage: 0 for stage in STAGES},
+            },
+        }
+
+    @classmethod
+    def _add_summary_item(cls, summary: dict[str, Any], item: dict[str, Any]) -> None:
+        summary["asset_count"] += 1
+        if item["ready"]:
+            summary["ready_count"] += 1
+        # Source registration is the Processing steps source state. It is
+        # intentionally counted independently of filesystem availability.
+        summary["stages"]["source"] += 1
+        for stage in item["stages"]:
+            if stage["state"] == "complete":
+                summary["stages"][stage["id"]] += 1
+
+    def summary(
+        self,
+        *,
+        project_id: str,
+        preset_revision_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Assess one stable population chunk and aggregate it by collection.
+
+        Clients combine chunks only when their opaque cursor chain remains
+        valid. The cursor binds both project and comparison target, preventing
+        a Production target edit from silently mixing two definitions of
+        complete in a displayed rollup.
+        """
+        state = self._summary_cursor_decode(cursor)
+        requested = str(preset_revision_id) if preset_revision_id else None
+        if state and (state.get("project_id") != str(project_id)
+                      or state.get("requested_preset_revision_id") != requested):
+            raise ValueError("Processing summary cursor does not match this project or requested preset revision.")
+        comparison = ProjectPresetTargetService(self.repository).comparison(
+            project_id=project_id, preset_revision_id=requested,
+        )
+        target_identity = {
+            "source": comparison["source"],
+            "preset_revision_id": comparison["preset_revision_id"],
+            "target_revision": comparison["target_revision"],
+        }
+        if state and state.get("comparison") != target_identity:
+            raise ValueError("Processing comparison changed; restart the summary.")
+        rows, has_more = self.storage.summary_asset_page(
+            project_id=project_id, limit=limit, after_id=state.get("after_id"),
+        )
+        try:
+            assessment = self.assess(
+                project_id=project_id,
+                asset_ids=[str(row["id"]) for row in rows],
+                preset_revision_id=requested,
+                summary_only=True,
+            ) if rows or comparison["preset_revision_id"] else {"items": [], "comparison": comparison}
+        except KeyError as exc:
+            # An asset can be archived between the bounded page query and the
+            # readiness query. Never expose that as an unhandled server error.
+            raise ValueError("Processing population changed; retry the summary.") from exc
+        # ``assess`` resolves the same comparison, but retain this assertion as
+        # a guard if target resolution changes between the bounded reads.
+        if assessment["comparison"] != comparison:
+            raise ValueError("Processing comparison changed; restart the summary.")
+        project = self._empty_summary()
+        collections: dict[str, dict[str, Any]] = {}
+        by_asset = {item["asset_id"]: item for item in assessment["items"]}
+        for row in rows:
+            item = by_asset[str(row["id"])]
+            self._add_summary_item(project, item)
+            # Memberships are distinct at registration time; retain a set here
+            # to ensure malformed historical rows cannot double-count assets.
+            for name in dict.fromkeys(str(value) for value in row.get("collections") or [] if value):
+                bucket = collections.setdefault(name, {"name": name, **self._empty_summary()})
+                self._add_summary_item(bucket, item)
+        next_cursor = None
+        if has_more and rows:
+            next_cursor = self._summary_cursor_encode({
+                "v": 1, "project_id": str(project_id), "after_id": str(rows[-1]["id"]),
+                "requested_preset_revision_id": requested, "comparison": target_identity,
+            })
+        return {
+            "project": project,
+            "collections": [collections[name] for name in sorted(collections, key=str.casefold)],
+            "next_cursor": next_cursor,
+            "comparison": comparison,
         }

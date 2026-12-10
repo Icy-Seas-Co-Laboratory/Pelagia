@@ -383,10 +383,10 @@ class RefinementGenerationRepository:
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 251:
             raise ValueError("limit must be between 1 and 251.")
-        if sort not in {"recorded", "area", "source", "method", "annotation", "ml_label", "ml_confidence", "prototype_similarity", "random"}:
+        if sort not in {"recorded", "area", "image_area", "source", "method", "annotation", "ml_label", "ml_confidence", "prototype_similarity", "random"}:
             raise ValueError("Unknown observation sort.")
         if direction is None:
-            direction = "desc" if sort == "area" else "asc"
+            direction = "desc" if sort in {"area", "image_area"} else "asc"
         if direction not in {"asc", "desc"}:
             raise ValueError("Unknown observation direction.")
         if isinstance(random_seed, bool) or not isinstance(random_seed, int) or not 0 <= random_seed <= 2_147_483_647:
@@ -407,9 +407,29 @@ class RefinementGenerationRepository:
             conditions.append("rois.refinement_method = %s")
             params.append(method)
 
+        # A raster's canvas is deliberately distinct from the object's mask
+        # area.  Keep this expression aligned with ``_observation_view``: a
+        # valid raster extent has two spatial integer dimensions, optionally
+        # followed by a channel dimension. Invalid/missing legacy shapes sort
+        # after known sizes. Bound integer lengths before multiplying so invalid
+        # legacy values cannot overflow the SQL sort key.
+        image_area_expression = """CASE
+            WHEN jsonb_typeof(rois.roi_shape) <> 'array' THEN NULL
+            WHEN jsonb_array_length(rois.roi_shape) NOT IN (2, 3) THEN NULL
+            WHEN jsonb_typeof(rois.roi_shape -> 0) <> 'number'
+              OR jsonb_typeof(rois.roi_shape -> 1) <> 'number' THEN NULL
+            WHEN jsonb_array_length(rois.roi_shape) = 3 AND (
+                jsonb_typeof(rois.roi_shape -> 2) <> 'number'
+                OR (rois.roi_shape ->> 2) !~ '^[1-9][0-9]*$'
+            ) THEN NULL
+            WHEN (rois.roi_shape ->> 0) !~ '^[1-9][0-9]{0,8}$'
+              OR (rois.roi_shape ->> 1) !~ '^[1-9][0-9]{0,8}$' THEN NULL
+            ELSE (rois.roi_shape ->> 0)::bigint * (rois.roi_shape ->> 1)::bigint
+        END"""
         sort_expressions = {
             "recorded": "rois.created_at",
             "area": "rois.area",
+            "image_area": image_area_expression,
             "source": "coalesce(asset.filename, rois.metadata->>'source_filename', rois.metadata->>'external_item_id', 'Imported ROI')",
             "method": "rois.refinement_method",
             "annotation": "coalesce(current_label.display_name, current_label.name)",
@@ -452,6 +472,7 @@ class RefinementGenerationRepository:
                            rois.roi_index, rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h,
                            rois.crop_bbox_x, rois.crop_bbox_y, rois.crop_bbox_w, rois.crop_bbox_h,
                            rois.area, rois.roi_shape, rois.refinement_method, rois.created_at,
+                           {image_area_expression if sort == "image_area" else "NULL"} AS image_sort_area,
                            rois.import_generation_id, rois.mask_payload_ref,
                            CASE WHEN rois.import_generation_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
                              'source_filename', rois.metadata->'source_filename',

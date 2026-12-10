@@ -101,7 +101,7 @@ def test_review_query_uses_full_scope_order_count_random_and_plot_ranges(postgre
     }).status_code == 200
     with postgres_repo.connect() as connection:
         connection.execute(
-            f"UPDATE {postgres_repo.schema}.versioned_refined_rois SET area = 4 "
+            f"UPDATE {postgres_repo.schema}.versioned_refined_rois SET area = 4, roi_shape = '[2, 3]'::jsonb "
             "WHERE generation_id = %s AND roi_index = 1", (generation["id"],),
         )
         connection.commit()
@@ -118,6 +118,32 @@ def test_review_query_uses_full_scope_order_count_random_and_plot_ranges(postgre
     })
     assert [item["area"] for item in second.json()["observations"]] == [4], second.json()
     assert second.json()["methods"] == []
+
+    image_area_asc = client.post("/v2/query/observations", headers=viewer, json={
+        "sort": "image_area", "direction": "asc", "limit": 1,
+    })
+    assert image_area_asc.status_code == 200, image_area_asc.text
+    image_first = image_area_asc.json()
+    assert image_first["observations"][0]["image_width"] == 2
+    assert image_first["observations"][0]["image_height"] == 2
+    image_area_asc_next = client.post("/v2/query/observations", headers=viewer, json={
+        "sort": "image_area", "direction": "asc", "limit": 1, "cursor": image_first["next_cursor"],
+    })
+    assert image_area_asc_next.status_code == 200, image_area_asc_next.text
+    assert image_area_asc_next.json()["observations"][0]["image_width"] == 3
+    assert image_area_asc_next.json()["observations"][0]["image_height"] == 2
+
+    image_area_desc = client.post("/v2/query/observations", headers=viewer, json={
+        "sort": "image_area", "direction": "desc", "limit": 1,
+    })
+    assert image_area_desc.status_code == 200, image_area_desc.text
+    image_desc_first = image_area_desc.json()
+    assert image_desc_first["observations"][0]["image_width"] == 3
+    image_area_desc_next = client.post("/v2/query/observations", headers=viewer, json={
+        "sort": "image_area", "direction": "desc", "limit": 1, "cursor": image_desc_first["next_cursor"],
+    })
+    assert image_area_desc_next.status_code == 200, image_area_desc_next.text
+    assert image_area_desc_next.json()["observations"][0]["image_width"] == 2
 
     random_one = client.post("/v2/query/observations", headers=viewer, json={
         "sort": "random", "random_seed": 17, "limit": 1,
@@ -162,3 +188,15 @@ def test_review_query_uses_full_scope_order_count_random_and_plot_ranges(postgre
     facets = client.post("/v2/review/taxonomy-facets", headers=viewer, json={})
     assert facets.status_code == 200, facets.text
     assert facets.json() == {"facets": [], "matching_count": 2, "count_status": "exact"}
+
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.versioned_refined_rois SET roi_shape = '[2, 3, 0]'::jsonb "
+            "WHERE generation_id = %s AND roi_index = 1", (generation["id"],),
+        )
+        connection.commit()
+    missing_shape = client.post("/v2/query/observations", headers=viewer, json={
+        "sort": "image_area", "direction": "desc",
+    })
+    assert missing_shape.status_code == 200, missing_shape.text
+    assert [item["image_width"] for item in missing_shape.json()["observations"]] == [2, None]
