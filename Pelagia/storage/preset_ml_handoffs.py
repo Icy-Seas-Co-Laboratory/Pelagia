@@ -548,11 +548,13 @@ class PresetMlHandoffRepository:
     def claim_units(
         self, *, project_id: UUID | str, handoff_id: UUID | str,
         consumer_job_id: UUID | str, worker_id: str, lease_token: UUID | str,
-        limit: int = 8,
+        limit: int | None = 8, roi_limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Lease a bounded group of checkpoint units under the CLASSIFY claim."""
-        if not 1 <= int(limit) <= 256:
+        if limit is not None and not 1 <= limit <= 256:
             raise ValueError("ML handoff claim limit must be 1 through 256.")
+        if roi_limit is not None and roi_limit < 1:
+            raise ValueError("ML handoff ROI limit must be positive.")
         project, handoff = UUID(str(project_id)), UUID(str(handoff_id))
         consumer, lease = UUID(str(consumer_job_id)), UUID(str(lease_token))
         with self.repository.connect() as connection:
@@ -567,19 +569,35 @@ class PresetMlHandoffRepository:
                               AND lease_token<>%s""", (project, handoff, lease),
                     )
                     cursor.execute(
-                        f"""WITH ready AS (
-                                SELECT id FROM {self.schema}.preset_ml_handoff_units
+                        f"""WITH candidates AS (
+                                SELECT id, created_at, observation_count,
+                                       CASE WHEN error_detail=%s THEN 1 ELSE 0 END AS priority
+                                FROM {self.schema}.preset_ml_handoff_units
                                 WHERE project_id=%s AND handoff_id=%s AND status='pending'
-                                ORDER BY CASE WHEN error_detail=%s THEN 1 ELSE 0 END,
-                                         created_at,id
-                                FOR UPDATE SKIP LOCKED LIMIT %s
+                                ORDER BY priority, created_at, id LIMIT %s
+                            ), ranked AS (
+                                SELECT id, observation_count, row_number() OVER claim_order AS position,
+                                       sum(observation_count) OVER claim_order AS cumulative_rois
+                                FROM candidates
+                                WINDOW claim_order AS (ORDER BY priority, created_at, id)
+                            ), ready AS (
+                                SELECT unit.id, ranked.position FROM ranked
+                                JOIN {self.schema}.preset_ml_handoff_units unit ON unit.id=ranked.id
+                                WHERE unit.status='pending'
+                                  AND (%s::bigint IS NULL OR ranked.cumulative_rois <= %s
+                                       OR ranked.cumulative_rois = ranked.observation_count)
+                                ORDER BY ranked.position
+                                FOR UPDATE OF unit SKIP LOCKED
+                            ), updated AS (
+                                UPDATE {self.schema}.preset_ml_handoff_units unit
+                                SET status='working',consumer_job_id=%s,lease_token=%s,
+                                    attempt_count=attempt_count+1,leased_at=NOW(),updated_at=NOW(),
+                                    error_detail=NULL
+                                FROM ready WHERE unit.id=ready.id RETURNING unit.*
                             )
-                            UPDATE {self.schema}.preset_ml_handoff_units unit
-                            SET status='working',consumer_job_id=%s,lease_token=%s,
-                                attempt_count=attempt_count+1,leased_at=NOW(),updated_at=NOW(),
-                                error_detail=NULL
-                            FROM ready WHERE unit.id=ready.id RETURNING unit.*""",
-                        (project, handoff, ML_ZERO_UNIT_WAIT_DETAIL, int(limit), consumer, lease),
+                            SELECT updated.* FROM updated JOIN ready USING (id)
+                            ORDER BY ready.position""",
+                        (ML_ZERO_UNIT_WAIT_DETAIL, project, handoff, limit, roi_limit, roi_limit, consumer, lease),
                     )
                     units = list(cursor.fetchall())
                     cursor.execute(

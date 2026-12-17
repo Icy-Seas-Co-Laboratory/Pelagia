@@ -679,6 +679,23 @@ def test_optional_ml_backlog_capacity_configuration(monkeypatch, tmp_path):
         CoreConfig.load(local_config_path=None)
 
 
+def test_ml_checkpoint_claim_configuration(monkeypatch):
+    config = CoreConfig.load(local_config_path=None, use_env=False).oracle
+    assert config.max_checkpoints_per_ml_claim == 0
+    assert config.max_rois_per_ml_claim == 8192
+    monkeypatch.setenv("PELAGIA_ORACLE_MAX_ROIS_PER_ML_CLAIM", "4096")
+    assert CoreConfig.load(local_config_path=None).oracle.max_rois_per_ml_claim == 4096
+    monkeypatch.setenv("PELAGIA_ORACLE_MAX_CHECKPOINTS_PER_ML_CLAIM", "128")
+    assert CoreConfig.load(local_config_path=None).oracle.max_checkpoints_per_ml_claim == 128
+    monkeypatch.setenv("PELAGIA_ORACLE_MAX_CHECKPOINTS_PER_ML_CLAIM", "257")
+    with pytest.raises(ValueError, match="max_checkpoints_per_ml_claim"):
+        CoreConfig.load(local_config_path=None)
+    monkeypatch.setenv("PELAGIA_ORACLE_MAX_CHECKPOINTS_PER_ML_CLAIM", "0")
+    monkeypatch.setenv("PELAGIA_ORACLE_MAX_ROIS_PER_ML_CLAIM", "0")
+    with pytest.raises(ValueError, match="max_rois_per_ml_claim"):
+        CoreConfig.load(local_config_path=None)
+
+
 def test_core_config_reads_dedicated_project_storage(tmp_path):
     project_id = "a1234567-89ab-4cde-8f01-23456789abcd"
     config_path = tmp_path / "pelagia.toml"

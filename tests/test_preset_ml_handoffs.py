@@ -58,6 +58,47 @@ def _completed_cpu_handoff(repository, tmp_path):
     return environment, completed, handoff
 
 
+@pytest.mark.parametrize(("counts", "checkpoint_limit", "claims"), [
+    ([0, 2100, 3200, 2892, 0], None, [[0, 2100, 3200, 2892, 0]]),
+    ([0, 4100, 4092, 1, 0], None, [[0, 4100, 4092], [1, 0]]),
+    ([0, 9000, 0, 7, 0], None, [[0, 9000], [0, 7, 0]]),
+    ([0, 0, 0, 0, 0], None, [[0, 0, 0, 0, 0]]),
+    ([0, 100, 0, 200, 0], 3, [[0, 100, 0], [200, 0]]),
+])
+def test_ml_claims_take_an_asset_prefix_budgeted_by_rois(
+    postgres_repo, tmp_path, counts, checkpoint_limit, claims,
+):
+    environment, _producer, handoff = _completed_cpu_handoff(postgres_repo, tmp_path)
+    units_table = f"{postgres_repo.schema}.preset_ml_handoff_units"
+    with postgres_repo.connect() as conn:
+        rows = conn.execute(
+            f"SELECT id FROM {units_table} WHERE handoff_id=%s ORDER BY created_at, id",
+            (handoff["id"],),
+        ).fetchall()
+        for count, unit in zip(counts, rows, strict=True):
+            conn.execute(f"UPDATE {units_table} SET observation_count=%s WHERE id=%s", (count, unit["id"]))
+        conn.commit()
+    [job] = postgres_repo.claim_jobs("ml-roi-budget", stages=[PipelineStage.CLASSIFY], limit=1)
+    ledger = PresetMlHandoffRepository(postgres_repo)
+    options = dict(
+        project_id=environment.project_id, handoff_id=handoff["id"],
+        consumer_job_id=job["id"], worker_id=job["worker_id"], lease_token=job["lease_token"],
+        limit=checkpoint_limit, roi_limit=8192,
+    )
+    for expected in claims:
+        leased = ledger.claim_units(**options)
+        assert [unit["observation_count"] for unit in leased] == expected
+        # Simulate durable completion here. Evidence publication is tested separately.
+        with postgres_repo.connect() as conn:
+            conn.execute(
+                f"""UPDATE {units_table} SET status='complete', lease_token=NULL, completed_at=NOW()
+                    WHERE id=ANY(%s) AND lease_token=%s""",
+                ([unit["id"] for unit in leased], job["lease_token"]),
+            )
+            conn.commit()
+    assert ledger.claim_units(**options) == []
+
+
 def test_identical_request_reuses_one_scientific_handoff_and_child(postgres_repo, tmp_path):
     environment, producer, original = _completed_cpu_handoff(postgres_repo, tmp_path)
     request = postgres_repo.create_job(

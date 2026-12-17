@@ -7,6 +7,11 @@ The report identifies absent objects and discrepancies between recorded and
 observed byte lengths. SHA-256 values are observations of the fetched bytes.
 Store addresses can use a deployment-specific digest algorithm.
 
+Production recipes that reuse a complete ROI population rely on the recorded
+source binding and retained generation. They do not scan the source file or
+prefetch all ROI images and masks to verify storage. Workers still validate
+payloads when they read them for processing or inference.
+
 The check accepts up to 1,000 inputs and 1,000 outputs, 4,000 distinct references,
 and 128 MiB of declared object bytes. It is scoped to the authenticated project.
 The reference inventory covers the retained refinement generation, with other

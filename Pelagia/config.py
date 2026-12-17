@@ -222,10 +222,16 @@ class OracleConfig:
     retry_attempts: int = 2
     recovery_poll_seconds: float = 30.0
     max_pending_observations: int = 0
+    max_rois_per_ml_claim: int = 8192
+    max_checkpoints_per_ml_claim: int = 0
 
     def __post_init__(self) -> None:
         if self.max_pending_observations < 0:
             raise ValueError("oracle.max_pending_observations must be non-negative.")
+        if self.max_rois_per_ml_claim < 1:
+            raise ValueError("oracle.max_rois_per_ml_claim must be positive.")
+        if not 0 <= self.max_checkpoints_per_ml_claim <= 256:
+            raise ValueError("oracle.max_checkpoints_per_ml_claim must be 0 through 256.")
 
 
 @dataclass(slots=True)
@@ -764,6 +770,13 @@ def _apply_env_overrides(settings: dict[str, Any]) -> None:
     _set_from_env(settings, "oracle", "retry_attempts", "PELAGIA_ORACLE_RETRY_ATTEMPTS", int)
     _set_from_env(settings, "oracle", "max_pending_observations", "PELAGIA_ORACLE_MAX_PENDING_OBSERVATIONS", int)
     _set_from_env(
+        settings, "oracle", "max_rois_per_ml_claim", "PELAGIA_ORACLE_MAX_ROIS_PER_ML_CLAIM", int,
+    )
+    _set_from_env(
+        settings, "oracle", "max_checkpoints_per_ml_claim",
+        "PELAGIA_ORACLE_MAX_CHECKPOINTS_PER_ML_CLAIM", int,
+    )
+    _set_from_env(
         settings, "oracle", "recovery_poll_seconds",
         "PELAGIA_ORACLE_RECOVERY_POLL_SECONDS", float,
     )
@@ -1109,6 +1122,10 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
             max_output_bytes_per_item=int(oracle.get("max_output_bytes_per_item", OracleConfig.max_output_bytes_per_item)),
             retry_attempts=int(oracle.get("retry_attempts", OracleConfig.retry_attempts)),
             max_pending_observations=int(oracle.get("max_pending_observations", OracleConfig.max_pending_observations)),
+            max_rois_per_ml_claim=int(oracle.get("max_rois_per_ml_claim", OracleConfig.max_rois_per_ml_claim)),
+            max_checkpoints_per_ml_claim=int(
+                oracle.get("max_checkpoints_per_ml_claim", OracleConfig.max_checkpoints_per_ml_claim)
+            ),
             recovery_poll_seconds=float(
                 oracle.get("recovery_poll_seconds", OracleConfig.recovery_poll_seconds)
             ),

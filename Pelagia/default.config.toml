@@ -380,6 +380,10 @@ recovery_poll_seconds = 30.0
 # Optional per-project ML backlog high watermark; 0 leaves it disabled.
 # CPU work resumes below 80% of this limit.
 max_pending_observations = 0
+# Target number of ROIs from one asset; a single oversized checkpoint may exceed it.
+max_rois_per_ml_claim = 8192
+# Optional additional checkpoint count limit; 0 disables it.
+max_checkpoints_per_ml_claim = 0
 
 [logging]
 # JSONL output and job-event history. Must work even when PostgreSQL is down.

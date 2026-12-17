@@ -1,6 +1,5 @@
 """Cross-preset production reuse executes only the changed scientific suffix."""
 from copy import deepcopy
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -13,33 +12,10 @@ from Pelagia.services.processing_populations import ProcessingPopulationService
 from Pelagia.services.processing_presets import PRESET_PIPELINE_VERSION, ProcessingPresetService
 from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
-from Pelagia.storage.skerrykv import SkerryKVStore
 from Pelagia.workers.registry import default_handler_registry
 from Pelagia.workers.worker import Worker
 from test_postgres import postgres_repo  # noqa: F401
 from test_preset_recipe_execution import _setup
-
-
-def test_retained_skerry_products_use_content_address_verification(monkeypatch):
-    store = SkerryKVStore("http://skerry.test")
-    context = SimpleNamespace(repository=SimpleNamespace(schema="pelagia"), hot_storage=store)
-    service = RecipeStageReuseService(context)
-    monkeypatch.setattr(service, "checkpoints", lambda **kwargs: iter([{
-        "products": [
-            {"product_key": "refined/0/image", "descriptor": {"payload_ref": "a" * 64, "payload_byte_count": 2}},
-            {"product_key": "refined/0/mask", "descriptor": {"payload_ref": "b" * 64, "payload_byte_count": 1}},
-            {"product_key": "source/image", "descriptor": {}},
-        ],
-    }]))
-
-    def verify_objects(objects):
-        assert list(objects) == [("a" * 64, 2), ("b" * 64, 1)]
-        yield from (1, 2)
-
-    monkeypatch.setattr(store, "verify_objects", verify_objects)
-    assert service.validate_available_products(project_id="p", consumer_job_id="j") == {
-        "product_count": 2, "payload_byte_count": 3,
-    }
 
 
 def _run(env, revision_id):
@@ -116,6 +92,8 @@ def test_identical_run_reuses_population_without_new_checkpoints(postgres_repo, 
     def forbidden(*args, **kwargs):
         raise AssertionError('reused analysis decoded source')
     monkeypatch.setattr('Pelagia.services.preset_recipe_execution._frames', forbidden)
+    monkeypatch.setattr('Pelagia.services.preset_recipe_execution._verify_source', forbidden)
+    monkeypatch.setattr(env.output_store, 'get_store', forbidden)
     second = _run(env, preset['current_revision']['id'])
     assert second['status'] == 'succeeded', second.get('error_message')
     assert second['result']['executed_stages'] == []
@@ -161,7 +139,7 @@ def test_reuse_index_never_crosses_project_scope(postgres_repo, tmp_path):
     ) is None
 
 
-def test_full_reuse_refuses_missing_scientific_payload(postgres_repo, tmp_path):
+def test_full_reuse_does_not_read_missing_retained_payload(postgres_repo, tmp_path):
     env, preset = _setup(postgres_repo, tmp_path)
     first = _run(env, preset['current_revision']['id'])
     assert first['status'] == 'succeeded', first.get('error_message')
@@ -175,8 +153,8 @@ def test_full_reuse_refuses_missing_scientific_payload(postgres_repo, tmp_path):
     env.output_store.payloads.pop(refined['descriptor']['payload_ref'])
 
     second = _run(env, preset['current_revision']['id'])
-    assert second['status'] == 'queued'
-    assert 'Reusable product refined/0/image is unavailable' in second['error_message']
+    assert second['status'] == 'succeeded', second.get('error_message')
+    assert second['result']['executed_frame_count'] == 0
     assert not products.list_checkpoints(str(second['id']), project_id=env.project_id)
 
 

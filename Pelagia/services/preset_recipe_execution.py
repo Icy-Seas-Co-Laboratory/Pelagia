@@ -656,7 +656,6 @@ def execute_registered_recipe(
         or "asset_archive" in (current.get("metadata") or {})
     ):
         raise ValueError("Frozen registered asset changed before execution.")
-    path = SourceExplorerPreviewService._registered_path(asset, kind=str(asset["kind"]))
     policy = ProjectArrayStoragePolicy.from_dict(snapshot["storage_policy"])
     if policy.project_id != project_id:
         raise ValueError("Recipe storage policy belongs to another project.")
@@ -664,27 +663,25 @@ def execute_registered_recipe(
         job, context, stage=PipelineStage.SEGMENT.value, unit="frames", total=None,
         control_poll_interval_s=0.25, update_summary=False,
     )
+    reuse_service = None
+    if reuse:
+        from .recipe_stage_reuse import RecipeStageReuseService
+
+        reuse_service = RecipeStageReuseService(context)
+        if reuse["mode"] == "ml_only":
+            progress.start("Reusing retained ROI results")
+            reuse_service.bind_consumer(job=job, reuse=reuse)
+            return _execute_reused_analysis(job, context, progress)
     progress.start("Verifying registered source for preset processing")
+    path = SourceExplorerPreviewService._registered_path(asset, kind=str(asset["kind"]))
     with measure_phase("source_verify"):
         source_stat = _verify_source(
             path, str(asset["kind"]), str(asset["checksum"]), progress.checkpoint
         )
         if source_revision(path, str(asset["kind"])) != source_stat:
             raise ValueError("Registered source changed between verification and decoding.")
-    reuse_service = None
-    if reuse:
-        from .recipe_stage_reuse import RecipeStageReuseService
-
-        reuse_service = RecipeStageReuseService(context)
+    if reuse_service is not None:
         reuse_service.bind_consumer(job=job, reuse=reuse)
-        if reuse["mode"] == "ml_only":
-            progress.update(0, current={"phase": "validating_reused_products"},
-                            message="Verifying retained ROI products", force=True)
-            reuse_service.validate_available_products(
-                project_id=project_id, consumer_job_id=str(job["id"]),
-                checkpoint=progress.checkpoint,
-            )
-            return _execute_reused_analysis(job, context, progress, path, source_stat, reuse_service)
     settings = snapshot["settings"]
     ml_capacity = (
         PresetMlCapacityService(context)
@@ -1199,7 +1196,7 @@ def _input_decoder(checkpoint: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _execute_reused_analysis(job, context, progress, path, source_stat, service):
+def _execute_reused_analysis(job, context, progress):
     """Consume a frozen retained ROI population without recreating its records."""
     body = job["payload"]["registered_preset_recipe"]
     reuse, snapshot = body["reuse"], body["preset"]
@@ -1252,7 +1249,5 @@ def _execute_reused_analysis(job, context, progress, path, source_stat, service)
             outcome["reused_stages"].append("ml_evidence")
     else:
         outcome["ml_evidence"] = {"enabled": False, "status": "not_required"}
-    if source_revision(path, str(body["asset"]["kind"])) != source_stat:
-        raise ValueError("Registered source changed while its retained analysis was reused.")
     progress.finish(completed=int(reuse["frame_count"]), message="Reused retained ROI results")
     return outcome

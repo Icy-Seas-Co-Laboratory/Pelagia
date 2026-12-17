@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
-from ..storage.blob_store import project_hot_store
 from ..storage.recipe_stage_reuse import RecipeStageReuseRepository
-from ..storage.skerrykv import SkerryKVStore
 from .context import AppContext
 
 
@@ -76,52 +73,3 @@ class RecipeStageReuseService:
             after = str(page[-1]["unit_key"])
             if len(page) < page_size:
                 return
-
-    def validate_available_products(
-        self, *, project_id: str, consumer_job_id: str,
-        checkpoint: Callable[[], None] | None = None,
-    ) -> dict[str, int]:
-        """Verify retained final ROI payloads before reusing an analysis."""
-        store = project_hot_store(self.context.repository, project_id) or self.context.hot_storage
-        if store is None:
-            raise ValueError("Reusable scientific product storage is unavailable.")
-
-        def products() -> Iterator[tuple[str, str, int | None, Mapping[str, Any]]]:
-            for saved in self.checkpoints(project_id=project_id, consumer_job_id=consumer_job_id):
-                for product in saved["products"]:
-                    key = str(product["product_key"])
-                    if not (key.startswith("refined/") and key.endswith(("/image", "/mask"))):
-                        continue
-                    descriptor = product.get("descriptor") or {}
-                    reference = descriptor.get("payload_ref")
-                    if not isinstance(reference, str) or not reference:
-                        raise ValueError(f"Reusable product {key} has no payload reference.")
-                    expected = descriptor.get("payload_byte_count")
-                    if checkpoint is not None:
-                        checkpoint()
-                    yield key, reference, int(expected) if expected is not None else None, descriptor
-
-        def legacy_sizes() -> Iterator[int]:
-            for key, reference, expected, descriptor in products():
-                try:
-                    payload = bytes(store.get_store(reference))
-                except Exception as exc:
-                    raise ValueError(f"Reusable product {key} is unavailable: {exc}") from exc
-                if expected is not None and len(payload) != expected:
-                    raise ValueError(f"Reusable product {key} has an incomplete stored payload.")
-                if hashlib.sha256(payload).hexdigest() != descriptor.get("sha256"):
-                    raise ValueError(f"Reusable product {key} failed its stored payload hash.")
-                yield len(payload)
-
-        if isinstance(store, SkerryKVStore):
-            # SkerryKV verifies BLAKE3 against each requested content address.
-            sizes = store.verify_objects((reference, expected) for _, reference, expected, _ in products())
-        else:
-            sizes = legacy_sizes()
-        checked = checked_bytes = 0
-        for size in sizes:
-            checked += 1
-            checked_bytes += size
-            if checkpoint is not None:
-                checkpoint()
-        return {"product_count": checked, "payload_byte_count": checked_bytes}

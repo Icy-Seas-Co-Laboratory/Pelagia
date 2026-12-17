@@ -118,6 +118,15 @@ eligible below 80% (rounded up). Capacity waits preserve checkpoint products and
 refund their claim attempt. Overshoot is bounded by one checkpoint per active
 CPU worker; this setting is not a hard byte or whole-instance memory limit.
 
+`oracle.max_rois_per_ml_claim` (`PELAGIA_ORACLE_MAX_ROIS_PER_ML_CLAIM`) defaults
+to 8,192 ROIs. Each claim takes a prefix of available checkpoints from one
+asset's ML handoff. The worker takes the whole remainder when it fits and returns
+to the queue between slices of larger assets. A single oversized checkpoint can
+exceed the limit so that it can still be processed.
+`oracle.max_checkpoints_per_ml_claim` optionally applies an additional checkpoint
+count limit from 1 through 256, with 0 disabling it. Oracle request item and byte
+limits apply independently to each inference batch.
+
 ## Independent-dispatch acceptance — December 5, 2026
 
 183 focused backend checks passed for handoffs, dispatch, batching, evidence,

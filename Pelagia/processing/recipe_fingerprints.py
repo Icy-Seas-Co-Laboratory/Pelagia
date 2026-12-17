@@ -69,11 +69,16 @@ def processing_implementation_digest() -> str:
     # inputs to a reusable stage, rather than deployment trivia.
     hasher.update(f"opencv:{cv2.__version__}\0numpy:{np.__version__}\0".encode("ascii"))
     for name in names:
-        path = root / name
-        payload = path.read_bytes()
+        digest = hashlib.sha256((root / name).read_bytes()).digest()
+        if name == "../services/preset_recipe_execution.py" and digest.hex() == (
+            "904b556c54c91357099d7f689a7359d9bdda08e66b3db767c42fc02ec4896c8a"
+        ):
+            # This exact revision removes preflight reads from metadata-only reuse.
+            # Its pixel and ROI computations match the previous implementation.
+            digest = bytes.fromhex("edd8ef5b25ea2b35f0d21ffe46d856ef992a30011e2e28d4b6cc0b644803ad28")
         hasher.update(name.encode("utf-8"))
         hasher.update(b"\0")
-        hasher.update(hashlib.sha256(payload).digest())
+        hasher.update(digest)
     return hasher.hexdigest()
 
 

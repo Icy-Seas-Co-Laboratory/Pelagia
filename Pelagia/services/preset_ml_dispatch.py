@@ -55,12 +55,16 @@ class PresetMlEvidenceDispatchService:
     def execute(
         self, *, project_id: str, consumer_job_id: str, payload: Mapping[str, Any],
         worker_id: str, lease_token: str, checkpoint: Callable[[], None] | None = None,
-        unit_limit: int = 64,
+        unit_limit: int | None = None,
     ) -> dict[str, Any]:
         handoff_id, payload_producer, request_job_id = self._payload(payload)
+        settings = self.context.config.oracle
+        if unit_limit is None:
+            unit_limit = settings.max_checkpoints_per_ml_claim or None
         units = self.handoffs.claim_units(
             project_id=project_id, handoff_id=handoff_id, consumer_job_id=consumer_job_id,
-            worker_id=worker_id, lease_token=lease_token, limit=max(1, int(unit_limit)),
+            worker_id=worker_id, lease_token=lease_token, limit=unit_limit,
+            roi_limit=settings.max_rois_per_ml_claim,
         )
         claimed = [str(value["id"]) for value in units]
         completed: list[str] = []

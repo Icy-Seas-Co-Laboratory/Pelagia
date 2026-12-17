@@ -1021,7 +1021,7 @@ counts. The dev constraint was audited and validated after the additive migratio
 | Canonical stage fingerprints | implemented, focused-tested | Source/acquisition/settings/upstream/pipeline/storage plus bounded code and OpenCV/NumPy provenance; equivalent JSON numbers share keys |
 | Producer index and frozen consumer links | implemented, PostgreSQL tested, applied locally | Completed eligible producers only; Migration 0059 is applied |
 | Exact refinement reuse | backend/API/browser tested | ML-only/no-op preserves generation, ROI IDs and annotations; exact evidence can be referenced |
-| Retained ROI payload verification | focused-tested | Bounded SkerryKV batch reads validate returned content addresses and sizes using SkerryKV's payload integrity checks. Older endpoints can use single-object reads. Production throughput remains unmeasured. |
+| Retained ROI payload verification | focused-tested | Review's explicit generation audit reads retained payloads in bounded batches. ML-only recipe reuse relies on recorded bindings and does not perform a storage audit. |
 | Batched payload reads for dispatch, training export, and audit | focused-tested | Ordered ROI reads feed Oracle requests and frozen exports. Payload audits retain per-object diagnostics and observed SHA-256. Batches use recorded sizes to bound buffering. |
 | Prefix reuse | PostgreSQL/worker tested | Refinement→segmentation and segmentation→preprocessing reuse; preprocessing change invalidates downstream; suffix-only persistence |
 | Source/warning integrity | focused-tested | No AVI decode on reuse, SHA reads source bytes; coverage and fixed-window warnings persist |
