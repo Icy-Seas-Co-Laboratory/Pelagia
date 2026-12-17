@@ -1468,6 +1468,8 @@ not establish full Registry, dataset, export or scientific-model feature parity.
 | Optional preset ML evidence | implemented, backend/API/browser tested | Sealed model reference/SHA, bounded Oracle batches and per-observation retries are durable; machine evidence remains distinct from human annotations. Legacy presets do not change. |
 | Four segment-worker rollout | locally configured | `PELAGIA_WORKER_COUNTS=segment=4`; earlier-count PID files are cleaned on stop. No throughput conclusion follows. |
 | Preset ML GUI → production → Review | browser tested with fake Oracle | Exact model pin survives GUI save, worker generation completes only with evidence, and Review displays readable labels; light/dark screenshots inspected at 1440 × 900. |
+| Draft and saved ML status | implemented, browser tested | Explorer displays unsaved ML changes beside the checkbox. Preview run displays the selected revision’s ML state. Inspected the Explorer fixture at 1440 × 900 in light and 1280 × 800 in dark. |
+| Large-run asset visibility | implemented, browser tested | Run status shows the scheduled and waiting counts with bounded pages. Verified access through asset 5,488 in a browser fixture and reopening an actual test submission after reload. Inspected light at 1440 × 900 and dark at 1280 × 800. |
 | Local Oracle transport | operationally verified, limited sample | One retained scientific ROI returned a validated sealed-model response and readable label from the running local service. No biological-accuracy or throughput claim. |
 | Full scientific/PelagiaView parity | outstanding | Realistic-scale ML throughput and broader parity remain unverified. |
 

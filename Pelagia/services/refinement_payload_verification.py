@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..storage.blob_store import project_hot_store
+from ..storage.blob_store import project_hot_store, read_blobs
 
 from dataclasses import asdict, dataclass
 from hashlib import sha256
@@ -99,11 +99,14 @@ def verify_retained_generation_payloads(
         )
 
     verified: list[VerifiedPayload] = []
-    for reference in sorted(references):
+    ordered = sorted(references)
+    payloads = read_blobs(
+        store, ((reference, max(references[reference])) for reference in ordered),
+        allow_size_mismatch=True,
+    )
+    for reference, payload in zip(ordered, payloads, strict=True):
         lengths = sorted(references[reference])
-        try:
-            payload = bytes(store.get_store(reference))
-        except (KeyError, FileNotFoundError):
+        if payload is None:
             verified.append(VerifiedPayload(reference, lengths, "missing", None, None))
             continue
         observed_length = len(payload)

@@ -10,13 +10,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 from math import prod
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Callable, Literal, Mapping, Protocol
 
 import numpy as np
 
 from ..processing.codec_registry import normalize_image_encoding
 from ..processing.frame_codec import decode_array_payload, encode_array_payload
+from ..storage.blob_store import read_blobs
 from .project_settings import resolve_project_storage_settings, validate_allowed_storage_encodings
 
 
@@ -414,6 +415,33 @@ def read_array(
         payload = bytes(store.get_store(stored.payload_ref))
     except Exception as exc:
         raise ScientificArrayIOError(f"Could not read scientific array payload: {exc}") from exc
+    return _decode_stored_array(
+        stored, payload, max_payload_bytes=max_payload_bytes, trusted_metadata=trusted_metadata,
+    )
+
+
+def read_arrays(
+    store: BlobStore, descriptors: Sequence[StoredArray], *, trusted_metadata: bool = False,
+) -> Iterator[np.ndarray]:
+    """Decode a bounded group of descriptors in their original order."""
+    for stored in descriptors:
+        _admit_descriptor(stored, DEFAULT_MAX_DECODED_BYTES, DEFAULT_MAX_PAYLOAD_BYTES)
+    payloads = read_blobs(store, ((stored.payload_ref, stored.payload_byte_count) for stored in descriptors))
+    for stored in descriptors:
+        try:
+            payload = next(payloads)
+        except Exception as exc:
+            raise ScientificArrayIOError(f"Could not read scientific array payload: {exc}") from exc
+        if payload is None:
+            raise ScientificArrayIOError(f"Scientific array payload {stored.payload_ref} is missing.")
+        yield _decode_stored_array(
+            stored, payload, max_payload_bytes=DEFAULT_MAX_PAYLOAD_BYTES, trusted_metadata=trusted_metadata,
+        )
+
+
+def _decode_stored_array(
+    stored: StoredArray, payload: bytes, *, max_payload_bytes: int, trusted_metadata: bool,
+) -> np.ndarray:
     if len(payload) > max_payload_bytes or (
         stored.payload_byte_count is not None and len(payload) != stored.payload_byte_count
     ):

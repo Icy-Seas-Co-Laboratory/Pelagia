@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..storage.blob_store import project_hot_store
+from ..storage.skerrykv import SkerryKVStore
 
 import base64
 import hashlib
@@ -1351,6 +1352,101 @@ def preview_training_export(
     }
 
 
+def _export_rows_with_payloads(
+    rows: Iterator[dict[str, Any]], store: Any,
+    references: Callable[[dict[str, Any]], Iterator[tuple[str, int | None]]],
+    checkpoint: Callable[[], None] | None,
+) -> Iterator[tuple[dict[str, Any], dict[str, bytes | None]]]:
+    """Prefetch sized export blobs while preserving the frozen row order."""
+    if not isinstance(store, SkerryKVStore):
+        for row in rows:
+            yield row, {}
+        return
+
+    pending: list[dict[str, Any]] = []
+    requested: dict[str, int] = {}
+    total_bytes = 0
+
+    def fetch():
+        if checkpoint:
+            checkpoint()
+        payloads = dict(zip(requested, store.get_many(requested.items()), strict=True))
+        for row in pending:
+            yield row, payloads
+
+    for row in rows:
+        sizes = {
+            ref: size for ref, size in references(row)
+            if size is not None and 0 <= size <= store.batch_max_bytes
+        }
+        extra_bytes = sum(size for ref, size in sizes.items() if ref not in requested)
+        if pending and (
+            len(pending) >= _BATCH_ROWS or total_bytes + extra_bytes > store.batch_max_bytes
+            or len(requested.keys() | sizes.keys()) > store.batch_max_items
+        ):
+            yield from fetch()
+            pending, requested, total_bytes = [], {}, 0
+            extra_bytes = sum(sizes.values())
+        if extra_bytes > store.batch_max_bytes or len(sizes) > store.batch_max_items:
+            yield row, {}
+            continue
+        for ref, size in sizes.items():
+            requested.setdefault(ref, size)
+        total_bytes += extra_bytes
+        pending.append(row)
+    if pending:
+        yield from fetch()
+
+
+def _validated_roi_export_rows(rows: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    for row in rows:
+        if row["collection_memberships"] is None:
+            raise RoiInterchangeError(
+                "Frozen selection predates collection snapshots; freeze a fresh selection before training export."
+            )
+        if row["history_snapshot_version"] != "pelagia.frozen-roi-history.v1":
+            raise RoiInterchangeError(
+                "Frozen selection predates complete history snapshots; freeze a fresh selection before lossless export."
+            )
+        frozen_payloads = row["payload_snapshot"] or {}
+        if frozen_payloads.get("schema") != "pelagia.frozen-roi-payloads.v1":
+            raise RoiInterchangeError("Frozen selection lacks immutable payload identities; freeze a fresh selection.")
+        if frozen_payloads.get("roi_payload_ref") != row["roi_payload_ref"] or frozen_payloads.get("mask_payload_ref") != row["mask_payload_ref"] or frozen_payloads.get("candidate_mask_payload_ref") != row["candidate_mask_payload_ref"]:
+            raise RoiInterchangeError(f"Observation {row['id']} payload references changed after selection freeze.")
+        yield row
+
+
+def _validated_source_export_rows(rows: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    for row in rows:
+        if row["payload_sha256"] != row["frozen_sha256"]:
+            raise RoiInterchangeError("Frozen imported payload metadata changed after selection freeze.")
+        yield row
+
+
+def _roi_export_references(row: dict[str, Any]) -> Iterator[tuple[str, int | None]]:
+    for ref_field, size_field in (
+        ("roi_payload_ref", "roi_payload_bytes"),
+        ("mask_payload_ref", "mask_payload_bytes"),
+        ("candidate_mask_payload_ref", "candidate_mask_export_bytes"),
+    ):
+        if row[ref_field]:
+            yield str(row[ref_field]), row[size_field]
+
+
+def _source_export_references(row: dict[str, Any]) -> Iterator[tuple[str, int | None]]:
+    yield str(row["payload_ref"]), row["payload_bytes"]
+
+
+def _export_payload(store: Any, prefetched: dict[str, bytes | None], reference: Any) -> bytes:
+    key = str(reference)
+    if key not in prefetched:
+        return bytes(store.get_store(key))
+    payload = prefetched[key]
+    if payload is None:
+        raise KeyError(key)
+    return payload
+
+
 def export_training_dataset(
     repository: Any, destination: Path, *, project_id: str, export_id: str,
     selection_id: str, task: str, name: str, require_verified: bool = True,
@@ -1404,6 +1500,7 @@ def export_training_dataset(
                 coalesce(history.evidence_history,'[]'::jsonb) AS evidence_history,
                 coalesce(lineage.lineage,'{{}}'::jsonb) AS generation_lineage,
                 coalesce(import_candidate.payload_ref,local_candidate.mask_payload_ref) AS candidate_mask_payload_ref,
+                import_candidate.payload_bytes AS candidate_mask_export_bytes,
                 coalesce(import_candidate.encoding,local_candidate.record->>'mask_encoding') AS candidate_mask_encoding,
                 coalesce(import_candidate.shape,local_candidate.record->'mask_shape',rois.mask_shape) AS candidate_mask_shape,
                 coalesce(import_candidate.dtype,local_candidate.record->>'mask_dtype',rois.mask_dtype) AS candidate_mask_dtype,
@@ -1433,24 +1530,14 @@ def export_training_dataset(
                 WHERE membership.selection_id=%s AND membership.project_id=%s ORDER BY membership.position"""
             with repository.connect() as connection, connection.cursor(name="roi_interchange_export_rows") as cursor:
                 cursor.execute(query,(selection_id,project_id))
-                for row in cursor:
+                for row, prefetched in _export_rows_with_payloads(
+                    _validated_roi_export_rows(cursor), hot_store, _roi_export_references, checkpoint,
+                ):
                     if checkpoint: checkpoint()
                     if row["source_import_id"] is not None:
                         source_import_ids.add(str(row["source_import_id"]))
-                    if row["collection_memberships"] is None:
-                        raise RoiInterchangeError(
-                            "Frozen selection predates collection snapshots; freeze a fresh selection before training export."
-                        )
-                    if row["history_snapshot_version"] != "pelagia.frozen-roi-history.v1":
-                        raise RoiInterchangeError(
-                            "Frozen selection predates complete history snapshots; freeze a fresh selection before lossless export."
-                        )
-                    frozen_payloads=row["payload_snapshot"] or {}
-                    if frozen_payloads.get("schema") != "pelagia.frozen-roi-payloads.v1":
-                        raise RoiInterchangeError("Frozen selection lacks immutable payload identities; freeze a fresh selection.")
-                    if frozen_payloads.get("roi_payload_ref") != row["roi_payload_ref"] or frozen_payloads.get("mask_payload_ref") != row["mask_payload_ref"] or frozen_payloads.get("candidate_mask_payload_ref") != row["candidate_mask_payload_ref"]:
-                        raise RoiInterchangeError(f"Observation {row['id']} payload references changed after selection freeze.")
-                    roi_payload=bytes(hot_store.get_store(str(row["roi_payload_ref"])))
+                    frozen_payloads = row["payload_snapshot"]
+                    roi_payload=_export_payload(hot_store,prefetched,row["roi_payload_ref"])
                     roi_array=_decode(roi_payload,str(row["roi_encoding"] or row["roi_format"]),row["roi_shape"] or [],row["roi_dtype"])
                     if roi_array.dtype.hasobject or roi_array.dtype.kind not in "biuf" or roi_array.ndim not in {2,3}:
                         raise RoiInterchangeError(f"Observation {row['id']} is not a valid numeric training image.")
@@ -1481,7 +1568,7 @@ def export_training_dataset(
                     else:
                         if not row["mask_payload_ref"]: raise RoiInterchangeError(f"Mask-refinement export requires a valid mask for observation {row['id']}.")
                         if not row["candidate_mask_payload_ref"]: raise RoiInterchangeError(f"Mask-refinement export requires a candidate mask for observation {row['id']}.")
-                        candidate_payload=bytes(hot_store.get_store(str(row["candidate_mask_payload_ref"])))
+                        candidate_payload=_export_payload(hot_store,prefetched,row["candidate_mask_payload_ref"])
                         candidate_array=_decode(candidate_payload,str(row["candidate_mask_encoding"] or "raw"),row["candidate_mask_shape"] or row["mask_shape"] or [],row["candidate_mask_dtype"] or row["mask_dtype"])
                         _valid_mask(candidate_array,roi_array)
                         candidate_sha=hashlib.sha256(candidate_payload).hexdigest()
@@ -1489,7 +1576,7 @@ def export_training_dataset(
                             raise RoiInterchangeError(f"Candidate mask checksum mismatch for observation {row['id']}.")
                         candidate_asset_id=str(uuid.uuid5(uuid.UUID(dataset_id),"candidate-mask:"+str(row["id"])))
                         output.execute("INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,original_filename,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",(candidate_asset_id,dataset_id,candidate_sha,candidate_payload,row["candidate_mask_encoding"] or "raw",None,json.dumps(row["candidate_mask_shape"] or row["mask_shape"] or []),row["candidate_mask_dtype"] or row["mask_dtype"],None,json.dumps({"role":"candidate_mask"}),datetime.now(UTC).isoformat()))
-                        mask_payload=bytes(hot_store.get_store(str(row["mask_payload_ref"])))
+                        mask_payload=_export_payload(hot_store,prefetched,row["mask_payload_ref"])
                         expected_mask=_frozen_payload_sha(row["mask_payload_ref"],descriptors.get("mask"),role="truth mask")
                         if expected_mask != hashlib.sha256(mask_payload).hexdigest():
                             raise RoiInterchangeError(f"Observation {row['id']} mask payload no longer matches its immutable descriptor.")
@@ -1511,12 +1598,12 @@ def export_training_dataset(
                         or ("source_frame_pixels" if row["frame_id"] is not None else oracle_source_geometry.get("coordinate_space"))
                         or "recorded_pixels_unknown_frame"
                     )
-                    record={"schema":"pelagia.roi-record.v1","source_observation_id":str(row["source_observation_id"]),"source_project_id":str(project_id),"oracle_item_id":item_id,"oracle_item_binding":_oracle_item_binding(output,item_id,task),"observation":json_ready({key:row[key] for key in row.keys() if key not in {"roi_payload_ref","mask_payload_ref"}}),"recorded_geometry":{"coordinate_space":recorded_coordinate_space},"roi_payload_sha256":roi_sha,"frozen_annotation":row["annotation_snapshot"],"frozen_review":row["review_snapshot"],"frozen_tags":row["tag_assertion_snapshots"],"annotation_history":row["annotation_history"],"review_history":row["review_history"],"tag_history":row["tag_history"],"evidence_history":row["evidence_history"],"generation_lineage":row["generation_lineage"],"collection_memberships":row["collection_memberships"]}
+                    record={"schema":"pelagia.roi-record.v1","source_observation_id":str(row["source_observation_id"]),"source_project_id":str(project_id),"oracle_item_id":item_id,"oracle_item_binding":_oracle_item_binding(output,item_id,task),"observation":json_ready({key:row[key] for key in row.keys() if key not in {"roi_payload_ref","mask_payload_ref","candidate_mask_export_bytes"}}),"recorded_geometry":{"coordinate_space":recorded_coordinate_space},"roi_payload_sha256":roi_sha,"frozen_annotation":row["annotation_snapshot"],"frozen_review":row["review_snapshot"],"frozen_tags":row["tag_assertion_snapshots"],"annotation_history":row["annotation_history"],"review_history":row["review_history"],"tag_history":row["tag_history"],"evidence_history":row["evidence_history"],"generation_lineage":row["generation_lineage"],"collection_memberships":row["collection_memberships"]}
                     mask_roles=(("truth",row["mask_payload_ref"],row["mask_encoding"] or row["mask_format"],row["mask_shape"],row["mask_dtype"]),
                                 ("candidate",row["candidate_mask_payload_ref"],row["candidate_mask_encoding"],row["candidate_mask_shape"],row["candidate_mask_dtype"]))
                     for role,retained_mask_ref,retained_encoding,retained_shape,retained_dtype in mask_roles:
                         if not retained_mask_ref: continue
-                        retained_mask_payload=bytes(hot_store.get_store(str(retained_mask_ref)))
+                        retained_mask_payload=_export_payload(hot_store,prefetched,retained_mask_ref)
                         retained_mask_id=f"{role}-mask:{row['source_observation_id']}"
                         retained_mask_sha=hashlib.sha256(retained_mask_payload).hexdigest()
                         role_descriptor=descriptors.get("mask") if role=="truth" else ({"sha256":row["candidate_mask_sha256"]} if row["candidate_mask_sha256"] else None)
@@ -1572,12 +1659,12 @@ def export_training_dataset(
                          AND payload.source_asset_id=frozen.source_asset_id
                         WHERE frozen.selection_id=%s AND frozen.project_id=%s AND frozen.import_id=%s
                         ORDER BY frozen.source_asset_id""",(selection_id,project_id,source_import_id))
-                    for source_payload in payload_cursor:
-                        if source_payload["payload_sha256"] != source_payload["frozen_sha256"]:
-                            raise RoiInterchangeError("Frozen imported payload metadata changed after selection freeze.")
+                    for source_payload, prefetched in _export_rows_with_payloads(
+                        _validated_source_export_rows(payload_cursor), hot_store, _source_export_references, checkpoint,
+                    ):
                         payload_id=f"source:{source_import_id}:{source_payload['source_asset_id']}"
                         if payload_id in extension_payload_ids: continue
-                        payload=bytes(hot_store.get_store(str(source_payload["payload_ref"])))
+                        payload=_export_payload(hot_store,prefetched,source_payload["payload_ref"])
                         if hashlib.sha256(payload).hexdigest()!=source_payload["payload_sha256"]:
                             raise RoiInterchangeError(f"Retained source payload checksum mismatch for {source_payload['source_asset_id']}.")
                         remapped_payload_owner=source_item_remap.get((source_import_id,str(source_payload["source_item_id"])),source_payload["source_item_id"])

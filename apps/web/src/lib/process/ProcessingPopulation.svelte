@@ -25,10 +25,11 @@
  type Member = { asset_id: string; filename: string; asset_kind: string };
  type Plan = { matching_count: number; sample: Member[]; next_after_id?: string | null; unavailable_asset_ids?: string[] };
  type ReuseOutcome = { mode?: string; generation_id?: string | null; reused_stages?: string[]; executed_stages?: string[] };
- type Status = { id: string; status: string; member_count?: number; planned_count?: number; blocked_count?: number; child_runs?: { id: string | null; type: string | null; filename: string; status: string; outcome?: { reason?: string; reuse?: ReuseOutcome; reused_stages?: string[]; executed_stages?: string[] } }[]; next_child_after?: number | null; error?: string | null };
+ type Status = { id: string; status: string; member_count?: number; planned_count?: number; blocked_count?: number; child_runs?: { id: string | null; type: string | null; position: number; filename: string; status: string; outcome?: { reason?: string; reuse?: ReuseOutcome; reused_stages?: string[]; executed_stages?: string[] } }[]; next_child_after?: number | null; error?: string | null };
  type PreviewInput = { operation: 'prepare' | 'preset'; selection: PopulationSelection; preset_revision_id?: string };
  const workspace = getWorkspace();
  const runningStates = ['accepted', 'queued', 'planning', 'running'];
+ const pageSize = 50;
  let dialog = $state<HTMLDialogElement>();
  let operationDialog = $state<HTMLDialogElement>();
  let listHeading = $state<HTMLElement>();
@@ -40,6 +41,8 @@
  let status = $state<Status | null>(null);
  let error = $state('');
  let statusError = $state('');
+ let statusLoading = $state(false);
+ let assetRows = $state<HTMLUListElement>();
  let previewing = $state(false);
  let submitting = $state(false);
  let cancelling = $state(false);
@@ -53,6 +56,9 @@
   ? { operation: 'preset', selection, preset_revision_id: presetRevisionId }
   : { operation: 'prepare', selection });
  const inputKey = $derived(JSON.stringify(input));
+ const rows = $derived(status?.child_runs ?? []);
+ const pageLoading = $derived(rows.length > 0 && rows[0].position !== childAfter + 1);
+ const waitingCount = $derived(Math.max(0, (status?.member_count ?? 0) - (status?.planned_count ?? 0) - (status?.blocked_count ?? 0)));
  const canQueue = $derived(Boolean(
   assetsOpen && presetReady && checked?.key === inputKey && plan?.matching_count && !unavailable.length &&
   !previewing && !submitting &&
@@ -75,15 +81,53 @@
   const controller = operationController = new AbortController();
   const signal = AbortSignal.any([workspace.signal, controller.signal]);
   try {
-   const next = await client.request<Status>(`/v2/processing-populations/${encodeURIComponent(id)}?child_after=${childAfter}`, { signal });
+   const next = await client.request<Status>(`/v2/processing-populations/${encodeURIComponent(id)}?child_after=${childAfter}&child_limit=${pageSize}`, { signal });
    if (signal.aborted) return;
    status = next;
    statusError = '';
    onstatus?.(next.status);
    if (runningStates.includes(next.status)) timer = setTimeout(() => void refresh(id), 1500);
   } catch (reason) {
-   if (!signal.aborted) statusError = reason instanceof Error ? reason.message : 'Unable to refresh the run.';
+   if (!signal.aborted) {
+    childAfter = Math.max(0, (rows[0]?.position ?? 1) - 1);
+    statusError = reason instanceof Error ? reason.message : 'Unable to refresh the run.';
+   }
   }
+ }
+ async function openRunStatus() {
+  const client = workspace.client;
+  if (!client || status || statusLoading) return;
+  const signal = workspace.signal;
+  statusLoading = true;
+  statusError = '';
+  try {
+   const { submissions } = await client.request<{ submissions: { id: string; kind: string }[] }>(
+    '/processing/submissions?kind=versioned_population&limit=1', { signal },
+   );
+   if (signal.aborted || status) return;
+   const latest = submissions.find((submission) => submission.kind === 'versioned_population');
+   if (latest) {
+    operations.set(client, latest.id);
+    await refresh(latest.id);
+   }
+  } catch (reason) {
+   if (!signal.aborted) statusError = reason instanceof Error ? reason.message : 'Unable to find the latest run.';
+  } finally {
+   if (!signal.aborted) statusLoading = false;
+  }
+ }
+ function showPage(after: number) {
+  if (!status || pageLoading || after === childAfter) return;
+  childAfter = after;
+  if (assetRows) assetRows.scrollTop = 0;
+  void refresh(status.id);
+ }
+ function memberStatus(value: string, phase: string): string {
+  if (value === 'pending') return phase === 'cancelled' ? 'Cancelled' : 'Waiting to be scheduled';
+  return ({ queued: 'Queued', leased: 'Running', working: 'Running', succeeded: 'Complete',
+   blocked: 'Blocked', failed: 'Failed', dead_lettered: 'Failed', reused: 'Reused', cancelled: 'Cancelled',
+   in_progress: 'In progress', paused: 'Paused', planned: 'Scheduled',
+  } as Record<string, string>)[value] ?? value.replaceAll('_', ' ');
  }
  async function cancelOperation() {
   const client = workspace.client, id = status?.id;
@@ -183,6 +227,7 @@
   const client = workspace.client;
   status = null;
   statusError = '';
+  statusLoading = false;
   cancelling = false;
   submitting = false;
   childAfter = 0;
@@ -196,7 +241,10 @@
   };
  });
  $effect(() => {
-  if (statusOpen && operationDialog && !operationDialog.open) operationDialog.showModal();
+  if (statusOpen && operationDialog && !operationDialog.open) {
+   operationDialog.showModal();
+   untrack(() => void openRunStatus());
+  }
  });
  onDestroy(() => { stopStatus(); previewController?.abort(); });
 </script>
@@ -242,26 +290,44 @@
  <div class="dialog-content">
   <h2 id="run-status-title">Run status</h2>
   {#if statusError}<p class="error" role="alert">{statusError}</p>{/if}
+  {#if statusLoading}<p role="status">Loading latest run…</p>{/if}
+  {#if !status && !statusLoading && !statusError}<p>No population runs in this project.</p>{/if}
+  {#if !status && statusError}<button type="button" onclick={() => void openRunStatus()}>Retry</button>{/if}
   {#if status}
    <section class="population-status" aria-label="Population processing status" aria-live="polite">
     <strong>{status.status}</strong>
     {#if runningStates.includes(status.status)}<button type="button" disabled={cancelling} onclick={() => void cancelOperation()}>Cancel operation</button>{/if}
     {#if ['accepted', 'planning'].includes(status.status) && !status.member_count}<p>Freezing selected population…</p>
-    {:else}<p>{status.member_count ?? 0} frozen assets · {status.planned_count ?? 0} planned · {status.blocked_count ?? 0} blocked</p>{/if}
+    {:else}<p>{(status.member_count ?? 0).toLocaleString()} frozen assets · {(status.planned_count ?? 0).toLocaleString()} planned · {(status.blocked_count ?? 0).toLocaleString()} blocked{#if runningStates.includes(status.status) && waitingCount} · {waitingCount.toLocaleString()} waiting to be scheduled{/if}</p>{/if}
     {#if status.error}<p class="error">{status.error}</p>{/if}
     <button type="button" onclick={() => void refresh(status!.id)}>Refresh operation</button>
-    {#each status.child_runs ?? [] as run}
-     <div>
-      <strong>{run.filename}</strong> · {run.status}
-      {#if run.outcome?.reason}<p class="error">{run.outcome.reason}</p>{/if}
-      {#if run.outcome?.reuse?.reused_stages?.length || run.outcome?.reused_stages?.length}<p>Reused: {(run.outcome?.reuse?.reused_stages ?? run.outcome?.reused_stages ?? []).map(stageLabel).join(', ')}.</p>{/if}
-      {#if run.outcome?.reuse?.executed_stages?.length || run.outcome?.executed_stages?.length}<p>Executed: {(run.outcome?.reuse?.executed_stages ?? run.outcome?.executed_stages ?? []).map(stageLabel).join(', ')}.</p>{/if}
-      {#if run.id && run.type === 'processing_run'}<a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/process?run=${encodeURIComponent(run.id)}`)} onclick={() => operationDialog?.close()}>Inspect child run</a>{/if}
-      {#if run.id && run.type === 'preset_job'}<a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/process?recipe_job=${encodeURIComponent(run.id)}`)} onclick={() => operationDialog?.close()}>Open recorded products</a>{/if}
-     </div>
-    {/each}
-    {#if status.next_child_after}<button type="button" onclick={() => { childAfter = status!.next_child_after!; void refresh(status!.id); }}>Next result page</button>{/if}
-    {#if childAfter}<button type="button" onclick={() => { childAfter = 0; void refresh(status!.id); }}>First result page</button>{/if}
+    {#if rows.length}
+     <nav class="asset-pagination" aria-label="Run asset pages">
+      <p>Showing {rows[0].position.toLocaleString()}–{rows[rows.length - 1].position.toLocaleString()} of {(status.member_count ?? 0).toLocaleString()} assets</p>
+      <div>
+       <button type="button" disabled={!childAfter || pageLoading} onclick={() => showPage(0)}>First</button>
+       <button type="button" disabled={!childAfter || pageLoading} onclick={() => showPage(Math.max(0, childAfter - pageSize))}>Previous</button>
+       <button type="button" disabled={!status.next_child_after || pageLoading} onclick={() => showPage(status!.next_child_after!)}>Next</button>
+       <button type="button" disabled={!status.next_child_after || pageLoading} onclick={() => showPage(Math.floor(((status!.member_count ?? 1) - 1) / pageSize) * pageSize)}>Last</button>
+      </div>
+     </nav>
+     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The asset list scrolls independently and needs keyboard focus.) -->
+     <ul aria-label="Run assets" bind:this={assetRows} tabindex="0">
+      {#each rows as run (run.position)}
+       <li>
+        <span>
+         <strong>{run.filename}</strong>
+         <small>{memberStatus(run.status, status.status)}</small>
+         {#if run.outcome?.reason}<p class="error">{run.outcome.reason}</p>{/if}
+         {#if run.outcome?.reuse?.reused_stages?.length || run.outcome?.reused_stages?.length}<p>Reused: {(run.outcome?.reuse?.reused_stages ?? run.outcome?.reused_stages ?? []).map(stageLabel).join(', ')}.</p>{/if}
+         {#if run.outcome?.reuse?.executed_stages?.length || run.outcome?.executed_stages?.length}<p>Executed: {(run.outcome?.reuse?.executed_stages ?? run.outcome?.executed_stages ?? []).map(stageLabel).join(', ')}.</p>{/if}
+         {#if run.id && run.type === 'processing_run'}<a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/process?run=${encodeURIComponent(run.id)}`)} onclick={() => operationDialog?.close()}>Inspect child run</a>{/if}
+         {#if run.id && run.type === 'preset_job'}<a href={appPath(`/projects/${encodeURIComponent(workspace.project?.project_key ?? '')}/process?recipe_job=${encodeURIComponent(run.id)}`)} onclick={() => operationDialog?.close()}>Open recorded products</a>{/if}
+        </span>
+       </li>
+      {/each}
+     </ul>
+    {/if}
    </section>
   {/if}
   <div class="dialog-actions"><button type="button" class="quiet" onclick={() => operationDialog?.close()}>Close</button></div>
@@ -283,6 +349,8 @@
  li + li { border-top: 1px solid var(--wb-divider); }
  li span { display: grid; min-width: 0; overflow-wrap: anywhere; }
  small, p { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }
+ .asset-pagination, .asset-pagination div { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+ .asset-pagination { justify-content: space-between; }
  .error { color: var(--wb-bad); }
  .population-status > button, .members > button { justify-self: start; }
 </style>

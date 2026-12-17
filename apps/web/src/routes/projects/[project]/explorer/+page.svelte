@@ -40,6 +40,13 @@
 	const previewBudget = 24 * 1024 * 1024;
 	let capabilities = $state<CapabilityBundle>(emptyCapabilities);
 	let presets = $state<ProcessingPreset[]>([]);
+	let resolvedPresetSettings = $state<Record<string, PresetSettings>>({});
+	const savedPresetSettings = $derived.by(() => {
+		const revisionId = activeConfiguration?.base_preset_revision_id;
+		if (!revisionId) return null;
+		return presets.find((preset) => preset.current_revision.id === revisionId)?.current_revision.settings
+			?? resolvedPresetSettings[revisionId] ?? null;
+	});
 	let assets = $state<Asset[]>([]);
 	let assetCount = $state(0);
 	let nextAssetId = $state<string | null>(null);
@@ -365,6 +372,7 @@
 		]);
 		if (!authorityIsCurrent(authority)) return null;
 		const revision = history.revisions.find((item) => item.id === resolved.preset_revision_id);
+		resolvedPresetSettings[resolved.preset_revision_id] = resolved.resolved_settings;
 		return config(migrateLegacyMaskAugmentationSettings(resolved.resolved_settings, capabilities), resolved.preset_revision_id, preset.name, revision?.compatibility ?? anyCompatibility());
 	}
 	async function loadFoundation(): Promise<void> {
@@ -726,7 +734,7 @@
 		</section>
 	{/if}
 	<WorkbenchPanes mode="explorer" bind:filtersOpen={filterOpen} {filters} lower={selectedStage === 'source' ? lower : undefined} initialLowerHeight={158} minimumLowerHeight={118}>
-		<div class="explorer-center"><div class="canvas-tools"><StageNavigator active={selectedStage} onselect={setStage} status={stageStatus} /><div class="toolbar">{#if selectedStage !== 'ml_evidence'}<div class="presentation" aria-label="Explorer view">{#each ['develop', 'compare'] as mode}<button type="button" aria-pressed={presentation === mode} onclick={() => { presentation = mode as ExplorerPresentation; persist(); }}>{mode}</button>{/each}</div><label>Preview product<select aria-label="Preview product" bind:value={selectedProduct}>{#each productsForStage as product}<option value={product}>{productLabels[product] ?? product.replaceAll('_', ' ')}</option>{/each}</select></label><span class="automatic-status" aria-live="polite">{previewBatchRunning ? 'Updating selected configurations…' : previewBusy ? 'Updating preview…' : selectedStage === 'source' ? 'Source frame' : presentation === 'compare' ? 'Compared configurations update automatically' : 'Updates automatically'}</span>{:else}<strong class="evidence-title" title={activeConfiguration?.name}>ML evidence · {activeConfiguration?.name ?? 'Choose a preset'}</strong>{/if}{#if previewBusy}<button type="button" onclick={cancelPreview}>Cancel preview</button>{/if}<button type="button" onclick={() => filterOpen = !filterOpen}>{filterOpen ? 'Hide controls' : 'Controls'}</button></div></div><div class="explorer-view">{#if evidenceVisited && workspace.client && activeConfiguration}{#key workspace.client}<div class="evidence-step" hidden={selectedStage !== 'ml_evidence'}><OracleEvidencePanel client={workspace.client} signal={workspace.signal} requestBody={evidenceRequestBody} identityKey={evidenceIdentityKey} mlEvidence={activeConfiguration.settings.ml_evidence} selectionDisabled={activeConfiguration.locked || savingNamedPreset} disabled={evidenceDisabled} inverted={workspace.invertImages} onchange={(value) => updateMlEvidence(activeConfiguration!.id, value)} onstatuschange={(status) => evidenceStatus = status} /></div>{/key}{/if}{#if selectedStage !== 'ml_evidence'}{#if presentation === 'develop'}
+		<div class="explorer-center"><div class="canvas-tools"><StageNavigator active={selectedStage} onselect={setStage} status={stageStatus} /><div class="toolbar">{#if selectedStage !== 'ml_evidence'}<div class="presentation" aria-label="Explorer view">{#each ['develop', 'compare'] as mode}<button type="button" aria-pressed={presentation === mode} onclick={() => { presentation = mode as ExplorerPresentation; persist(); }}>{mode}</button>{/each}</div><label>Preview product<select aria-label="Preview product" bind:value={selectedProduct}>{#each productsForStage as product}<option value={product}>{productLabels[product] ?? product.replaceAll('_', ' ')}</option>{/each}</select></label><span class="automatic-status" aria-live="polite">{previewBatchRunning ? 'Updating selected configurations…' : previewBusy ? 'Updating preview…' : selectedStage === 'source' ? 'Source frame' : presentation === 'compare' ? 'Compared configurations update automatically' : 'Updates automatically'}</span>{:else}<strong class="evidence-title" title={activeConfiguration?.name}>ML evidence · {activeConfiguration?.name ?? 'Choose a preset'}</strong>{/if}{#if previewBusy}<button type="button" onclick={cancelPreview}>Cancel preview</button>{/if}<button type="button" onclick={() => filterOpen = !filterOpen}>{filterOpen ? 'Hide controls' : 'Controls'}</button></div></div><div class="explorer-view">{#if evidenceVisited && workspace.client && activeConfiguration}{#key workspace.client}<div class="evidence-step" hidden={selectedStage !== 'ml_evidence'}><OracleEvidencePanel client={workspace.client} signal={workspace.signal} requestBody={evidenceRequestBody} identityKey={evidenceIdentityKey} mlEvidence={activeConfiguration.settings.ml_evidence} {savedPresetSettings} selectionDisabled={activeConfiguration.locked || savingNamedPreset} disabled={evidenceDisabled} inverted={workspace.invertImages} onchange={(value) => updateMlEvidence(activeConfiguration!.id, value)} onstatuschange={(status) => evidenceStatus = status} /></div>{/key}{/if}{#if selectedStage !== 'ml_evidence'}{#if presentation === 'develop'}
 			<div class="develop">
 				{#if errors[activeConfigurationId]}<p class="error stale-banner" role="alert">{errors[activeConfigurationId].startsWith('Preview cancelled.') ? errors[activeConfigurationId] : `Preview failed: ${errors[activeConfigurationId]}`}</p><button class="retry-preview" type="button" disabled={previewBusy || Boolean(previewUnavailableReason(activeConfigurationId))} onclick={() => void runPreview()}>Retry preview</button>{/if}
 				{#if selectedStage !== 'source' && !selectedAssetId}

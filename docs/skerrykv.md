@@ -34,6 +34,16 @@ configured storage credentials and reports when SkerryKV denies access to its
 status endpoint. Older versions may omit some fields. Pelagia identifies stale
 disk figures when SkerryKV reports them.
 
+Buffered object reads retry transient timeouts and HTTP 429, 502, 503, or 504
+twice before returning the failure to the calling job. Missing objects surface
+immediately. For a workload with frequent timeouts, inspect live request latency,
+checkpoint progress, and free space on the SkerryKV volume together.
+
+Retained ROI verification, Oracle evidence dispatch, ROI training exports, and
+retained refinement payload audits use bounded batch reads for objects with
+recorded byte counts. Older endpoints and objects without a known size use
+individual reads. Exports and audits still compute the SHA-256 digests required
+by their formats, and audits report missing objects and size conflicts per key.
 
 SkerryKV objects are immutable and content addressed. PostgreSQL is the source
 of project ownership and object references, so do not use a hash obtained from

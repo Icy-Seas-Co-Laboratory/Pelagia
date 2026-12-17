@@ -9,6 +9,7 @@ from Pelagia.domain import PipelineStage
 from Pelagia.services.refinement_payload_verification import verify_retained_generation_payloads
 from Pelagia.services.refinement_runs import RefinementRunService
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
+from Pelagia.storage.skerrykv import SkerryKVStore
 from test_refinement_generations import _candidate, _worker
 from test_postgres import postgres_repo  # noqa: F401 -- real isolated PostgreSQL fixture
 
@@ -61,7 +62,8 @@ def test_verification_reads_each_reference_once_without_writing(postgres_repo):
         assert payload["observed_sha256"] == sha256(original.get_store(payload["reference"])).hexdigest()
 
 
-def test_verification_reports_missing_and_size_conflicts_without_cross_project_reads(postgres_repo):
+@pytest.mark.parametrize("batched", [False, True])
+def test_verification_reports_missing_and_size_conflicts_without_cross_project_reads(postgres_repo, monkeypatch, batched):
     project, generation = _completed_generation(postgres_repo)
     products = RefinementGenerationRepository(postgres_repo)
     [output] = products.list_outputs(generation["id"], project_id=project)
@@ -71,7 +73,23 @@ def test_verification_reports_missing_and_size_conflicts_without_cross_project_r
         missing={output["roi_payload_ref"]},
         replacements={str(output["mask_payload_ref"]): b"mismatch"},
     )
-    postgres_repo.hot_store = guarded
+    store = guarded
+    batch_requests = []
+    if batched:
+        store = SkerryKVStore("http://skerry.test")
+
+        def get_many(objects, *, allow_size_mismatch):
+            assert allow_size_mismatch
+            requests = list(objects)
+            batch_requests.append(requests)
+            for reference, _ in requests:
+                try:
+                    yield guarded.get_store(reference)
+                except KeyError:
+                    yield None
+
+        monkeypatch.setattr(store, "get_many", get_many)
+    postgres_repo.hot_store = store
 
     report = verify_retained_generation_payloads(
         postgres_repo, project_id=project, generation_id=generation["id"],
@@ -82,6 +100,9 @@ def test_verification_reports_missing_and_size_conflicts_without_cross_project_r
     assert report["missing_count"] >= 1
     assert report["size_conflict_count"] >= 1
     assert guarded.write_attempts == 0
+    if batched:
+        assert len(batch_requests) == 1
+        assert len(batch_requests[0]) == report["checked_payload_count"]
 
     other = postgres_repo.create_project("payload-verification-other")["id"]
     guarded.reads.clear()

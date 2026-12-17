@@ -17,14 +17,47 @@ from oracle_data_contracts.datasets.repository import SQLiteDatasetRepository
 from Pelagia.config import CoreConfig
 from Pelagia.domain import PipelineStage
 from Pelagia.services.context import AppContext
-from Pelagia.services.roi_interchange import RoiInterchangeError, export_training_dataset, import_roi_dataset
+from Pelagia.services.roi_interchange import (
+    RoiInterchangeError, _export_payload, _export_rows_with_payloads, _source_export_references,
+    export_training_dataset, import_roi_dataset,
+)
 from Pelagia.storage.postgres import PostgresRepository
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
 from Pelagia.storage.roi_interchange import RoiInterchangeRepository
 from Pelagia.storage.scientific_selections import ScientificSelectionRepository
+from Pelagia.storage.skerrykv import SkerryKVStore
 from Pelagia.workers.registry import default_handler_registry
 from Pelagia.workers.worker import Worker
 from Pelagia.workers.stages import registry_transfer
+
+
+def test_export_prefetch_preserves_order_and_bounds_payload_groups(monkeypatch):
+    store = SkerryKVStore("http://skerry.test", batch_max_items=3, batch_max_bytes=5)
+    payloads = {"a": b"aa", "b": b"bb", "c": b"ccc", "d": b"unknown"}
+    batches = []
+    single_reads = []
+
+    def get_many(objects):
+        requests = dict(objects)
+        batches.append(requests)
+        return iter(payloads[key] for key in requests)
+
+    def get_one(key):
+        single_reads.append(key)
+        return payloads[key]
+
+    monkeypatch.setattr(store, "get_many", get_many)
+    monkeypatch.setattr(store, "get_store", get_one)
+    source = iter([
+        {"payload_ref": key, "payload_bytes": size}
+        for key, size in (("a", 2), ("a", 2), ("b", 2), ("c", 3), ("d", None))
+    ])
+    rows = _export_rows_with_payloads(source, store, _source_export_references, None)
+    assert [_export_payload(store, prefetched, row["payload_ref"]) for row, prefetched in rows] == [
+        b"aa", b"aa", b"bb", b"ccc", b"unknown",
+    ]
+    assert batches == [{"a": 2, "b": 2}, {"c": 3}]
+    assert single_reads == ["d"]
 
 
 class _MemoryStore:

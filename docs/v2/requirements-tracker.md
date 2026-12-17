@@ -1021,6 +1021,8 @@ counts. The dev constraint was audited and validated after the additive migratio
 | Canonical stage fingerprints | implemented, focused-tested | Source/acquisition/settings/upstream/pipeline/storage plus bounded code and OpenCV/NumPy provenance; equivalent JSON numbers share keys |
 | Producer index and frozen consumer links | implemented, PostgreSQL tested, applied locally | Completed eligible producers only; Migration 0059 is applied |
 | Exact refinement reuse | backend/API/browser tested | ML-only/no-op preserves generation, ROI IDs and annotations; exact evidence can be referenced |
+| Retained ROI payload verification | focused-tested | Bounded SkerryKV batch reads validate returned content addresses and sizes using SkerryKV's payload integrity checks. Older endpoints can use single-object reads. Production throughput remains unmeasured. |
+| Batched payload reads for dispatch, training export, and audit | focused-tested | Ordered ROI reads feed Oracle requests and frozen exports. Payload audits retain per-object diagnostics and observed SHA-256. Batches use recorded sizes to bound buffering. |
 | Prefix reuse | PostgreSQL/worker tested | Refinement→segmentation and segmentation→preprocessing reuse; preprocessing change invalidates downstream; suffix-only persistence |
 | Source/warning integrity | focused-tested | No AVI decode on reuse, SHA reads source bytes; coverage and fixed-window warnings persist |
 | Legacy-result safety | implemented by policy | Old jobs remain visible but require one current fingerprinted run; no silent blessing |
@@ -1287,6 +1289,8 @@ See [review findings, screenshots and recommendations](ux-review-2026-12-05.md).
 | Exact bounded readiness comparison | implemented, focused tests passing | Explicit comparison revision wins; otherwise the project target drives fingerprint-based assessment of the requested/loaded asset page |
 | Scientific result independence | implemented | Changing or clearing the target neither promotes per-asset preferred generations nor queues processing |
 | New-revision decision | implemented | Presets reports when the same target preset has a newer current revision and offers explicit Update or Keep actions; no automatic pointer advance |
+| ML settings confirmation | implemented, browser tested | Explorer identifies unsaved ML changes and shows the saved revision state. Preview run shows whether the selected revision enables ML before queueing. |
+| Frozen population visibility | implemented, browser tested | Run status reopens after reload and pages through all submitted assets, including members waiting for job creation. |
 | Large-population target planning | outstanding | Status asset pages are assessed in bounded batches; collection rows remain operational-history summaries and do not claim exact project-wide counts |
 
 Focused target/readiness/dashboard validation passes (24 checks in the final

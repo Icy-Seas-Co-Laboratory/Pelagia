@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,20 @@ from .kvstore2 import KVStore2
 from .skerrykv import SkerryKVStore
 
 BlobStore = KVStore | KVStore2 | SkerryKVStore
+
+
+def read_blobs(
+    store: BlobStore, objects: Iterable[tuple[str, int | None]], *, allow_size_mismatch: bool = False,
+) -> Iterator[bytes | None]:
+    """Read payloads in requested order, returning None for missing keys."""
+    if isinstance(store, SkerryKVStore):
+        yield from store.get_many(objects, allow_size_mismatch=allow_size_mismatch)
+        return
+    for key, _ in objects:
+        try:
+            yield bytes(store.get_store(key))
+        except (KeyError, FileNotFoundError):
+            yield None
 
 
 def create_skerrykv_store(config: SkerryKVConfig) -> SkerryKVStore:

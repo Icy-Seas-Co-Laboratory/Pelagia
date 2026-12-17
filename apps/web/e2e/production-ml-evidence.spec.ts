@@ -50,7 +50,7 @@ async function createPreset(page: Page): Promise<{ presetId: string; revisionId:
 	return { presetId: preset.id, revisionId: preset.current_revision.id, name, headers: { Authorization: `Bearer ${token}` } };
 }
 
-async function applyPreset(page: Page, presetName: string, headers: { Authorization: string }): Promise<string> {
+async function applyPreset(page: Page, presetName: string, headers: { Authorization: string }, mlEnabled: boolean): Promise<string> {
 	await page.goto(`/projects/${project}/process`);
 	const clearSelection = page.getByRole('button', { name: 'Clear selection', exact: true });
 	if (await clearSelection.isVisible()) await clearSelection.click();
@@ -61,6 +61,7 @@ async function applyPreset(page: Page, presetName: string, headers: { Authorizat
 	await page.getByRole('button', { name: 'Preview run', exact: true }).click();
 	const preview = page.getByRole('dialog', { name: 'Preview run' });
 	await preview.getByLabel('Processing preset', { exact: true }).selectOption({ label: presetName });
+	await expect(preview.getByText(mlEnabled ? 'ML evidence · Enabled' : 'ML evidence · Disabled for this revision', { exact: true })).toBeVisible();
 	await preview.getByRole('button', { name: 'Queue run', exact: true }).click();
 	const status = page.getByRole('region', { name: 'Population processing status' });
 	const products = status.getByRole('link', { name: 'Open recorded products', exact: true });
@@ -92,7 +93,7 @@ test('ML-only follow-up reuses recorded ROIs and Review pins its evidence run', 
 	const initialPresetResponse = await page.request.get(`/api/v2/presets/${preset.presetId}`, { headers: preset.headers });
 	expect(initialPresetResponse.ok(), await initialPresetResponse.text()).toBeTruthy();
 	const initialPreset = await initialPresetResponse.json() as { current_revision: { settings: Record<string, unknown> } };
-	const baselineJobId = await applyPreset(page, preset.name, preset.headers);
+	const baselineJobId = await applyPreset(page, preset.name, preset.headers, false);
 	const baselineRows = await reviewRows(page, preset.headers);
 	expect(baselineRows.length).toBeGreaterThan(0);
 	expect(baselineRows.every((row) => !row.model_evidence)).toBeTruthy();
@@ -104,12 +105,24 @@ test('ML-only follow-up reuses recorded ROIs and Review pins its evidence run', 
 	await page.getByRole('button', { name: /^ML evidence/ }).click();
 	const artifact = page.getByRole('combobox', { name: 'Oracle model artifact', exact: true });
 	await expect(artifact).toBeVisible();
+	await expect(page.getByText('Saved revision · ML disabled', { exact: true })).toBeVisible();
 	await artifact.selectOption('classifier');
+	const unsaved = page.getByText(/Unsaved ML changes\. The saved revision has ML disabled/);
+	await expect(unsaved).toBeVisible();
+	await capture(page, 'production-ml-unsaved-light-1440');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await setTheme(page, 'dark');
+	await expect(unsaved).toBeVisible();
+	await capture(page, 'production-ml-unsaved-dark-1280');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await setTheme(page, 'light');
 	await expect(page.getByLabel('Run this sealed model during production processing', { exact: true })).toBeChecked();
 	await expect(page.getByRole('region', { name: 'Oracle Builder ROI evidence', exact: true }).getByText('Artifact fingerprint', { exact: false })).toContainText('f'.repeat(64));
 	const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().includes(`/api/v2/presets/${preset.presetId}/revisions`));
 	await page.getByRole('button', { name: 'Save preset', exact: true }).click();
 	expect((await saved).ok()).toBeTruthy();
+	await expect(page.getByText('Saved revision · ML enabled', { exact: true })).toBeVisible();
+	await expect(unsaved).toHaveCount(0);
 	const confirmed = await page.request.get(`/api/v2/presets/${preset.presetId}`, { headers: preset.headers });
 	expect(confirmed.ok(), await confirmed.text()).toBeTruthy();
 	const savedPreset = await confirmed.json() as { current_revision: { id: string; settings: Record<string, unknown> & { ml_evidence: unknown } } };
@@ -123,7 +136,7 @@ test('ML-only follow-up reuses recorded ROIs and Review pins its evidence run', 
 
 	const splitMl = process.env.PELAGIA_REVIEW_SPLIT_ML === '1';
 	if (splitMl) expect((await page.request.post('/api/fixture/oracle-state', { data: { unavailable: true } })).ok()).toBeTruthy();
-	const mlJobId = await applyPreset(page, preset.name, preset.headers);
+	const mlJobId = await applyPreset(page, preset.name, preset.headers, true);
 	const status = page.getByRole('region', { name: 'Population processing status' });
 	await expect(status).toContainText('Reused:', { timeout: 30_000 });
 	const mlProducts = await page.request.get(`/api/v2/recipe-products/jobs/${mlJobId}`, { headers: preset.headers });
@@ -176,7 +189,7 @@ test('ML-only follow-up reuses recorded ROIs and Review pins its evidence run', 
 	const beforeRepeat = await page.request.get(`/api/v2/review/inference-runs?asset_id=${assetId}&population=production`, { headers: preset.headers });
 	expect(beforeRepeat.ok(), await beforeRepeat.text()).toBeTruthy();
 	const beforeRuns = await beforeRepeat.json() as { inference_runs: { id: string }[] };
-	const repeatedJobId = await applyPreset(page, preset.name, preset.headers);
+	const repeatedJobId = await applyPreset(page, preset.name, preset.headers, true);
 	const repeatSummary = await page.request.get(`/api/v2/recipe-products/jobs/${repeatedJobId}`, { headers: preset.headers });
 	expect(repeatSummary.ok(), await repeatSummary.text()).toBeTruthy();
 	expect((await repeatSummary.json() as { reuse?: { mode?: string } }).reuse?.mode).toBe('ml_only');

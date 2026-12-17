@@ -159,10 +159,13 @@ if APIRouter is not None:
         return {"submission": as_response(submission), "reused_active_submission": reused_active}
 
     @router.get("/submissions")
-    def list_processing_submissions(request: Request, limit: int = 50) -> dict:
+    def list_processing_submissions(
+        request: Request, limit: int = 50,
+        kind: Literal["queue", "series", "versioned_population"] | None = None,
+    ) -> dict:
         repository = get_context(request).repository
         return {"submissions": as_response(repository.list_processing_submissions(
-            project_id=scoped_project_id(request), limit=limit,
+            project_id=scoped_project_id(request), limit=limit, kind=kind,
         ))}
 
     @router.get("/submissions/{submission_id}")

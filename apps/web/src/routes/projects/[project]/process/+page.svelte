@@ -868,7 +868,7 @@
 							<button class="secondary" onclick={() => void loadCollections()} disabled={collectionsLoading}>Refresh</button>
 						{/if}
 						{#if !inspectorOpen}<button class="secondary" type="button" onclick={() => inspectorOpen = true}>Open inspector</button>{/if}
-						{#if populationState}<button class="secondary" type="button" onclick={() => populationStatusOpen = true}>Run status</button>{/if}
+						{#if mayWrite && !recipeJobId}<button class="secondary" type="button" onclick={() => populationStatusOpen = true}>Run status</button>{/if}
 					</div>
 				</header>
 				{#if assetBrowser && (assetSearch || assetKind !== 'all' || assetScope === 'production')}

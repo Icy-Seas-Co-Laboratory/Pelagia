@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getWorkspace } from '#lib/workspace.svelte';
+ import { normalizedMlEvidenceSettings, type PresetSettings } from '../presets/types';
  import ProcessingPopulation, { type PopulationSelection } from './ProcessingPopulation.svelte';
  let {
   hasSelection, selection, preferredPresetId = '', preferredPresetRevisionId = '',
@@ -19,12 +20,13 @@
  } = $props();
  type Preset = { id: string; name: string; current_revision?: { id: string } };
  type Revision = { id: string; revision_number?: number };
- type Resolution = { execution?: { supported?: boolean; reason?: string; review_projection?: boolean }; compatibility?: { compatible: boolean; checked_asset_count: number; issues: { message: string }[] }; resolved_settings?: unknown; storage?: unknown };
+ type Resolution = { execution?: { supported?: boolean; reason?: string; review_projection?: boolean }; compatibility?: { compatible: boolean; checked_asset_count: number; issues: { message: string }[] }; resolved_settings?: PresetSettings; storage?: unknown };
  const workspace = getWorkspace();
  let presets = $state<Preset[]>([]); let revisions = $state<Revision[]>([]);
  let presetId = $state(''); let revisionId = $state(''); let error = $state(''); let loading = $state(false);
  let resolution = $state<Resolution | null>(null);
  let resolvedRevision = $state('');
+ const mlEvidence = $derived(resolution?.resolved_settings ? normalizedMlEvidenceSettings(resolution.resolved_settings) : null);
  $effect(() => onrevision?.(revisionId));
  $effect(() => { const client = workspace.client; const signal = workspace.signal; presetId = ''; revisionId = ''; presets = []; error = ''; if (!client) return;
   void client.request<{ presets: Preset[] }>('/v2/presets', { signal }).then((value) => { if (!signal.aborted) presets = value.presets; }).catch((reason) => { if (!signal.aborted) error = reason.message; });
@@ -63,6 +65,9 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if !targetReady || loading}<p role="status">Resolving preset revision…</p>{/if}
   {#if resolution}
+   {#if mlEvidence}
+    <p>ML evidence · {mlEvidence.enabled ? 'Enabled' : 'Disabled for this revision'}</p>
+   {/if}
    {#if !resolution.execution?.supported}<p class="error">{resolution.execution?.reason ?? 'This recipe is not supported by the worker.'}</p>{/if}
    {#each resolution.compatibility?.issues ?? [] as issue}<p class="error">{issue.message}</p>{/each}
    <details>

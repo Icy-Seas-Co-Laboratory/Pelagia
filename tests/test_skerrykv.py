@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import struct
+from email.message import Message
 from io import BytesIO
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -66,6 +67,98 @@ def _batch_result(ordinal: int, digest: bytes, status: int = 0) -> bytes:
     return struct.pack("<I4sBBHQ32sQ", 56, b"SKB1", 129, status, 0, ordinal, digest, 0)
 
 
+def _get_result(ordinal: int, key: str, payload: bytes = b"", *, status: int = 0) -> bytes:
+    return struct.pack(
+        "<I4sBBHQ32sQ", 56 + len(payload), b"SKB1", 130, status, 0,
+        ordinal, bytes.fromhex(key), len(payload),
+    ) + payload
+
+
+def _get_response(body: bytes) -> BytesIO:
+    response = BytesIO(body)
+    response.headers = Message()
+    response.headers["Content-Type"] = "application/vnd.skerry.batch-v1"
+    return response
+
+
+def test_verify_objects_batches_by_count_and_size_and_accepts_unordered_results(monkeypatch):
+    requests = []
+    keys = [char * 64 for char in "abcde"]
+    payloads = dict(zip(keys, (b"a", b"bb", b"ccc", b"dddd", b"e"), strict=True))
+
+    def fake_urlopen(request, timeout):
+        assert request.full_url.endswith("/v1/objects/batch-get?ordered=false")
+        assert request.get_method() == "POST"
+        frames = list(struct.iter_unpack("<I4sBBHQ32sQ", request.data))
+        addressed = []
+        for index, (length, magic, kind, status, flags, ordinal, digest, size) in enumerate(frames):
+            assert (length, magic, kind, status, flags, ordinal, size) == (56, b"SKB1", 2, 0, 0, index, 0)
+            addressed.append(digest.hex())
+        requests.append(addressed)
+        return _get_response(b"".join(
+            _get_result(index, key, payloads[key]) for index, key in reversed(list(enumerate(addressed)))
+        ))
+
+    monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", fake_urlopen)
+    store = SkerryKVStore("http://skerry.test", batch_max_items=2, batch_max_bytes=5)
+    assert list(store.verify_objects((key, len(payloads[key])) for key in keys)) == [2, 1, 3, 1, 4]
+    assert requests == [keys[:2], keys[2:3], keys[3:]]
+
+
+@pytest.mark.parametrize(("response", "message"), [
+    (_get_result(0, "b" * 64, b"x"), "unexpected batch GET result"),
+    (_get_result(0, "a" * 64, b"xx"), "unexpected payload size"),
+    (_get_result(0, "a" * 64, status=1), "batch status 1"),
+    (_get_result(0, "a" * 64, b"x")[:-1], "incomplete payload"),
+    (b"", "before all objects were returned"),
+])
+def test_verify_objects_rejects_unverified_results(monkeypatch, response, message):
+    monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", lambda *_args, **_kwargs: _get_response(response))
+    with pytest.raises(SkerryKVError, match=message):
+        list(SkerryKVStore("http://skerry.test").verify_objects([("a" * 64, 1)]))
+
+
+def test_verify_objects_falls_back_on_server_without_batch_get(monkeypatch):
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append(request.get_method())
+        if request.get_method() == "POST":
+            raise HTTPError(request.full_url, 404, "not found", None, None)
+        return _Response(b"x")
+
+    monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", fake_urlopen)
+    store = SkerryKVStore("http://skerry.test", batch_max_items=1)
+    assert list(store.verify_objects([("a" * 64, 1), ("b" * 64, 1)])) == [1, 1]
+    assert requests == ["POST", "GET", "GET"]
+
+
+def test_get_many_preserves_order_and_reports_missing_payloads(monkeypatch):
+    first, second, third = (char * 64 for char in "abc")
+    response = (
+        _get_result(2, third, b"cc") + _get_result(1, second, status=1) + _get_result(0, first, b"a")
+    )
+    monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", lambda *_args, **_kwargs: _get_response(response))
+    store = SkerryKVStore("http://skerry.test")
+    assert list(store.get_many([(first, 1), (second, 1), (third, 2)])) == [b"a", None, b"cc"]
+
+
+def test_get_many_can_report_actual_size_after_a_batch_conflict(monkeypatch):
+    key = "a" * 64
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append(request.get_method())
+        if request.get_method() == "POST":
+            return _get_response(_get_result(0, key, b"actual"))
+        return _Response(b"actual")
+
+    monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", fake_urlopen)
+    store = SkerryKVStore("http://skerry.test")
+    assert list(store.get_many([(key, 1)], allow_size_mismatch=True)) == [b"actual"]
+    assert requests == ["POST", "GET"]
+
+
 def test_put_and_get_use_skerry_object_protocol(monkeypatch):
     requests = []
 
@@ -100,6 +193,23 @@ def test_missing_object_is_key_error(monkeypatch):
     monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", fake_urlopen)
     with pytest.raises(KeyError):
         SkerryKVStore("http://skerry.test").get_store("a" * 64)
+
+
+def test_immutable_read_retries_transport_timeouts(monkeypatch):
+    outcomes = iter((URLError(TimeoutError("connect")), TimeoutError("read"), _Response(b"payload")))
+    delays = []
+
+    def fake_urlopen(request, timeout):
+        assert request.get_method() == "GET"
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr("Pelagia.storage.skerrykv.urlopen", fake_urlopen)
+    monkeypatch.setattr("Pelagia.storage.skerrykv.time.sleep", delays.append)
+    assert SkerryKVStore("http://skerry.test").get_store("a" * 64) == b"payload"
+    assert delays == [0.25, 0.5]
 
 
 def test_health_reports_status_and_connection_failures(monkeypatch):

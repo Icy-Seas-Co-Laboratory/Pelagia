@@ -7,7 +7,8 @@ import http.client
 import re
 import struct
 import threading
-from contextlib import contextmanager
+import time
+from contextlib import closing, contextmanager
 from collections.abc import Iterable, Iterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,6 +18,14 @@ from urllib.request import Request, urlopen
 
 class SkerryKVError(RuntimeError):
     """Raised when SkerryKV rejects or cannot complete an operation."""
+
+
+class _SkerryKVBatchSizeMismatch(SkerryKVError):
+    """A response did not match the size used to budget its request."""
+
+
+class SkerryKVTimeoutError(SkerryKVError):
+    """A SkerryKV request timed out before the response could be read."""
 
 
 class SkerryKVHTTPError(SkerryKVError):
@@ -46,7 +55,9 @@ _BATCH_MEDIA_TYPE = "application/vnd.skerry.batch-v1"
 _BATCH_HEADER = struct.Struct("<I4sBBHQ32sQ")
 _BATCH_FIXED_LENGTH = 56
 _BATCH_PUT_REQUEST = 1
+_BATCH_GET_REQUEST = 2
 _BATCH_PUT_RESULT = 129
+_BATCH_GET_RESULT = 130
 _BATCH_TERMINAL_ERROR = 255
 
 
@@ -98,7 +109,11 @@ class SkerryKVStore:
             detail = exc.read().decode("utf-8", "replace")
             raise SkerryKVHTTPError(exc.code, f"SkerryKV {method} {path} failed ({exc.code}): {detail}") from exc
         except URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise SkerryKVTimeoutError(f"SkerryKV {method} {path} failed: {exc.reason}") from exc
             raise SkerryKVError(f"SkerryKV {method} {path} failed: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise SkerryKVTimeoutError(f"SkerryKV {method} {path} failed: {exc}") from exc
 
     @staticmethod
     def _validate_key(key: str) -> str:
@@ -332,7 +347,18 @@ class SkerryKVStore:
         return results
 
     def get_store(self, key: str) -> bytes:
-        return self._request(f"/v1/objects/{self._validate_key(key)}")
+        path = f"/v1/objects/{self._validate_key(key)}"
+        # Retry immutable reads without restarting an entire ROI checkpoint.
+        for delay in (0.25, 0.5):
+            try:
+                return self._request(path)
+            except SkerryKVHTTPError as exc:
+                if exc.status_code not in {429, 502, 503, 504}:
+                    raise
+            except SkerryKVTimeoutError:
+                pass
+            time.sleep(delay)
+        return self._request(path)
 
     def key_exists(self, key: str) -> bool:
         try:
@@ -340,6 +366,140 @@ class SkerryKVStore:
         except KeyError:
             return False
         return True
+
+    def _read_batches(
+        self, objects: Iterable[tuple[str, int | None]],
+    ) -> Iterator[list[tuple[str, int | None]]]:
+        batch: list[tuple[str, int | None]] = []
+        batch_bytes = 0
+        for key, expected in objects:
+            key = self._validate_key(key)
+            if expected is not None and expected < 0:
+                raise ValueError("Expected SkerryKV payload size cannot be negative.")
+            if expected is None or expected > self.batch_max_bytes:
+                if batch:
+                    yield batch
+                    batch, batch_bytes = [], 0
+                yield [(key, expected)]
+                continue
+            if batch and (len(batch) >= self.batch_max_items or batch_bytes + expected > self.batch_max_bytes):
+                yield batch
+                batch, batch_bytes = [], 0
+            batch.append((key, expected))
+            batch_bytes += expected
+        if batch:
+            yield batch
+
+    def verify_objects(self, objects: Iterable[tuple[str, int | None]]) -> Iterator[int]:
+        """Read and discard verified payloads with bounded batch requests."""
+        for result in self._read_objects(objects, retain=False):
+            assert isinstance(result, int)
+            yield result
+
+    def get_many(
+        self, objects: Iterable[tuple[str, int | None]], *, allow_size_mismatch: bool = False,
+    ) -> Iterator[bytes | None]:
+        """Yield payloads in input order, using None for missing objects.
+
+        Sizes bound the in-flight batch. Audits can opt into individual reads
+        on a size conflict to report the actual length.
+        """
+        for result in self._read_objects(objects, retain=True, allow_size_mismatch=allow_size_mismatch):
+            assert result is None or isinstance(result, bytes)
+            yield result
+
+    def _read_objects(
+        self, objects: Iterable[tuple[str, int | None]], *, retain: bool, allow_size_mismatch: bool = False,
+    ) -> Iterator[int | bytes | None]:
+        batch_supported = True
+        for batch in self._read_batches(objects):
+            first_size = batch[0][1]
+            if batch_supported and first_size is not None and first_size <= self.batch_max_bytes:
+                try:
+                    with closing(self._batch_get(batch, retain=retain)) as results:
+                        if retain:
+                            indexed = dict(results)
+                            yield from (indexed[index] for index in range(len(batch)))
+                        else:
+                            for _, size in results:
+                                yield size
+                    continue
+                except _SkerryKVBatchSizeMismatch:
+                    if not allow_size_mismatch:
+                        raise
+                except SkerryKVHTTPError as exc:
+                    if exc.status_code not in {404, 405, 501}:
+                        raise
+                    batch_supported = False
+            for key, expected in batch:
+                try:
+                    payload = self.get_store(key)
+                except KeyError:
+                    if not retain:
+                        raise
+                    yield None
+                    continue
+                if expected is not None and len(payload) != expected and not allow_size_mismatch:
+                    raise SkerryKVError(f"SkerryKV object {key} has an unexpected payload size.")
+                if retain:
+                    yield payload
+                else:
+                    yield len(payload)
+
+    def _batch_get(
+        self, batch: list[tuple[str, int | None]], *, retain: bool,
+    ) -> Iterator[tuple[int, int | bytes | None]]:
+        keys = [bytes.fromhex(key) for key, _ in batch]
+        body = b"".join(
+            _BATCH_HEADER.pack(_BATCH_FIXED_LENGTH, b"SKB1", _BATCH_GET_REQUEST, 0, 0, ordinal, key, 0)
+            for ordinal, key in enumerate(keys)
+        )
+        headers = {"Content-Type": _BATCH_MEDIA_TYPE, "Accept": _BATCH_MEDIA_TYPE}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        request = Request(f"{self.endpoint}/v1/objects/batch-get?ordered=false", data=body, headers=headers)
+        try:
+            response = urlopen(request, timeout=self.timeout_seconds)
+        except HTTPError as exc:
+            exc.close()
+            raise SkerryKVHTTPError(exc.code, f"SkerryKV batch GET failed ({exc.code}).") from exc
+        with response:
+            if response.headers.get_content_type() != _BATCH_MEDIA_TYPE:
+                raise SkerryKVError("SkerryKV returned an invalid batch GET media type.")
+            seen: set[int] = set()
+            while (header := self._read_exact(response, _BATCH_HEADER.size, allow_eof=True)) is not None:
+                frame_length, magic, kind, status, flags, ordinal, digest, size = _BATCH_HEADER.unpack(header)
+                if magic != b"SKB1" or flags or frame_length != _BATCH_FIXED_LENGTH + size:
+                    raise SkerryKVError("SkerryKV returned an invalid batch GET frame.")
+                if kind == _BATCH_TERMINAL_ERROR:
+                    raise SkerryKVError(f"SkerryKV terminated batch GET with status {status}.")
+                if kind != _BATCH_GET_RESULT or ordinal >= len(batch) or digest != keys[ordinal] or ordinal in seen:
+                    raise SkerryKVError("SkerryKV returned an unexpected batch GET result.")
+                key, expected = batch[ordinal]
+                if status == 1 and retain and size == 0:
+                    seen.add(ordinal)
+                    yield ordinal, None
+                    continue
+                if status:
+                    raise SkerryKVError(f"SkerryKV object {key} could not be read (batch status {status}).")
+                if size != expected:
+                    raise _SkerryKVBatchSizeMismatch(f"SkerryKV object {key} has an unexpected payload size.")
+                if retain:
+                    data = self._read_exact(response, size)
+                    assert data is not None
+                    seen.add(ordinal)
+                    yield ordinal, data
+                    continue
+                remaining = size
+                while remaining:
+                    block = response.read(min(remaining, 64 * 1024))
+                    if not block:
+                        raise SkerryKVError(f"SkerryKV object {key} has an incomplete payload.")
+                    remaining -= len(block)
+                seen.add(ordinal)
+                yield ordinal, size
+            if len(seen) != len(batch):
+                raise SkerryKVError("SkerryKV batch GET ended before all objects were returned.")
 
     def delete_object(self, key: str) -> None:
         """Delete an object after the caller has established that it is unreferenced.

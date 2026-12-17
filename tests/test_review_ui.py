@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 import uvicorn
 
-from Pelagia.api.routes import assets, live, segmentation, roi_refinement, auth, collections, exports, health, jobs, system, v2
+from Pelagia.api.routes import assets, live, segmentation, roi_refinement, auth, collections, exports, health, jobs, system, processing, v2
 from Pelagia.domain import AssetKind, DetectionRecord, FrameRecord, JobStatus, PipelineStage, PlannedRun, RawAssetManifest, RunManifest
 from Pelagia.processing.frame_codec import encode_array_payload
 from Pelagia.processing.ingest_analysis import bounded_source_identity
@@ -554,7 +554,7 @@ def test_review_ui_visual_acceptance(postgres_repo, tmp_path):
             ml_worker.run_once(stages=[PipelineStage.CLASSIFY])
             stop_preparation_worker.wait(0.1)
 
-    for router in (assets.router, live.router, segmentation.router, roi_refinement.router, system.preprocessing_router, auth.router, auth.projects_router, auth.users_router, collections.router, exports.router, health.router, jobs.router, system.router, v2.router):
+    for router in (assets.router, live.router, segmentation.router, roi_refinement.router, system.preprocessing_router, auth.router, auth.projects_router, auth.users_router, collections.router, exports.router, health.router, jobs.router, system.router, processing.router, v2.router):
         app.include_router(router)
     root = Path(os.getenv("PELAGIA_REVIEW_WEB_ROOT", Path(__file__).resolve().parents[1])).resolve()
     artifacts = Path(os.getenv("PELAGIA_REVIEW_SCREENSHOTS", str(root / "tmp/review-visual/artifacts"))).resolve()

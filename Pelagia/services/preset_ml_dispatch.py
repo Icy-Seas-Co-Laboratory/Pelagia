@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from itertools import batched
 from typing import Any
 import uuid
 
 from ..processing.oracle_client import ORACLE_PROTOCOL_MAX_ITEMS, OracleInferenceItem, oracle_image_admission_bytes
-from ..services.scientific_array_io import StoredArray, read_array
+from ..services.scientific_array_io import StoredArray, read_arrays
 
 from ..processing.classification import CLASSIFICATION_CROP_POLICY, refined_bbox_classification_crop
 from ..storage.preset_ml_handoffs import (
@@ -285,20 +286,23 @@ class PresetMlEvidenceDispatchService:
                 worker_id=worker_id, lease_token=lease_token)
             batch, used = [], 0
 
-        # Decode each retained ROI only when it can enter the current bounded
-        # RPC batch.  Claimed checkpoint groups may contain millions of ROIs;
-        # no decoded population is accumulated outside ``batch``.
-        for unit, observations in entries:
-            checkpoint_id = str(unit["checkpoint_id"])
-            done = self.evidence.storage.completed_observation_ids(
-                project_id=project_id, inference_run_id=prepared.run_id,
-                checkpoint_id=checkpoint_id, observation_ids=[str(row["id"]) for row in observations],
-            )
-            for observation in observations:
-                if str(observation["id"]) in done:
-                    continue
-                descriptor = self.evidence._descriptor(observation)
-                image = read_array(self.evidence._store(), StoredArray.from_dict(descriptor), trusted_metadata=True)
+        def pending() -> Iterator[tuple[str, dict[str, Any], dict[str, Any]]]:
+            for unit, observations in entries:
+                checkpoint_id = str(unit["checkpoint_id"])
+                done = self.evidence.storage.completed_observation_ids(
+                    project_id=project_id, inference_run_id=prepared.run_id,
+                    checkpoint_id=checkpoint_id, observation_ids=[str(row["id"]) for row in observations],
+                )
+                for observation in observations:
+                    if str(observation["id"]) not in done:
+                        yield checkpoint_id, observation, self.evidence._descriptor(observation)
+
+        for group in batched(pending(), max_items):
+            if checkpoint:
+                checkpoint()
+            descriptors = [StoredArray.from_dict(descriptor) for _, _, descriptor in group]
+            images = read_arrays(self.evidence._store(), descriptors, trusted_metadata=True)
+            for (checkpoint_id, observation, descriptor), image in zip(group, images, strict=True):
                 self.evidence._validate_array(image, descriptor, str(observation["id"]))
                 crop = refined_bbox_classification_crop(image, observation)
                 entry = (checkpoint_id, observation, descriptor, crop.image, crop.metadata)

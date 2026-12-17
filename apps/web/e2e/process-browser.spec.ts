@@ -371,4 +371,60 @@ test('Process adds paged collection assets to the basket and queues the edited s
 	await status.getByRole('button', { name: 'Close', exact: true }).click();
 	await page.getByRole('button', { name: 'Run status', exact: true }).click();
 	await expect(status).toBeVisible();
+	await page.reload();
+	await page.getByRole('button', { name: 'Run status', exact: true }).click();
+	await expect(status).toContainText('2 frozen assets');
+});
+
+test('Run status pages through the entire frozen population after reopening', async ({ page }) => {
+	const project = process.env.PELAGIA_REVIEW_PROJECT_KEY;
+	test.skip(!project, 'Requires the isolated Process browser fixture.');
+	const runId = randomUUID();
+	const total = 5488;
+	await page.route('**/api/processing/submissions?**', (route) => {
+		expect(new URL(route.request().url()).searchParams.get('kind')).toBe('versioned_population');
+		return route.fulfill({ json: { submissions: [{ id: runId, kind: 'versioned_population' }] } });
+	});
+	await page.route(`**/api/v2/processing-populations/${runId}?**`, (route) => {
+		const query = new URL(route.request().url()).searchParams;
+		const after = Number(query.get('child_after'));
+		const end = Math.min(total, after + Number(query.get('child_limit')));
+		const child_runs = Array.from({ length: end - after }, (_, index) => {
+			const position = after + index + 1;
+			return { position, filename: `Asset ${position}`, status: position <= 32 ? 'queued' : 'pending' };
+		});
+		return route.fulfill({ json: {
+			id: runId, status: 'planning', member_count: total, planned_count: 32,
+			blocked_count: 0, child_runs, next_child_after: end < total ? end : null,
+		} });
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await signIn(page, project!);
+	await page.getByRole('button', { name: 'Run status', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Run status' });
+	const assets = dialog.getByRole('list', { name: 'Run assets' });
+	await expect(dialog).toContainText('5,456 waiting to be scheduled');
+	await expect(dialog).toContainText('Showing 1–50 of 5,488 assets');
+	await expect(assets.getByRole('listitem')).toHaveCount(50);
+	await expect(assets.getByRole('listitem').filter({ hasText: 'Waiting to be scheduled' })).toHaveCount(18);
+	await capture(page, 'run-population-light-1440');
+
+	const pager = dialog.getByRole('navigation', { name: 'Run asset pages' });
+	await pager.getByRole('button', { name: 'Last', exact: true }).click();
+	await expect(pager).toContainText('Showing 5,451–5,488 of 5,488 assets');
+	await expect(assets.getByRole('listitem')).toHaveCount(38);
+	await expect(assets.getByText('Asset 5488', { exact: true })).toBeVisible();
+	await pager.getByRole('button', { name: 'Previous', exact: true }).click();
+	await expect(pager).toContainText('Showing 5,401–5,450 of 5,488 assets');
+	await pager.getByRole('button', { name: 'First', exact: true }).click();
+	await expect(pager).toContainText('Showing 1–50 of 5,488 assets');
+	await pager.getByRole('button', { name: 'Next', exact: true }).click();
+	await expect(pager).toContainText('Showing 51–100 of 5,488 assets');
+	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+	await setTheme(page, 'dark');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.reload();
+	await page.getByRole('button', { name: 'Run status', exact: true }).click();
+	await expect(pager).toContainText('Showing 1–50 of 5,488 assets');
+	await capture(page, 'run-population-dark-1280');
 });

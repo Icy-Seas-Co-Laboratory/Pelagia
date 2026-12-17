@@ -1,5 +1,6 @@
 """Cross-preset production reuse executes only the changed scientific suffix."""
 from copy import deepcopy
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -12,10 +13,33 @@ from Pelagia.services.processing_populations import ProcessingPopulationService
 from Pelagia.services.processing_presets import PRESET_PIPELINE_VERSION, ProcessingPresetService
 from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
+from Pelagia.storage.skerrykv import SkerryKVStore
 from Pelagia.workers.registry import default_handler_registry
 from Pelagia.workers.worker import Worker
 from test_postgres import postgres_repo  # noqa: F401
 from test_preset_recipe_execution import _setup
+
+
+def test_retained_skerry_products_use_content_address_verification(monkeypatch):
+    store = SkerryKVStore("http://skerry.test")
+    context = SimpleNamespace(repository=SimpleNamespace(schema="pelagia"), hot_storage=store)
+    service = RecipeStageReuseService(context)
+    monkeypatch.setattr(service, "checkpoints", lambda **kwargs: iter([{
+        "products": [
+            {"product_key": "refined/0/image", "descriptor": {"payload_ref": "a" * 64, "payload_byte_count": 2}},
+            {"product_key": "refined/0/mask", "descriptor": {"payload_ref": "b" * 64, "payload_byte_count": 1}},
+            {"product_key": "source/image", "descriptor": {}},
+        ],
+    }]))
+
+    def verify_objects(objects):
+        assert list(objects) == [("a" * 64, 2), ("b" * 64, 1)]
+        yield from (1, 2)
+
+    monkeypatch.setattr(store, "verify_objects", verify_objects)
+    assert service.validate_available_products(project_id="p", consumer_job_id="j") == {
+        "product_count": 2, "payload_byte_count": 3,
+    }
 
 
 def _run(env, revision_id):

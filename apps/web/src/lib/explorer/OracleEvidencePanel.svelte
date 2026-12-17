@@ -5,7 +5,7 @@
 	import EvidenceResults from './EvidenceResults.svelte';
 	import type { EvidenceItem } from './evidence';
 	import type { PreviewRefinement } from './types';
-	import { normalizedMlEvidenceSettings, type MlEvidenceSettings } from '../presets/types';
+	import { normalizedMlEvidenceSettings, type MlEvidenceSettings, type PresetSettings } from '../presets/types';
 
 	type OracleModel = { artifact_id: string; fingerprint_sha256: string; name: string; task: 'classification' | 'embedding' | 'clustering'; status: string };
 	type EvidenceResponse = {
@@ -16,9 +16,9 @@
 		provenance: { settings_hash?: string; source_array_hash?: string; durable_writes: false };
 	};
 
-	let { client, signal, requestBody, identityKey, mlEvidence, selectionDisabled = false, disabled = false, inverted = false, onchange, onstatuschange }: {
+	let { client, signal, requestBody, identityKey, mlEvidence, savedPresetSettings = null, selectionDisabled = false, disabled = false, inverted = false, onchange, onstatuschange }: {
 		client: PelagiaClient; signal: AbortSignal; requestBody: Record<string, unknown> | null;
-		identityKey: string; mlEvidence?: MlEvidenceSettings; selectionDisabled?: boolean; disabled?: boolean; inverted?: boolean;
+		identityKey: string; mlEvidence?: MlEvidenceSettings; savedPresetSettings?: PresetSettings | null; selectionDisabled?: boolean; disabled?: boolean; inverted?: boolean;
 		onchange?: (value: MlEvidenceSettings) => void;
 		onstatuschange?: (status: 'ready' | 'pending' | 'stale' | 'not_run' | 'unavailable') => void;
 	} = $props();
@@ -47,6 +47,12 @@
 	$effect(() => { onstatuschange?.(running ? 'pending' : catalogUnavailable ? 'unavailable' : resultCurrent ? 'ready' : result ? 'stale' : 'not_run'); });
 	const model = $derived(models.find((item) => item.artifact_id === selectedModel) ?? null);
 	const configuredEvidence = $derived(normalizedMlEvidenceSettings({ ml_evidence: mlEvidence }));
+	const savedEvidence = $derived(savedPresetSettings && normalizedMlEvidenceSettings(savedPresetSettings));
+	const draftEvidenceChanged = $derived(savedEvidence && (
+		configuredEvidence.enabled !== savedEvidence.enabled
+		|| configuredEvidence.model_ref !== savedEvidence.model_ref
+		|| configuredEvidence.model_fingerprint_sha256 !== savedEvidence.model_fingerprint_sha256
+	));
 	const pinMismatch = $derived(Boolean(
 		configuredEvidence.enabled && model && configuredEvidence.model_fingerprint_sha256 && model.fingerprint_sha256 !== configuredEvidence.model_fingerprint_sha256,
 	));
@@ -157,7 +163,19 @@
 			<button class="quiet" type="button" onclick={loadModels} disabled={catalogLoading || running}>{catalogLoading ? 'Checking…' : 'Refresh models'}</button>
 		</div>
 	</header>
-	<div class="production-setting"><label><input type="checkbox" checked={configuredEvidence.enabled} onchange={(event) => setProductionEvidence(event.currentTarget.checked)} disabled={selectionDisabled || !selectedModel} /> Run this sealed model during production processing</label>{#if configuredEvidence.enabled}<span>Artifact fingerprint <code>{configuredEvidence.model_fingerprint_sha256}</code></span>{:else}<span>Not included in production presets.</span>{/if}</div>
+	<div class="production-setting">
+		<label><input type="checkbox" checked={configuredEvidence.enabled} onchange={(event) => setProductionEvidence(event.currentTarget.checked)} disabled={selectionDisabled || !selectedModel} /> Run this sealed model during production processing</label>
+		<span role="status">
+			{#if savedEvidence && draftEvidenceChanged}
+				Unsaved ML changes. The saved revision has ML {savedEvidence.enabled ? 'enabled.' : 'disabled.'} Select Save preset to create a revision with these changes.
+			{:else if savedEvidence}
+				Saved revision · ML {savedEvidence.enabled ? 'enabled' : 'disabled'}
+			{:else}
+				Save preset to publish these ML settings to Process.
+			{/if}
+		</span>
+		{#if configuredEvidence.enabled}<span>Artifact fingerprint <code>{configuredEvidence.model_fingerprint_sha256}</code></span>{/if}
+	</div>
 	{#if model}<details class="model-note"><summary>Model details</summary><p><strong>{model.task}</strong> · sealed artifact <code>{model.artifact_id}</code> · fingerprint <code>{model.fingerprint_sha256}</code>. Explorer evidence stays in this browser session and is not a scientific record.</p></details>{/if}
 	{#if pinMismatch}<p class="error" role="alert">The catalog fingerprint does not match this preset’s sealed artifact pin. Choose an updated model in an editable configuration; this pinned configuration cannot be rerun against a drifted artifact.</p>{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}

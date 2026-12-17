@@ -9344,15 +9344,17 @@ class PostgresRepository:
                 row = cursor.fetchone()
         return self._processing_submission_projection(row) if row is not None else None
 
-    def list_processing_submissions(self, *, project_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    def list_processing_submissions(self, *, project_id: str, limit: int = 50, kind: str | None = None) -> list[dict[str, Any]]:
         resolved_project_id = self._required_project_id(project_id, "list_processing_submissions")
         bounded_limit = min(max(1, int(limit)), 250)
+        kind_filter = " AND kind = %s" if kind is not None else ""
+        params = (resolved_project_id, bounded_limit) if kind is None else (resolved_project_id, kind, bounded_limit)
         with self.connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f"""SELECT * FROM {self.schema}.processing_submissions WHERE project_id = %s
+                    f"""SELECT * FROM {self.schema}.processing_submissions WHERE project_id = %s{kind_filter}
                     ORDER BY (status IN ('accepted', 'planning', 'processing')) DESC, created_at DESC, id DESC LIMIT %s""",
-                    (resolved_project_id, bounded_limit),
+                    params,
                 )
                 rows = cursor.fetchall()
         return [self._processing_submission_projection(row) for row in rows]
