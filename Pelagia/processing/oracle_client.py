@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import uuid
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from urllib.parse import quote
 import httpx
 import numpy as np
 from oracle_data_contracts.inference_v2 import (
+    ArrayPayload,
     InferenceItem as V2InferenceItem,
     SourceReference,
     V2InferenceRequest,
@@ -25,6 +27,9 @@ from .timing import measure_phase
 NPZ_MEDIA_TYPE = "application/vnd.oracle-builder.inference.v2+npz"
 _MAX_RESPONSE_BYTES = 256 * 1024 * 1024
 ORACLE_PROTOCOL_MAX_ITEMS = 1024
+_REQUEST_SUPPORTS_COMPRESSION_LEVEL = (
+    "compresslevel" in inspect.signature(encode_v2_inference_request).parameters
+)
 
 
 def oracle_image_admission_bytes(image: np.ndarray, metadata: dict[str, Any]) -> int:
@@ -39,6 +44,12 @@ def oracle_image_admission_bytes(image: np.ndarray, metadata: dict[str, Any]) ->
     metadata_bytes = len(json.dumps(metadata, allow_nan=False, separators=(",", ":")).encode("utf-8"))
     image_bytes = int(image.nbytes)
     return image_bytes + (image_bytes + 1023) // 1024 + metadata_bytes + 8 * 1024
+
+
+def oracle_inputs_admission_bytes(inputs: dict[str, np.ndarray], metadata: dict[str, Any]) -> int:
+    return oracle_image_admission_bytes(inputs["image"], metadata) + sum(
+        oracle_image_admission_bytes(value, {}) for role, value in inputs.items() if role != "image"
+    )
 
 
 class OracleInferenceError(RuntimeError):
@@ -323,14 +334,12 @@ class OracleInferenceClient:
     @staticmethod
     def _v2_item(item: OracleInferenceItem, request_id: str) -> V2InferenceItem:
         try:
-            return V2InferenceItem.from_array(
-                item.inputs["image"], candidate_mask=item.inputs.get("candidate_mask"),
-                item_id=item.item_id, request_id=request_id,
+            return V2InferenceItem(
+                inputs={key: ArrayPayload(np.asarray(value)) for key, value in item.inputs.items()},
+                item_id=item.item_id or str(uuid.uuid4()), request_id=request_id,
                 source=SourceReference("pelagia", item.resource_type, item.resource_id),
                 metadata=dict(item.metadata),
             )
-        except KeyError as exc:
-            raise OracleRejectedError("Oracle Builder items require an image input") from exc
         except (TypeError, ValueError) as exc:
             raise OracleRejectedError(f"Oracle Builder inference item is invalid: {exc}") from exc
 
@@ -357,6 +366,7 @@ class OracleInferenceClient:
         task: str = "classification",
         outputs: Iterable[str] | None = None,
         request_id: str | None = None,
+        prepared_items: list[V2InferenceItem] | None = None,
     ) -> list[OracleInferenceResult]:
         """Submit bounded V2 frames and return rows in the original item order.
 
@@ -364,6 +374,9 @@ class OracleInferenceClient:
         pin it earlier can omit ``fingerprint``; the catalog is then consulted
         once. Per-item failures remain result rows so callers can record their
         stable item IDs rather than losing the entire response.
+
+        A reserved request can reuse the items produced by ``prepare_items``
+        so the sent inputs have the same attestation as the ledger.
         """
         if not self.config.enabled:
             raise OracleUnavailableError("Oracle Builder inference is disabled")
@@ -371,6 +384,12 @@ class OracleInferenceClient:
             raise ValueError("An Oracle Builder artifact ID is required")
         if not inputs:
             return []
+        if prepared_items is not None:
+            if not request_id or len(prepared_items) != len(inputs) or any(
+                prepared.request_id != request_id or prepared.item_id != original.item_id
+                for prepared, original in zip(prepared_items, inputs, strict=True)
+            ):
+                raise OracleRejectedError("Prepared inference items do not match the reserved request")
         fingerprint = fingerprint or str(self.get_model(model_ref)["fingerprint_sha256"])
         options = V2ResponseOptions(
             outputs=frozenset(outputs) if outputs is not None else None,
@@ -380,18 +399,29 @@ class OracleInferenceClient:
         complete: list[OracleInferenceResult] = []
         while pending:
             frame_request_id = request_id or str(uuid.uuid4())
-            candidates = [self._v2_item(item, frame_request_id)
-                          for item in pending[:self.effective_max_items(model_ref, fingerprint)]]
+            limit = self.effective_max_items(model_ref, fingerprint)
+            if request_id is not None and len(pending) > limit:
+                raise OracleRejectedError(
+                    "A caller-supplied request_id must fit in one configured V2 frame"
+                )
+            candidates = prepared_items if prepared_items is not None else [
+                self._v2_item(item, frame_request_id) for item in pending[:limit]
+            ]
 
             def encoded_prefix(count: int) -> bytes:
                 with measure_phase("oracle_transport.request_encode"):
-                    return encode_v2_inference_request(
-                        V2InferenceRequest(frame_request_id, task, candidates[:count], options)
-                    )
+                    request = V2InferenceRequest(frame_request_id, task, candidates[:count], options)
+                    if prepared_items is not None and _REQUEST_SUPPORTS_COMPRESSION_LEVEL:
+                        return encode_v2_inference_request(request, compresslevel=1)
+                    return encode_v2_inference_request(request)
 
             body = encoded_prefix(len(candidates))
             if len(body) <= self.config.max_payload_bytes:
                 selected_count = len(candidates)
+            elif request_id is not None:
+                raise OracleRejectedError(
+                    "A caller-supplied request_id must fit in one configured V2 frame"
+                )
             else:
                 lower, upper = 0, len(candidates)
                 while lower + 1 < upper:
@@ -406,10 +436,6 @@ class OracleInferenceClient:
                     raise OracleRejectedError("One inference item exceeds the configured V2 frame limit")
             selected = candidates[:selected_count]
             pending = pending[selected_count:]
-            if request_id is not None and pending:
-                raise OracleRejectedError(
-                    "A caller-supplied request_id must fit in one configured V2 frame"
-                )
             with measure_phase("oracle_transport.http_round_trip"):
                 response = self._request(
                     "POST", f"/v2/inference/models/{quote(model_ref, safe='')}:predict",

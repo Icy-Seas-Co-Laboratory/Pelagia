@@ -10,6 +10,7 @@ import threading
 import time
 from contextlib import closing, contextmanager
 from collections.abc import Iterable, Iterator
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
@@ -59,6 +60,7 @@ _BATCH_GET_REQUEST = 2
 _BATCH_PUT_RESULT = 129
 _BATCH_GET_RESULT = 130
 _BATCH_TERMINAL_ERROR = 255
+_PREFETCH_MAX_INFLIGHT_BYTES = 32 * 1024 * 1024
 
 
 class SkerryKVStore:
@@ -86,6 +88,13 @@ class SkerryKVStore:
             raise ValueError("SkerryKV batch_max_bytes must be positive.")
         self.batch_max_items = int(batch_max_items)
         self.batch_max_bytes = int(batch_max_bytes)
+        # The ML input pipeline uses this shared limit when it prefetches
+        # independent batch-read requests.  One store is shared by all jobs in
+        # a worker process, so a local iterator cannot safely impose this
+        # limit by itself.
+        self._prefetch_read_slots = threading.BoundedSemaphore(4)
+        self._prefetch_condition = threading.Condition()
+        self._prefetch_inflight_bytes = 0
         self.root_path = self.endpoint
         self.initialized = True
 
@@ -368,21 +377,26 @@ class SkerryKVStore:
         return True
 
     def _read_batches(
-        self, objects: Iterable[tuple[str, int | None]],
+        self, objects: Iterable[tuple[str, int | None]], *, max_items: int | None = None,
+        max_bytes: int | None = None,
     ) -> Iterator[list[tuple[str, int | None]]]:
+        resolved_max_items = self.batch_max_items if max_items is None else int(max_items)
+        resolved_max_bytes = self.batch_max_bytes if max_bytes is None else int(max_bytes)
+        if resolved_max_items < 1 or resolved_max_bytes < 1:
+            raise ValueError("SkerryKV read batch limits must be positive.")
         batch: list[tuple[str, int | None]] = []
         batch_bytes = 0
         for key, expected in objects:
             key = self._validate_key(key)
             if expected is not None and expected < 0:
                 raise ValueError("Expected SkerryKV payload size cannot be negative.")
-            if expected is None or expected > self.batch_max_bytes:
+            if expected is None or expected > resolved_max_bytes:
                 if batch:
                     yield batch
                     batch, batch_bytes = [], 0
                 yield [(key, expected)]
                 continue
-            if batch and (len(batch) >= self.batch_max_items or batch_bytes + expected > self.batch_max_bytes):
+            if batch and (len(batch) >= resolved_max_items or batch_bytes + expected > resolved_max_bytes):
                 yield batch
                 batch, batch_bytes = [], 0
             batch.append((key, expected))
@@ -407,6 +421,59 @@ class SkerryKVStore:
         for result in self._read_objects(objects, retain=True, allow_size_mismatch=allow_size_mismatch):
             assert result is None or isinstance(result, bytes)
             yield result
+
+    def get_many_prefetched(
+        self, objects: Iterable[tuple[str, int | None]], *, request_max_items: int = 64,
+        request_max_bytes: int = 8 * 1024 * 1024, max_concurrent_requests: int = 4,
+    ) -> Iterator[tuple[int, bytes | None]]:
+        """Yield immutable payloads as bounded batch requests finish.
+
+        Result indexes refer to the caller's input sequence.  The store-wide
+        semaphore limits concurrent prefetch requests across work units while
+        the request byte limit bounds the retained compressed payloads.
+        """
+        if not 1 <= int(max_concurrent_requests) <= 4:
+            raise ValueError("SkerryKV prefetch concurrency must be between 1 and 4.")
+        batches = iter(self._read_batches(
+            objects, max_items=request_max_items, max_bytes=request_max_bytes,
+        ))
+
+        def fetch(batch: list[tuple[str, int | None]]) -> list[bytes | None]:
+            expected_bytes = sum(
+                _PREFETCH_MAX_INFLIGHT_BYTES if size is None else size
+                for _, size in batch
+            )
+            reservation = min(expected_bytes, _PREFETCH_MAX_INFLIGHT_BYTES)
+            with self._prefetch_condition:
+                while self._prefetch_inflight_bytes + reservation > _PREFETCH_MAX_INFLIGHT_BYTES:
+                    self._prefetch_condition.wait()
+                self._prefetch_inflight_bytes += reservation
+            try:
+                with self._prefetch_read_slots:
+                    return list(self.get_many(batch))
+            finally:
+                with self._prefetch_condition:
+                    self._prefetch_inflight_bytes -= reservation
+                    self._prefetch_condition.notify_all()
+
+        offset = 0
+        pending: dict[Any, int] = {}
+        with ThreadPoolExecutor(max_workers=max_concurrent_requests, thread_name_prefix="skerry-prefetch") as pool:
+            while True:
+                while len(pending) < max_concurrent_requests:
+                    try:
+                        batch = next(batches)
+                    except StopIteration:
+                        break
+                    pending[pool.submit(fetch, batch)] = offset
+                    offset += len(batch)
+                if not pending:
+                    return
+                completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    start = pending.pop(future)
+                    for index, payload in enumerate(future.result(), start=start):
+                        yield index, payload
 
     def _read_objects(
         self, objects: Iterable[tuple[str, int | None]], *, retain: bool, allow_size_mismatch: bool = False,

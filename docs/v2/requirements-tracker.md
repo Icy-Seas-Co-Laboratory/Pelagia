@@ -1363,6 +1363,16 @@ checkpoint. See [recovery workflow and limits](oracle-outage-recovery.md).
 | Control and lifecycle integrity | implemented, PostgreSQL tested | Shared request-aware cancellation; submission cascade atomic; requested active ML blocks finalization, including total evidence-loss detection |
 | Queue clarity and capacity | implemented, browser/worker tested | ROIs complete vs separate ML state, parent→child inspection, offline readiness/manual recovery; opt-in per-project high/low watermarks |
 
+December 16 deployment check: the Northern Bering Sea queue on `plankline-9`
+showed CPU checkpoint progress while separate ML jobs waited on Oracle HTTP
+503. The host's processing and universal workers still advertised `classify`.
+The repository's Docker Compose defaults now provide an independent
+`ml-worker` service. The site's configuration source now targets 64 regular
+workers and one `classify`-only worker. Both `plankline-9` and `plankline-8`
+reported 64 regular workers, one `classify`-only worker, and zero mixed workers
+after rollout. Thirty preset jobs on `plankline-9` resumed after a cooperative
+checkpoint pause. Oracle availability still blocked ML evidence on `plankline-9`.
+
 The isolated browser flow covers CPU-only completion, an unavailable Oracle,
 independent ML recovery, identical-request reuse, and automatic Review evidence.
 Light/dark captures at 1440×900, 1280×800 and 390×820 were inspected, plus Review
@@ -1725,3 +1735,11 @@ taxonomy shortcut assignments for all ten digits.
 
 See [dedicated project payload stores](../project-storage.md) for provisioning,
 migration and restart procedures.
+
+### Artifact-defined classification inputs — December 16, 2026
+
+Explorer, queued classification, and preset ML use the artifact's declared
+optional inputs. Focused
+tests cover aligned refined-mask transfer, frame-resolved telemetry, scalar
+input attestation, and legacy image-only requests. Live validation against
+the named ResNet18 All Meta artifact remains pending.

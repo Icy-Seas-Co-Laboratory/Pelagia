@@ -225,6 +225,9 @@ def update() -> None:
     worker_count = len(compose(PELAGIA_COMPOSE, "ps", "-q", "worker", capture=True).splitlines())
     if worker_count < 1:
         raise RuntimeError("No running Pelagia worker was found; start the stack before updating")
+    ml_worker_count = len(compose(PELAGIA_COMPOSE, "ps", "-q", "ml-worker", capture=True).splitlines())
+    running_workers = ("worker", "ml-worker") if ml_worker_count else ("worker",)
+    ml_worker_count = ml_worker_count or 1
     running_oracle_deployments()  # Require the Oracle control plane before pulling code.
     fetch_and_fast_forward()
 
@@ -233,25 +236,34 @@ def update() -> None:
     compose(PELAGIA_COMPOSE, "build", "api", "worker", "view")
     require_idle_oracle()
     ids = running_oracle_deployments()
-    write_json(STATE_FILE, {"oracle_deployments": ids, "pelagia_worker_count": worker_count, "step": "stopping"})
+    state = {
+        "oracle_deployments": ids,
+        "pelagia_worker_count": worker_count,
+        "pelagia_ml_worker_count": ml_worker_count,
+    }
+    write_json(STATE_FILE, {**state, "step": "stopping"})
     print("Stopping Pelagia services and idle Oracle deployments", flush=True)
-    compose(PELAGIA_COMPOSE, "stop", "-t", "86400", "worker")
+    compose(PELAGIA_COMPOSE, "stop", "-t", "86400", *running_workers)
     compose(PELAGIA_COMPOSE, "stop", "api", "proxy")
     try:
         require_idle_oracle()
     except RuntimeError:
         # No migration has run. Restore the old containers if another client
         # acquired an Oracle lease during the Pelagia worker shutdown.
-        compose(PELAGIA_COMPOSE, "start", "api", "worker", "proxy")
+        compose(PELAGIA_COMPOSE, "start", "api", *running_workers, "proxy")
         STATE_FILE.unlink()
         raise
     stop_oracle_deployments(ids)
 
     print("Applying migrations and starting new services", flush=True)
-    write_json(STATE_FILE, {"oracle_deployments": ids, "pelagia_worker_count": worker_count, "step": "migrating"})
+    write_json(STATE_FILE, {**state, "step": "migrating"})
     compose(PELAGIA_COMPOSE, "run", "--rm", "api", "pelagia", "migrate-db")
     compose(ORACLE_COMPOSE, "up", "-d", "orchestrator", "webgui", "caddy")
-    compose(PELAGIA_COMPOSE, "up", "-d", "--scale", f"worker={worker_count}", "api", "worker", "view", "proxy")
+    compose(
+        PELAGIA_COMPOSE, "up", "-d",
+        "--scale", f"worker={worker_count}", "--scale", f"ml-worker={ml_worker_count}",
+        "api", "worker", "ml-worker", "view", "proxy",
+    )
     verify_health()
     start_oracle_deployments(ids)
     verify_oracle_containers(ids)

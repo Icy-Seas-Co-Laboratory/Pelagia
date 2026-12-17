@@ -1,8 +1,8 @@
 # Docker deployment
 
-This single-host Compose deployment runs PostgreSQL, the Pelagia API and CPU
-worker, PelagiaView, and a local HTTP proxy. Oracle Builder keeps its existing
-Docker Compose stack, including its orchestrator, private runtime workers, and
+This single-host Compose deployment runs PostgreSQL, the Pelagia API, separate
+CPU and ML dispatch workers, PelagiaView, and a local HTTP proxy. Oracle Builder
+keeps its own Compose stack, including its orchestrator, private runtime workers, and
 separate durable data root. Both stacks use the `oracle-builder` Docker network.
 The browser reaches Pelagia through `/api`; only Pelagia calls Oracle Builder.
 
@@ -38,7 +38,7 @@ chmod 600 .env
 docker compose up -d postgres
 docker compose build api worker view
 docker compose run --rm api pelagia init-system
-docker compose up -d api worker view proxy
+docker compose up -d api worker ml-worker view proxy
 docker compose ps
 curl --fail http://127.0.0.1:8080/api/health
 ```
@@ -78,8 +78,8 @@ The updater requires clean `main` checkouts and both Docker stacks already
 running. It fetches all three branches and verifies they can fast-forward
 before changing any checkout. It builds the new images while services are
 running, refuses to interrupt an active Oracle lease, waits for the Pelagia
-worker to stop, stops the idle Oracle Docker deployments, migrates the Pelagia
-database, restarts services, checks health, and starts the same Oracle
+CPU and ML workers to stop, stops the idle Oracle Docker deployments, migrates
+the Pelagia database, restarts services, checks health, and starts the same Oracle
 deployments from the new worker image. Do not start new jobs during an update.
 The updater records the exact commit SHAs and image IDs in
 `deploy/docker/runtime/dev-deployment.json` on the server. Run
@@ -102,8 +102,10 @@ Pelagia data volumes. Mount an import directory into both `api` and `worker`
 at `/var/lib/pelagia/import` if users need to ingest files already on the
 host. This deployment runs one CPU worker by default; scale it with
 `docker compose up -d --scale worker=N` after checking CPU, memory, and
-PostgreSQL connection capacity. Oracle Builder manages its own inference
-workers and accelerator placement.
+PostgreSQL connection capacity. The `ml-worker` service claims only `classify`
+jobs and defaults to one replica, independently of `worker`. Apply this split in
+any host-specific Compose overrides as well. Oracle Builder manages its own
+inference workers and accelerator placement.
 
 The images are built from the current sibling checkouts. Verify a small ingest
 and inference job after upgrading.

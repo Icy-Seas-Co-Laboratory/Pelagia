@@ -269,6 +269,8 @@ _EXCLUDED_TABLES = {
     "frame_processing_status": "rebuildable operational projection",
     "job_claim_project_turns": "ephemeral scheduler state",
     "job_claim_user_turns": "ephemeral scheduler state",
+    "job_claim_ml_project_turns": "ephemeral scheduler state",
+    "job_claim_ml_user_turns": "ephemeral scheduler state",
     "logs": "operational logs can contain deployment-sensitive diagnostic data",
     "object_gc_candidates": "deployment-wide garbage-collection state",
     "project_archives": "online archive registry retained by Pelagia",

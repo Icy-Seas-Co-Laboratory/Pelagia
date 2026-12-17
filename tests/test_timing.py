@@ -27,3 +27,16 @@ def test_collect_result_timings_records_repeated_phases():
 def test_measure_phase_is_optional_outside_collector():
     with measure_phase("unused"):
         pass
+
+
+def test_overlapping_phases_are_not_reported_as_wall_time_coverage():
+    @collect_result_timings(phases_overlap=True)
+    def timed_operation():
+        with measure_phase("read"):
+            return {"frame_count": 1}
+
+    timings = timed_operation()["timings"]
+    assert timings["phases_overlap"] is True
+    assert timings["phase_counts"] == {"read": 1}
+    assert "phase_percent" not in timings
+    assert "unattributed_ms" not in timings

@@ -70,16 +70,31 @@ class PresetMlEvidenceRepository:
         return row
 
     def observations(self, *, project_id: str, checkpoint_id: str) -> list[dict[str, Any]]:
+        return self.observations_by_checkpoint(project_id=project_id, checkpoint_ids=[checkpoint_id])[checkpoint_id]
+
+    def observations_by_checkpoint(
+        self, *, project_id: str, checkpoint_ids: Sequence[str],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Use the checkpoint expression index for each checkpoint in one round trip."""
+        grouped: dict[str, list[dict[str, Any]]] = {checkpoint_id: [] for checkpoint_id in checkpoint_ids}
+        if not grouped:
+            return grouped
         with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SET LOCAL jit = off")
             cursor.execute(
-                f"""SELECT roi.*
-                    FROM {self.schema}.versioned_refined_rois roi
-                    WHERE roi.project_id = %s
-                      AND roi.metadata->>'recipe_checkpoint_id' = %s
-                    ORDER BY roi.roi_index, roi.id""",
-                (project_id, checkpoint_id),
+                f"""SELECT checkpoint.id AS ml_checkpoint_id, roi.*
+                    FROM unnest(%s::text[]) WITH ORDINALITY checkpoint(id, position)
+                    CROSS JOIN LATERAL (
+                        SELECT roi.* FROM {self.schema}.versioned_refined_rois roi
+                        WHERE roi.project_id = %s AND roi.metadata->>'recipe_checkpoint_id'=checkpoint.id
+                        ORDER BY roi.roi_index, roi.id OFFSET 0
+                    ) roi
+                    ORDER BY checkpoint.position, roi.roi_index, roi.id""",
+                (list(grouped), project_id),
             )
-            return list(cursor.fetchall())
+            for row in cursor:
+                grouped[row.pop("ml_checkpoint_id")].append(row)
+        return grouped
 
     def completed_observation_ids(
         self, *, project_id: str, inference_run_id: str, checkpoint_id: str,
@@ -104,6 +119,38 @@ class PresetMlEvidenceRepository:
                 (project_id, inference_run_id, checkpoint_id, list(observation_ids)),
             )
             return {str(row["observation_id"]) for row in cursor.fetchall()}
+
+    def completed_observations_by_checkpoint(
+        self, *, project_id: str, inference_run_id: str,
+        observation_ids_by_checkpoint: Mapping[str, Sequence[str]],
+    ) -> dict[str, set[str]]:
+        grouped: dict[str, set[str]] = {checkpoint_id: set() for checkpoint_id in observation_ids_by_checkpoint}
+        requests = [
+            {"checkpoint_id": checkpoint_id, "observation_id": observation_id}
+            for checkpoint_id, observation_ids in observation_ids_by_checkpoint.items()
+            for observation_id in observation_ids
+        ]
+        if not requests:
+            return grouped
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SET LOCAL jit = off")
+            cursor.execute(
+                f"""SELECT wanted.checkpoint_id, wanted.observation_id
+                    FROM jsonb_to_recordset(%s::jsonb) wanted(checkpoint_id uuid, observation_id uuid)
+                    JOIN {self.schema}.classification_inference_batch_items item
+                      ON item.inference_run_id=%s AND item.project_id=%s
+                     AND item.versioned_observation_id=wanted.observation_id AND item.status='succeeded'
+                    JOIN {self.schema}.classification_inference_batches batch
+                      ON batch.id=item.batch_id AND batch.project_id=item.project_id
+                     AND COALESCE(item.recipe_checkpoint_id,batch.recipe_checkpoint_id)=wanted.checkpoint_id
+                    JOIN {self.schema}.classification_evidence evidence
+                      ON evidence.inference_run_id=item.inference_run_id
+                     AND evidence.versioned_observation_id=item.versioned_observation_id""",
+                (json.dumps(requests), inference_run_id, project_id),
+            )
+            for row in cursor:
+                grouped[str(row["checkpoint_id"])].add(str(row["observation_id"]))
+        return grouped
 
     def create_run(
         self, *, project_id: str, job_id: str, model_ref: str, fingerprint: str,
@@ -647,103 +694,128 @@ class PresetMlEvidenceRepository:
         self, *, project_id: str, checkpoint_id: str,
         inference_run_id: str | None = None,
     ) -> dict[str, Any]:
-        checkpoint = self.checkpoint(project_id=project_id, checkpoint_id=checkpoint_id)
-        expected = int(checkpoint["observation_count"])
+        return self.checkpoint_statuses(
+            project_id=project_id, checkpoint_ids=[checkpoint_id], inference_run_id=inference_run_id,
+        )[checkpoint_id]
+
+    def checkpoint_statuses(
+        self, *, project_id: str, checkpoint_ids: Sequence[str],
+        inference_run_id: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        if not checkpoint_ids:
+            return {}
         with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SET LOCAL jit = off")
             cursor.execute(
-                f"""WITH checkpoint_items AS (
-                           -- New grouped requests carry checkpoint provenance on
-                           -- each item.  Drive that path from the checkpoint index
-                           -- instead of joining every batch in a large run and
-                           -- filtering the result through an OR predicate.
-                           SELECT item.*
-                           FROM {self.schema}.classification_inference_batch_items item
-                           WHERE item.project_id = %s
-                             AND item.recipe_checkpoint_id = %s
-                             AND (%s::uuid IS NULL OR item.inference_run_id = %s::uuid)
-                           UNION ALL
-                           -- Pre-0072 and single-checkpoint ledgers may retain
-                           -- provenance only on the batch.  NULL is required here
-                           -- so a backfilled item cannot be counted twice.
-                           SELECT item.*
-                           FROM {self.schema}.classification_inference_batches batch
-                           JOIN {self.schema}.classification_inference_batch_items item
-                             ON item.batch_id = batch.id
-                            AND item.project_id = batch.project_id
-                            AND item.recipe_checkpoint_id IS NULL
-                           WHERE batch.project_id = %s
-                             AND batch.recipe_checkpoint_id = %s
-                             AND (%s::uuid IS NULL OR batch.inference_run_id = %s::uuid)
-                       ), item_counts AS (
-                           SELECT count(DISTINCT item.versioned_observation_id)
-                               FILTER (WHERE item.status = 'succeeded')::bigint AS succeeded,
-                           count(DISTINCT item.versioned_observation_id)
-                               FILTER (WHERE item.status = 'failed' AND NOT EXISTS (
-                                   SELECT 1 FROM {self.schema}.classification_inference_batch_items won
-                                   WHERE won.inference_run_id = item.inference_run_id
-                                     AND won.versioned_observation_id = item.versioned_observation_id
-                                     AND won.status = 'succeeded'
-                               ))::bigint AS failed,
-                           count(DISTINCT item.versioned_observation_id)
-                               FILTER (WHERE item.status = 'reserved' AND NOT EXISTS (
-                                   SELECT 1 FROM {self.schema}.classification_inference_batch_items won
-                                   WHERE won.inference_run_id = item.inference_run_id
-                                     AND won.versioned_observation_id = item.versioned_observation_id
-                                     AND won.status = 'succeeded'
-                               ))::bigint AS reserved,
-                           count(DISTINCT evidence.versioned_observation_id)::bigint AS evidence_count,
-                           min(item.inference_run_id::text) AS inference_run_id
-                           FROM checkpoint_items item
-                           LEFT JOIN {self.schema}.classification_evidence evidence
-                             ON evidence.inference_run_id = item.inference_run_id
-                            AND evidence.versioned_observation_id = item.versioned_observation_id
-                       ), zero_counts AS (
-                           SELECT count(*)::bigint AS zero_markers,
-                                  min(batch.inference_run_id::text) AS inference_run_id
-                           FROM {self.schema}.classification_inference_batches batch
-                           WHERE batch.project_id = %s
-                             AND batch.recipe_checkpoint_id = %s
-                             AND batch.status = 'complete'
-                             AND (%s::uuid IS NULL OR batch.inference_run_id = %s::uuid)
-                             AND NOT EXISTS (
-                                 SELECT 1
-                                 FROM {self.schema}.classification_inference_batch_items item
-                                 WHERE item.batch_id = batch.id
-                             )
-                       )
-                       SELECT item_counts.succeeded, item_counts.failed,
-                              item_counts.reserved, item_counts.evidence_count,
-                              zero_counts.zero_markers,
-                              COALESCE(item_counts.inference_run_id,
-                                       zero_counts.inference_run_id) AS inference_run_id
-                       FROM item_counts CROSS JOIN zero_counts""",
-                (
-                    project_id, checkpoint_id, inference_run_id, inference_run_id,
-                    project_id, checkpoint_id, inference_run_id, inference_run_id,
-                    project_id, checkpoint_id, inference_run_id, inference_run_id,
-                ),
+                f"""SELECT checkpoint.id AS checkpoint_id, job.stage AS job_stage,
+                           marker.generation_id, marker.eligible, marker.observation_count, counts.*
+                    FROM {self.schema}.processing_recipe_checkpoints checkpoint
+                    JOIN {self.schema}.processing_jobs job
+                      ON job.id=checkpoint.job_id AND job.project_id=checkpoint.project_id
+                    LEFT JOIN {self.schema}.recipe_observation_projection_checkpoints marker
+                      ON marker.checkpoint_id=checkpoint.id AND marker.project_id=checkpoint.project_id
+                    CROSS JOIN LATERAL (
+                           WITH checkpoint_items AS (
+                               -- New grouped requests carry checkpoint provenance on
+                               -- each item.  Drive that path from the checkpoint index
+                               -- instead of joining every batch in a large run and
+                               -- filtering the result through an OR predicate.
+                               SELECT item.*
+                               FROM {self.schema}.classification_inference_batch_items item
+                               WHERE item.project_id = checkpoint.project_id
+                                 AND item.recipe_checkpoint_id = checkpoint.id
+                                 AND (%s::uuid IS NULL OR item.inference_run_id = %s::uuid)
+                               UNION ALL
+                               -- Pre-0072 and single-checkpoint ledgers may retain
+                               -- provenance only on the batch.  NULL is required here
+                               -- so a backfilled item cannot be counted twice.
+                               SELECT item.*
+                               FROM {self.schema}.classification_inference_batches batch
+                               JOIN {self.schema}.classification_inference_batch_items item
+                                 ON item.batch_id = batch.id
+                                AND item.project_id = batch.project_id
+                                AND item.recipe_checkpoint_id IS NULL
+                               WHERE batch.project_id = checkpoint.project_id
+                                 AND batch.recipe_checkpoint_id = checkpoint.id
+                                 AND (%s::uuid IS NULL OR batch.inference_run_id = %s::uuid)
+                           ), item_counts AS (
+                               SELECT count(DISTINCT item.versioned_observation_id)
+                                   FILTER (WHERE item.status = 'succeeded')::bigint AS succeeded,
+                               count(DISTINCT item.versioned_observation_id)
+                                   FILTER (WHERE item.status = 'failed' AND NOT EXISTS (
+                                       SELECT 1 FROM {self.schema}.classification_inference_batch_items won
+                                       WHERE won.inference_run_id = item.inference_run_id
+                                         AND won.versioned_observation_id = item.versioned_observation_id
+                                         AND won.status = 'succeeded'
+                                   ))::bigint AS failed,
+                               count(DISTINCT item.versioned_observation_id)
+                                   FILTER (WHERE item.status = 'reserved' AND NOT EXISTS (
+                                       SELECT 1 FROM {self.schema}.classification_inference_batch_items won
+                                       WHERE won.inference_run_id = item.inference_run_id
+                                         AND won.versioned_observation_id = item.versioned_observation_id
+                                         AND won.status = 'succeeded'
+                                   ))::bigint AS reserved,
+                               count(DISTINCT evidence.versioned_observation_id)::bigint AS evidence_count,
+                               min(item.inference_run_id::text) AS inference_run_id
+                               FROM checkpoint_items item
+                               LEFT JOIN {self.schema}.classification_evidence evidence
+                                 ON evidence.inference_run_id = item.inference_run_id
+                                AND evidence.versioned_observation_id = item.versioned_observation_id
+                           ), zero_counts AS (
+                               SELECT count(*)::bigint AS zero_markers,
+                                      min(batch.inference_run_id::text) AS inference_run_id
+                               FROM {self.schema}.classification_inference_batches batch
+                               WHERE batch.project_id = checkpoint.project_id
+                                 AND batch.recipe_checkpoint_id = checkpoint.id
+                                 AND batch.status = 'complete'
+                                 AND (%s::uuid IS NULL OR batch.inference_run_id = %s::uuid)
+                                 AND NOT EXISTS (
+                                     SELECT 1
+                                     FROM {self.schema}.classification_inference_batch_items item
+                                     WHERE item.batch_id = batch.id
+                                 )
+                           )
+                           SELECT item_counts.succeeded, item_counts.failed,
+                                  item_counts.reserved, item_counts.evidence_count,
+                                  zero_counts.zero_markers,
+                                  COALESCE(item_counts.inference_run_id,
+                                           zero_counts.inference_run_id) AS inference_run_id
+                           FROM item_counts CROSS JOIN zero_counts
+                    ) counts
+                    WHERE checkpoint.project_id=%s AND checkpoint.id=ANY(%s::uuid[])""",
+                (inference_run_id, inference_run_id, inference_run_id, inference_run_id,
+                 inference_run_id, inference_run_id, project_id, list(checkpoint_ids)),
             )
-            counts = cursor.fetchone() or {}
-        succeeded = int(counts.get("succeeded") or 0)
-        failed = int(counts.get("failed") or 0)
-        reserved = int(counts.get("reserved") or 0)
-        evidence_count = int(counts.get("evidence_count") or 0)
-        zero = int(counts.get("zero_markers") or 0)
-        complete = (
-            zero == 1 if expected == 0
-            else succeeded == expected and evidence_count == expected and not failed and not reserved
-        )
-        return {
-            "checkpoint_id": checkpoint_id,
-            "inference_run_id": counts.get("inference_run_id"),
-            "expected": expected,
-            "succeeded": succeeded,
-            "failed": failed,
-            "reserved": reserved,
-            "evidence_count": evidence_count,
-            "completed_zero": expected == 0 and zero == 1,
-            "complete": complete,
-        }
+            rows = {str(row["checkpoint_id"]): row for row in cursor}
+        statuses = {}
+        for checkpoint_id in checkpoint_ids:
+            counts = rows[checkpoint_id]
+            if str(counts["job_stage"]) != RECIPE_JOB_STAGE:
+                raise ValueError("ML evidence requires a preset recipe checkpoint.")
+            if counts["eligible"] is not True or counts["generation_id"] is None:
+                raise ValueError("Recipe checkpoint must be projected into Review before ML evidence.")
+            expected = int(counts["observation_count"])
+            succeeded = int(counts.get("succeeded") or 0)
+            failed = int(counts.get("failed") or 0)
+            reserved = int(counts.get("reserved") or 0)
+            evidence_count = int(counts.get("evidence_count") or 0)
+            zero = int(counts.get("zero_markers") or 0)
+            complete = (
+                zero == 1 if expected == 0
+                else succeeded == expected and evidence_count == expected and not failed and not reserved
+            )
+            statuses[checkpoint_id] = {
+                "checkpoint_id": checkpoint_id,
+                "inference_run_id": counts.get("inference_run_id"),
+                "expected": expected,
+                "succeeded": succeeded,
+                "failed": failed,
+                "reserved": reserved,
+                "evidence_count": evidence_count,
+                "completed_zero": expected == 0 and zero == 1,
+                "complete": complete,
+            }
+        return statuses
 
     def complete_run(
         self, *, project_id: str, job_id: str, metadata: Mapping[str, Any],

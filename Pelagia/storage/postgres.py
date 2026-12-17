@@ -72,6 +72,8 @@ REQUIRED_SCHEMA_TABLES = (
     "processing_jobs",
     "job_claim_project_turns",
     "job_claim_user_turns",
+    "job_claim_ml_project_turns",
+    "job_claim_ml_user_turns",
     "export_artifacts",
     "processing_job_dependencies",
     "processing_job_dispatches",
@@ -11770,14 +11772,18 @@ class PostgresRepository:
         turn_order = ""
         record_turn = ""
         if round_robin:
+            # Dedicated classification claims have independent rotation state.
+            # Mixed-stage and unfiltered workers retain their existing rotation.
+            ml_only = stages is not None and set(stages) == {PipelineStage.CLASSIFY}
+            rotation = "job_claim_ml" if ml_only else "job_claim"
             # UUIDs survive username changes. Older username-only jobs get
             # their own lanes, and unattributed work shares one lane per project.
             submitter = """COALESCE('user:' || NULLIF(jobs.submitted_by_user_id, ''),
                                       'name:' || NULLIF(jobs.submitted_by_username, ''), 'system')"""
             turns_join = f"""
-                LEFT JOIN {self.schema}.job_claim_project_turns project_turn
+                LEFT JOIN {self.schema}.{rotation}_project_turns project_turn
                   ON project_turn.project_id = jobs.project_id AND project_turn.priority = jobs.priority
-                LEFT JOIN {self.schema}.job_claim_user_turns user_turn
+                LEFT JOIN {self.schema}.{rotation}_user_turns user_turn
                   ON user_turn.project_id = jobs.project_id AND user_turn.priority = jobs.priority
                  AND user_turn.submitter_key = {submitter}
             """
@@ -11788,12 +11794,12 @@ class PostgresRepository:
                        nextval('{self.schema}.job_claim_turn_seq') AS last_turn
                 FROM claimed jobs
             ), recorded_project AS (
-                INSERT INTO {self.schema}.job_claim_project_turns (project_id, priority, last_turn)
+                INSERT INTO {self.schema}.{rotation}_project_turns (project_id, priority, last_turn)
                 SELECT project_id, priority, last_turn FROM turn
                 ON CONFLICT (project_id, priority) DO UPDATE SET last_turn = EXCLUDED.last_turn
                 RETURNING project_id, priority
             ), recorded_user AS (
-                INSERT INTO {self.schema}.job_claim_user_turns
+                INSERT INTO {self.schema}.{rotation}_user_turns
                     (project_id, priority, submitter_key, last_turn)
                 SELECT turn.project_id, turn.priority, turn.submitter_key, turn.last_turn
                 FROM turn JOIN recorded_project USING (project_id, priority)
@@ -11873,9 +11879,10 @@ class PostgresRepository:
                     # lease. Concurrent workers must see the previous committed
                     # turn before selecting another job from the same queue.
                     cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    cursor.execute("SET LOCAL jit = off")
                     cursor.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                        (f"{self.schema}:job_claim_rotation",),
+                        (f"{self.schema}:{rotation}_rotation",),
                     )
                 rows = []
                 for _ in range(limit if round_robin else 1):

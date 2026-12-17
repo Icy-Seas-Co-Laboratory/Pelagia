@@ -197,7 +197,7 @@ def test_core_config_loads_packaged_defaults_without_local_config():
     assert config.processing.roi_assembly.connectivity == 8
     assert config.processing.roi_filter.min_perimeter is None
     assert config.processing.roi_filter.min_area is None
-    assert config.processing.roi_recording.padding == 50
+    assert config.processing.roi_recording.padding == 25
     assert config.processing.roi_recording.small_roi_encoding == "jpg"
     assert config.processing.roi_recording.large_roi_encoding == "jpg"
     assert config.processing.roi_recording.large_roi_min_pixels == 1_000

@@ -34,6 +34,7 @@ from ..processing.oracle_evidence import (
     json_image_output,
     normalize_image_output,
 )
+from .oracle_feature_inputs import OracleFeatureInputError, resolve_model_features
 from .context import AppContext
 
 
@@ -299,6 +300,7 @@ class ExplorerOracleEvidenceService:
         model_ref: str,
         preview: dict[str, Any],
         preview_provenance: dict[str, Any],
+        project_id: str | None = None,
     ) -> dict[str, Any]:
         refinements = list((preview.get("preview") or {}).get("refinements") or [])
         client, owned = _client_for(context)
@@ -308,7 +310,16 @@ class ExplorerOracleEvidenceService:
             label_catalog = _sealed_label_catalog(detail["capabilities"])
             if not refinements:
                 return self._empty_response(model, preview, preview_provenance)
-            prepared = self._prepare_rois(client, refinements, model, preview_provenance)
+            source = preview.get("source") or {}
+            features = {}
+            if project_id is not None:
+                features = resolve_model_features(
+                    context.repository, project_id, model,
+                    lambda: context.repository.get_frame_by_asset_index(
+                        source["registered_asset_id"], source["frame_index"], project_id=project_id,
+                    ) if source.get("registered_asset_id") and source.get("frame_index") is not None else None,
+                )
+            prepared = self._prepare_rois(client, refinements, model, preview_provenance, features)
             responses = client.predict_batch(
                 model_ref,
                 [roi.item for roi in prepared],
@@ -324,6 +335,8 @@ class ExplorerOracleEvidenceService:
             ]
         except ExplorerOracleEvidenceError:
             raise
+        except OracleFeatureInputError as exc:
+            raise ExplorerOracleEvidenceError(str(exc)) from exc
         except (OracleInferenceError, OSError, ValueError) as exc:
             raise ExplorerOracleUnavailable(f"Oracle Builder evidence is unavailable: {exc}") from exc
         finally:
@@ -355,8 +368,22 @@ class ExplorerOracleEvidenceService:
             )
         if capabilities.get("output_schema_name") != IMAGE_OUTPUT_SCHEMA or capabilities.get("output_schema_version") != IMAGE_OUTPUT_VERSION:
             raise ExplorerOracleEvidenceError("The selected model uses an unsupported evidence output schema.")
-        if capabilities.get("required_inputs") != ["image"]:
+        required = capabilities.get("required_inputs")
+        if (
+            not isinstance(required, list) or any(role not in ("image", "refined_mask") for role in required)
+            or "image" not in required or len(set(required)) != len(required)
+        ):
             raise ExplorerOracleEvidenceError("The selected evidence model requires unsupported inputs.")
+        optional = capabilities.get("optional_inputs", [])
+        auxiliary = capabilities.get("auxiliary_inputs", [])
+        if (
+            not isinstance(optional, list) or any(not isinstance(role, str) for role in optional)
+            or not isinstance(auxiliary, list) or any(
+                not isinstance(spec, dict) or not isinstance(spec.get("name"), str)
+                or not isinstance(spec.get("source"), str) for spec in auxiliary
+            )
+        ):
+            raise ExplorerOracleEvidenceError("The selected evidence model has an invalid input contract.")
         outputs = capabilities.get("default_outputs")
         if not isinstance(outputs, list) or not outputs or not all(isinstance(value, str) for value in outputs):
             raise ExplorerOracleEvidenceError("The selected model has no declared default evidence outputs.")
@@ -366,6 +393,9 @@ class ExplorerOracleEvidenceService:
             "name": str(detail.get("name") or model_ref),
             "task": task,
             "default_outputs": outputs,
+            "required_inputs": required,
+            "optional_inputs": optional,
+            "auxiliary_inputs": auxiliary,
             "output_schema_name": IMAGE_OUTPUT_SCHEMA,
             "output_schema_version": IMAGE_OUTPUT_VERSION,
         }
@@ -376,6 +406,7 @@ class ExplorerOracleEvidenceService:
         refinements: list[Any],
         model: dict[str, Any],
         preview_provenance: dict[str, Any],
+        features: dict[str, Any] | None = None,
     ) -> list[_PreparedRoi]:
         if not all(isinstance(row, dict) for row in refinements):
             raise ExplorerOracleEvidenceError("The in-memory refinement population is invalid.")
@@ -401,22 +432,29 @@ class ExplorerOracleEvidenceService:
                 **{f"crop_bbox_{key}": value for key, value in crop_bbox.items()},
             }
             try:
-                crop = refined_bbox_classification_crop(image, detection)
+                mask = None
+                if "refined_mask" in model["required_inputs"] + model["optional_inputs"]:
+                    if refinement.get("mask_data_url"):
+                        mask = _decode_roi_png(refinement["mask_data_url"], refinement_id=refinement_id)
+                    elif "refined_mask" in model["required_inputs"]:
+                        raise ValueError("The selected artifact requires a refined mask.")
+                crop = refined_bbox_classification_crop(image, detection, refined_mask=mask)
             except ValueError as exc:
                 raise ExplorerOracleEvidenceError(str(exc)) from exc
             item_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{seed}:{refinement_id}"))
             crop_metadata = {
                 **crop.metadata,
+                **(features or {}),
                 "refinement_id": refinement_id,
                 "candidate_id": candidate_id,
                 "roi_index": roi_index,
                 "explorer_preview": True,
             }
             items.append(OracleInferenceItem(
-                "explorer_refined_roi", refinement_id, {"image": crop.image}, crop_metadata,
+                "explorer_refined_roi", refinement_id, crop.inputs, crop_metadata,
                 item_id=item_id,
             ))
-            metadata.append((refinement_id, candidate_id, roi_index, crop.metadata))
+            metadata.append((refinement_id, candidate_id, roi_index, crop.metadata | (features or {})))
         hash_request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
         try:
             hashed = client.prepare_items(items, request_id=hash_request_id)

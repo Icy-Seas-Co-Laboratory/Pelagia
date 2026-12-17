@@ -93,6 +93,10 @@ inspector opens the separate ML job.
 The consumer batches across up to 64 checkpoint units, respecting the sealed
 model's item limit, Pelagia's 1024 protocol ceiling and request byte limits. It
 checks the exact producer, model fingerprint and classification crop policy.
+Each ML worker may read and crop one next request and write one previous reply
+while Oracle runs the current request. Requests and evidence commits keep their
+original order. Concurrent stage timings are elapsed durations per stage and
+can overlap within the same claim.
 Identical scientific targets share one child and retain each requesting job's
 provenance. Partial evidence survives retries; stale leases cannot publish.
 Cancellation removes only the requesting workflow's interest in a shared target;
@@ -127,6 +131,12 @@ exceed the limit so that it can still be processed.
 count limit from 1 through 256, with 0 disabling it. Oracle request item and byte
 limits apply independently to each inference batch.
 
+The ML consumer reads checkpoint observations, checks saved inference items,
+and verifies checkpoint completion in bounded groups. Dedicated classification
+workers use their own round-robin claim state so recipe polling does not hold
+their scheduling lock. Workers that accept multiple stages retain the shared
+rotation.
+
 ## Independent-dispatch acceptance — December 5, 2026
 
 183 focused backend checks passed for handoffs, dispatch, batching, evidence,
@@ -154,3 +164,23 @@ passed. An operator pause racing with ML publication now acknowledges the fenced
 pause instead of recording an ordinary failure; its worker regression passes.
 The final live reload retained both CPU and ML checkpoints under unchanged
 scientific fingerprints and refunded maintenance claims.
+
+## Artifact-defined classification inputs
+
+Explorer, queued classification, and preset ML evidence use the pinned model's
+V2 input capabilities.
+Pelagia supplies the aligned refined mask when the artifact accepts it.
+Explorer reads the lossless preview mask. Preset ML reads the retained mask
+from the observation's recipe product descriptor. Missing required masks
+cause an explicit error.
+
+To request frame telemetry, declare a fitted auxiliary field with a source
+such as `metadata.telemetry.depth` and the expected `unit`. The suffix must
+match the Pelagia telemetry parameter key. Pelagia resolves the declared
+measurements at the source frame's capture time, checks declared units,
+and retains the values and source provenance with the evidence. Oracle Builder
+applies the artifact's missing-value policy, transforms, and fitted scaling.
+
+Use an updated Oracle Builder and build Pelagia with its updated shared
+`oracle_data_contracts` source. Image-only artifacts and callers retain their
+existing request shape.

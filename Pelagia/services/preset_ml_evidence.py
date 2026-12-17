@@ -19,13 +19,14 @@ from ..processing.oracle_client import (
     OracleInferenceError,
     OracleInferenceItem,
     OracleUnavailableError,
-    oracle_image_admission_bytes,
+    oracle_inputs_admission_bytes,
     resolved_oracle_max_items,
 )
 from ..processing.oracle_evidence import json_image_output, normalize_image_output
 from ..services.scientific_array_io import StoredArray, read_array
 from ..storage.preset_ml_evidence import PresetMlEvidenceRepository
 from .context import AppContext
+from .oracle_feature_inputs import resolve_model_features
 from .explorer_oracle_evidence import (
     ExplorerOracleEvidenceError,
     ExplorerOracleEvidenceService,
@@ -185,7 +186,7 @@ class PresetMlEvidenceService:
             max_input_bytes = min(
                 int(self.context.config.oracle.max_payload_bytes), ORACLE_PROTOCOL_MAX_INPUT_BYTES,
             )
-            batch: list[tuple[dict[str, Any], dict[str, Any], np.ndarray, dict[str, Any]]] = []
+            batch: list[tuple[dict[str, Any], dict[str, Any], dict[str, np.ndarray], dict[str, Any]]] = []
             batch_bytes = 0
 
             def flush() -> tuple[int, int]:
@@ -198,19 +199,20 @@ class PresetMlEvidenceService:
                     f"pelagia:recipe-ml-request:{run['id']}:{':'.join(observation_keys)}",
                 ))
                 items: list[OracleInferenceItem] = []
-                for observation, descriptor, crop_image, crop_metadata in batch:
+                for observation, descriptor, inputs, crop_metadata in batch:
                     observation_id = str(observation["id"])
                     item_id = str(uuid.uuid5(
                         uuid.NAMESPACE_URL,
                         f"pelagia:recipe-ml-item:{run['id']}:{request_id}:{observation_id}",
                     ))
                     items.append(OracleInferenceItem(
-                        "versioned_refined_roi", observation_id, {"image": crop_image},
+                        "versioned_refined_roi", observation_id, inputs,
                         {
                             "project_id": project_id,
                             "recipe_checkpoint_id": checkpoint_id,
                             "recipe_product_sha256": descriptor["sha256"],
                             "classification_input": crop_metadata,
+                            **{key: crop_metadata[key] for key in ("feature_values", "feature_provenance") if key in crop_metadata},
                         }, item_id=item_id,
                     ))
                 attested = client.prepare_items(items, request_id=request_id)
@@ -245,6 +247,7 @@ class PresetMlEvidenceService:
                         input_sha256=str(prepared_item.input_sha256), model=model,
                         label_catalog=label_catalog, descriptor=descriptor,
                         batch_parameters=getattr(response, "batch_parameters", None),
+                        input_metadata=item.metadata["classification_input"],
                     )
                     status = "succeeded" if evidence is not None else "failed"
                     outcomes.append({
@@ -291,15 +294,15 @@ class PresetMlEvidenceService:
                     )
                     stored_reloads += 1
                 self._validate_array(image, descriptor, observation_id)
-                crop = refined_bbox_classification_crop(image, observation)
-                admitted = oracle_image_admission_bytes(crop.image, crop.metadata)
+                inputs, metadata = self._classification_inputs(model, project_id, observation, image)
+                admitted = oracle_inputs_admission_bytes(inputs, metadata)
                 if batch and (len(batch) >= max_items or batch_bytes + admitted > max_input_bytes):
                     ok, bad = flush()
                     succeeded += ok
                     failed += bad
                 if admitted > max_input_bytes:
                     raise PresetMlEvidenceError("One ROI exceeds the configured Oracle request budget.")
-                batch.append((observation, descriptor, crop.image, crop.metadata))
+                batch.append((observation, descriptor, inputs, metadata))
                 batch_bytes += admitted
             ok, bad = flush()
             succeeded += ok
@@ -595,6 +598,27 @@ class PresetMlEvidenceService:
         if client is not None and hasattr(client, "close"):
             client.close()
 
+    def _classification_inputs(
+        self, model: Mapping[str, Any], project_id: str,
+        observation: Mapping[str, Any], image: np.ndarray,
+    ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+        required = model.get("required_inputs") or []
+        mask = None
+        if "refined_mask" in [*required, *(model.get("optional_inputs") or [])]:
+            descriptor = (observation.get("metadata") or {}).get("recipe_product_descriptors", {}).get("mask")
+            if descriptor:
+                mask = read_array(self._store(), StoredArray.from_dict(descriptor), trusted_metadata=True)
+                self._validate_array(mask, descriptor, str(observation["id"]))
+            elif "refined_mask" in required:
+                raise PresetMlEvidenceError("The selected artifact requires a retained refined mask.")
+        crop = refined_bbox_classification_crop(image, observation, refined_mask=mask)
+        repository = self.context.repository
+        features = resolve_model_features(
+            repository, project_id, model,
+            lambda: repository.get_frame(str(observation["frame_id"]), project_id=project_id),
+        )
+        return crop.inputs, crop.metadata | features
+
     def _store(self) -> Any:
         store = getattr(self.context.repository, "hot_store", None) or getattr(self.context, "hot_storage", None)
         if store is None:
@@ -709,6 +733,7 @@ class PresetMlEvidenceService:
         row: Any, *, observation_id: str, item_id: str, input_sha256: str,
         model: Mapping[str, Any], label_catalog: Any, descriptor: Mapping[str, Any],
         batch_parameters: Mapping[str, Any] | None = None,
+        input_metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         if not isinstance(row, dict) or row.get("item_id") != item_id:
             raise PresetMlEvidenceError("Oracle returned evidence for a different observation.")
@@ -741,6 +766,8 @@ class PresetMlEvidenceService:
         duration = row.get("duration_ms", (row.get("execution") or {}).get("duration_ms"))
         duration_ms = float(duration) if isinstance(duration, (int, float)) and math.isfinite(duration) else None
         oracle_result = json_image_output(row)
+        if input_metadata is not None:
+            oracle_result["pelagia_classification_input"] = json_image_output(input_metadata)
         diagnostics = dict((batch_parameters or {}).get("batch_diagnostics") or {})
         policy = {key: diagnostics[key] for key in (
             "identity_evidence_algorithm", "identity_evidence_tie_resolution",

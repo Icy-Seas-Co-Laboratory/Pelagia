@@ -582,12 +582,11 @@ def _refinement_view(refinement: Any, *, budget: _RenderBudget) -> dict[str, Any
             )
         },
     }
-    # Preserve the primary scientific image before spending the shared response
-    # budget on derived overlays and alternate mask views.
+    # Preserve the scientific inference inputs before rendering display overlays.
     roi = _png_data_url(refinement.roi, maximum_bytes=1 * 1024 * 1024, budget=budget)
+    mask = _png_data_url(refinement.refined_mask, maximum_bytes=1 * 1024 * 1024, budget=budget)
     change = _png_data_url(change_overlay, maximum_bytes=1 * 1024 * 1024, budget=budget)
     candidate_render = _png_data_url(candidate_mask, maximum_bytes=1 * 1024 * 1024, budget=budget)
-    mask = _png_data_url(refinement.refined_mask, maximum_bytes=1 * 1024 * 1024, budget=budget)
     if change is not None:
         value["change_overlay_data_url"] = change
     else:

@@ -601,6 +601,8 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0077_review_geometry_filter_indexes",
             "0078_project_payload_stores",
             "0079_project_archive_locations",
+            "0080_ml_claim_rotation",
+            "0081_ml_checkpoint_lookup_statistics",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered
@@ -4445,6 +4447,20 @@ def test_postgres_repository_defers_unstarted_job_without_spending_attempt(postg
         lease_token=str(paused_claim["lease_token"]),
     ) is None
     assert postgres_repo.get_job(str(paused_job["id"]))["control_reason"] == "pause_requested:operator"
+
+
+def test_classify_claims_do_not_wait_for_recipe_rotation(postgres_repo):
+    project = postgres_repo.create_project(f"classify-rotation-{uuid.uuid4().hex}")
+    job = postgres_repo.create_job(PipelineStage.CLASSIFY, project_id=str(project["id"]))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with postgres_repo.connect() as connection:
+            connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"{postgres_repo.schema}:job_claim_rotation",),
+            )
+            future = pool.submit(postgres_repo.claim_jobs, "classifier", [PipelineStage.CLASSIFY])
+            claimed = future.result(timeout=5)
+    assert [row["id"] for row in claimed] == [job["id"]]
 
 
 def test_classification_inference_terminal_publication_is_lease_fenced(postgres_repo):

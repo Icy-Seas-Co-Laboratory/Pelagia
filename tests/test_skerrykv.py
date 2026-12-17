@@ -159,6 +159,32 @@ def test_get_many_can_report_actual_size_after_a_batch_conflict(monkeypatch):
     assert requests == ["POST", "GET"]
 
 
+def test_get_many_prefetched_bounds_requests_and_reports_input_indexes(monkeypatch):
+    keys = [character * 64 for character in "abcdef"]
+    calls = []
+    store = SkerryKVStore("http://skerry.test")
+
+    def get_many(objects, **_):
+        batch = list(objects)
+        calls.append(batch)
+        return iter([key[:1].encode() for key, _ in batch])
+
+    monkeypatch.setattr(store, "get_many", get_many)
+    results = list(store.get_many_prefetched(
+        ((key, 3) for key in keys), request_max_items=2,
+        request_max_bytes=5, max_concurrent_requests=2,
+    ))
+
+    assert sorted(results) == list(enumerate([key[:1].encode() for key in keys]))
+    assert [len(batch) for batch in calls] == [1, 1, 1, 1, 1, 1]
+
+
+def test_get_many_prefetched_rejects_unbounded_request_concurrency():
+    store = SkerryKVStore("http://skerry.test")
+    with pytest.raises(ValueError, match="between 1 and 4"):
+        list(store.get_many_prefetched([], max_concurrent_requests=5))
+
+
 def test_put_and_get_use_skerry_object_protocol(monkeypatch):
     requests = []
 

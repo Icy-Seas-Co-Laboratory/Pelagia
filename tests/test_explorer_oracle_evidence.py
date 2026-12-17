@@ -282,3 +282,47 @@ def test_zero_refinement_population_is_truthful_and_still_pins_the_model():
     assert result["model"]["fingerprint_sha256"] == FINGERPRINT
     assert result["provenance"]["model_fingerprint_sha256"] == FINGERPRINT
     assert result["provenance"]["durable_writes"] is False
+
+
+def test_artifact_selected_refined_mask_and_frame_telemetry_reach_classification(monkeypatch):
+    from oracle_data_contracts.inference_v2 import V2InferenceRequest, decode_v2_inference_request, encode_v2_inference_request
+    from Pelagia.processing.oracle_client import OracleInferenceClient
+    from Pelagia.services import oracle_feature_inputs
+
+    class MaskOracle(_FakeOracle):
+        def get_model(self, model_ref):
+            detail = super().get_model(model_ref)
+            detail["capabilities"].update(
+                required_inputs=["image", "refined_mask"],
+                auxiliary_inputs=[{"name": "depth", "source": "metadata.telemetry.depth", "unit": "m"}],
+            )
+            return detail
+
+        def prepare_items(self, items, *, request_id):
+            return [OracleInferenceClient._v2_item(item, request_id) for item in items]
+
+    preview, provenance = _preview()
+    mask = np.zeros((5, 6), dtype=np.uint8)
+    mask[1, 2] = 255
+    preview["preview"]["refinements"][0]["mask_data_url"] = _png_data_url(mask)
+    frame = {"id": "source-frame"}
+    oracle = MaskOracle()
+    context = _context(oracle)
+    context.repository = SimpleNamespace(get_frame_by_asset_index=lambda *_args, **_kwargs: frame)
+
+    def frame_telemetry(_repository, *, project_id, frame, parameters, include_events):
+        assert project_id == "survey" and frame["id"] == "source-frame"
+        assert parameters == ["depth"] and not include_events
+        return {"telemetry": {"depth": {"unit": "m", "value": 31.0, "stream_id": "depth-stream"}}}
+
+    monkeypatch.setattr(oracle_feature_inputs, "frame_context", frame_telemetry)
+    ExplorerOracleEvidenceService().run(
+        context, model_ref="classifier", preview=preview, preview_provenance=provenance, project_id="survey",
+    )
+    [wire_item] = oracle.prepare_items(oracle.submitted, request_id="round-trip")
+    [decoded] = decode_v2_inference_request(
+        encode_v2_inference_request(V2InferenceRequest("round-trip", "classification", [wire_item]))
+    ).items
+    np.testing.assert_array_equal(decoded.inputs["refined_mask"].values, [[0, 1, 0], [0, 0, 0]])
+    assert decoded.metadata["feature_values"] == {"depth": 31.0}
+    assert decoded.metadata["feature_provenance"]["depth"]["stream_id"] == "depth-stream"

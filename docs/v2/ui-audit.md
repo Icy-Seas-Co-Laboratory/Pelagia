@@ -1880,6 +1880,13 @@ finalized-project controls). CPU capacity waits display a saved-checkpoint state
 instead of an unexplained generic wait. Backend acceptance includes the final
 streaming-zero and explicit cancelled-child recovery regressions.
 
+December 16 live check on `plankline-9`: the Queue showed 32 working jobs and
+32 queued for Oracle Builder. The selected preset advanced from frame 371 to
+490 with its ML evidence still at zero completed checkpoints. A child-job
+inspector showed an Oracle resident-runtime HTTP 503. The Workers counter is
+server-wide, and Waiting for Oracle Builder is included in the project's Waiting
+count. No UI changes were made.
+
 ## Import and Status refinements — 2026-12-06
 
 Exact duplicates are identified as content matches within a project, skipped on

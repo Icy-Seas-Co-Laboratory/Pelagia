@@ -142,7 +142,7 @@ max_width_plus_height = null
 
 [processing.roi_recording]
 # Stored candidate ROI payload and mask behavior.
-padding = 50
+padding = 25
 # Both image sizes default to JPG. The cutoff remains for existing projects
 # with explicitly different small/large policies; it uses padded crop pixels.
 small_roi_encoding = "jpg"

@@ -515,3 +515,42 @@ def test_ml_only_suffix_reuses_analysis_and_exact_evidence(postgres_repo, tmp_pa
     assert repaired_consumer["status"] == "succeeded", repaired_consumer.get("error_message")
     assert oracle.predict_calls > calls
     assert repaired_consumer["result"]["inference_run_id"] != first_run_id
+
+
+def test_preset_classification_reads_retained_mask_only_when_declared(monkeypatch):
+    from types import SimpleNamespace
+    from Pelagia.services import preset_ml_evidence
+
+    image = np.arange(12, dtype=np.uint8).reshape(3, 4)
+    mask = np.zeros_like(image)
+    mask[1, 2] = 255
+    descriptor = {
+        "payload_ref": "mask-object", "sha256": "a" * 64, "encoding": "raw",
+        "format": "raw_ndarray_c_order", "dtype": "|u1", "shape": [3, 4],
+        "byte_count": 12, "payload_byte_count": 12,
+    }
+    observation = {
+        "id": "roi", "bbox_x": 11, "bbox_y": 21, "bbox_w": 2, "bbox_h": 2,
+        "crop_bbox_x": 10, "crop_bbox_y": 20, "crop_bbox_w": 4, "crop_bbox_h": 3,
+        "metadata": {"recipe_product_descriptors": {"mask": descriptor}},
+    }
+    store = object()
+    service = PresetMlEvidenceService(SimpleNamespace(repository=SimpleNamespace(hot_store=store, schema="test")))
+    reads = []
+
+    def read_array(selected_store, stored, **kwargs):
+        assert selected_store is store and kwargs["trusted_metadata"]
+        reads.append(stored.payload_ref)
+        return mask
+
+    monkeypatch.setattr(preset_ml_evidence, "read_array", read_array)
+    image_only, _ = service._classification_inputs({}, "survey", observation, image)
+    assert list(image_only) == ["image"]
+    assert reads == []
+    inputs, metadata = service._classification_inputs(
+        {"optional_inputs": ["refined_mask"]}, "survey", observation, image,
+    )
+    np.testing.assert_array_equal(inputs["image"], image[1:3, 1:3])
+    np.testing.assert_array_equal(inputs["refined_mask"], [[0, 1], [0, 0]])
+    assert reads == ["mask-object"]
+    assert metadata["refined_mask"] == "aligned_to_frame_bbox"

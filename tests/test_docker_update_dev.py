@@ -69,3 +69,40 @@ def test_compose_uses_the_stack_env_file(monkeypatch: pytest.MonkeyPatch) -> Non
         "--env-file", str(update_dev.ORACLE_COMPOSE.parent / ".env"),
         "-f", str(update_dev.ORACLE_COMPOSE),
     )
+
+
+@pytest.mark.parametrize("existing_ml_workers", [0, 2])
+def test_update_manages_ml_workers_independently(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, existing_ml_workers: int,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def compose(file: Path, *args: str, capture: bool = False) -> str:
+        if file == update_dev.PELAGIA_COMPOSE:
+            calls.append(args)
+        if args == ("ps", "-q", "worker"):
+            return "cpu-1\ncpu-2\ncpu-3"
+        if args == ("ps", "-q", "ml-worker"):
+            return "\n".join(f"ml-{i}" for i in range(existing_ml_workers))
+        return ""
+
+    env_file = tmp_path / ".env"
+    env_file.touch()
+    monkeypatch.setattr(update_dev, "HERE", tmp_path)
+    monkeypatch.setattr(update_dev, "ORACLE_COMPOSE", tmp_path / "oracle.yaml")
+    monkeypatch.setattr(update_dev, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(update_dev, "compose", compose)
+    monkeypatch.setattr(update_dev, "run", lambda *_args: "")
+    monkeypatch.setattr(update_dev, "running_oracle_deployments", lambda: [])
+    for name in ("check_repositories", "fetch_and_fast_forward", "require_idle_oracle", "verify_health", "record_manifest"):
+        monkeypatch.setattr(update_dev, name, lambda: None)
+
+    update_dev.update()
+
+    assert next(call for call in calls if call[:3] == ("stop", "-t", "86400"))[3:] == (
+        ("worker", "ml-worker") if existing_ml_workers else ("worker",)
+    )
+    assert (
+        "up", "-d", "--scale", "worker=3", "--scale", f"ml-worker={existing_ml_workers or 1}",
+        "api", "worker", "ml-worker", "view", "proxy",
+    ) in calls

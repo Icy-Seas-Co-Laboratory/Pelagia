@@ -351,7 +351,7 @@ class RoiFilterProcessingConfig:
 class RoiRecordingProcessingConfig:
     """Default candidate ROI recording parameters."""
 
-    padding: int = 50
+    padding: int = 25
     small_roi_encoding: str = "jpg"
     large_roi_encoding: str = "jpg"
     large_roi_min_pixels: int = 1_000

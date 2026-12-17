@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
+from contextvars import copy_context
 from itertools import batched
+from queue import Full, Queue
+from threading import Event, Lock
 from typing import Any
 import uuid
 
-from ..processing.oracle_client import ORACLE_PROTOCOL_MAX_ITEMS, OracleInferenceItem, oracle_image_admission_bytes
-from ..services.scientific_array_io import StoredArray, read_arrays
+from ..processing.oracle_client import (
+    ORACLE_PROTOCOL_MAX_ITEMS,
+    OracleInferenceClient,
+    OracleInferenceItem,
+    OracleInferenceResult,
+    oracle_inputs_admission_bytes,
+)
+from ..services.scientific_array_io import StoredArray, read_arrays_prefetched
 
-from ..processing.classification import CLASSIFICATION_CROP_POLICY, refined_bbox_classification_crop
+from ..processing.classification import CLASSIFICATION_CROP_POLICY
+from ..processing.timing import collect_result_timings, measure_phase
 from ..storage.preset_ml_handoffs import (
     ML_ZERO_UNIT_WAIT_DETAIL,
     PresetMlHandoffRepository,
@@ -21,6 +33,11 @@ from .preset_ml_evidence import (
     PresetMlEvidenceError,
     PresetMlEvidenceService,
 )
+
+CHECKPOINT_QUERY_BATCH = 64
+_PreparedRoi = tuple[str, dict[str, Any], dict[str, Any], Any, dict[str, Any]]
+_PreparedRoiBatch = list[_PreparedRoi]
+_EvidenceInput = tuple[str, str | None, str, dict[str, Any], dict[str, Any], OracleInferenceResult]
 
 
 class PresetMlEvidenceDispatchService:
@@ -52,6 +69,9 @@ class PresetMlEvidenceDispatchService:
                 or target.get("model_fingerprint_sha256") != prepared.model.get("fingerprint_sha256")):
             raise PresetMlEvidenceError("ML handoff model differs from its pinned target.")
 
+    @collect_result_timings(
+        result_key="pipeline_timings", unit_count_key="units_completed", phases_overlap=True,
+    )
     def execute(
         self, *, project_id: str, consumer_job_id: str, payload: Mapping[str, Any],
         worker_id: str, lease_token: str, checkpoint: Callable[[], None] | None = None,
@@ -71,18 +91,26 @@ class PresetMlEvidenceDispatchService:
         prepared: PreparedPresetMlModel | None = None
         zero_unit_ids: set[str] = set()
         zero_run_id: str | None = None
-        deferred_zero_ids: set[str] = set()
         try:
             nonempty: list[tuple[Mapping[str, Any], list[dict[str, Any]]]] = []
-            for unit in units:
+
+            def read_units() -> Iterator[tuple[Mapping[str, Any], list[dict[str, Any]]]]:
+                for group in batched(units, CHECKPOINT_QUERY_BATCH):
+                    if checkpoint is not None:
+                        checkpoint()
+                    with measure_phase("ml_database.read_checkpoint_observations"):
+                        observations = self.evidence.storage.observations_by_checkpoint(
+                            project_id=project_id, checkpoint_ids=[str(unit["checkpoint_id"]) for unit in group],
+                        )
+                    for unit in group:
+                        yield unit, observations[str(unit["checkpoint_id"])]
+
+            for unit, observations in read_units():
                 if checkpoint is not None:
                     checkpoint()
                 producer = str(unit["producer_job_id"])
                 if producer != payload_producer or str(unit.get("request_job_id") or "") != request_job_id:
                     raise PresetMlEvidenceError("ML handoff unit differs from its pinned consumer payload.")
-                observations = self.evidence.storage.observations(
-                    project_id=project_id, checkpoint_id=str(unit["checkpoint_id"]),
-                )
                 if not observations:
                     # Do not warm or contact Oracle for empty checkpoints.
                     zero_unit_ids.add(str(unit["id"]))
@@ -142,25 +170,26 @@ class PresetMlEvidenceDispatchService:
                     )
                     claimed = [value for value in claimed if value not in deferred_zero_ids]
                     zero_unit_ids.clear()
-            for unit in units:
-                if str(unit["id"]) in zero_unit_ids or str(unit["id"]) in deferred_zero_ids:
-                    # Zero-output population is proved at handoff completion;
-                    # no Oracle ledger marker is needed for an empty unit.
-                    continue
-                status = self.evidence.verify_checkpoint(
-                    project_id=project_id, checkpoint_id=str(unit["checkpoint_id"]),
-                    inference_run_id=prepared.run_id,
-                )
-                if not status["complete"]:
-                    raise PresetMlEvidenceError(
-                        "ML evidence remains incomplete after checkpoint inference."
+            if prepared is not None:
+                for group in batched(nonempty, CHECKPOINT_QUERY_BATCH):
+                    if checkpoint is not None:
+                        checkpoint()
+                    with measure_phase("ml_database.verify_checkpoints"):
+                        statuses = self.evidence.storage.checkpoint_statuses(
+                            project_id=project_id, checkpoint_ids=[str(unit["checkpoint_id"]) for unit, _ in group],
+                            inference_run_id=prepared.run_id,
+                        )
+                    if any(not status["complete"] for status in statuses.values()):
+                        raise PresetMlEvidenceError(
+                            "ML evidence remains incomplete after checkpoint inference."
+                        )
+                    group_ids = [str(unit["id"]) for unit, _ in group]
+                    self.handoffs.complete_units(
+                        project_id=project_id, handoff_id=handoff_id, unit_ids=group_ids,
+                        inference_run_id=prepared.run_id, consumer_job_id=consumer_job_id,
+                        worker_id=worker_id, lease_token=lease_token,
                     )
-                self.handoffs.complete_units(
-                    project_id=project_id, handoff_id=handoff_id, unit_ids=[str(unit["id"])],
-                    inference_run_id=prepared.run_id, consumer_job_id=consumer_job_id,
-                    worker_id=worker_id, lease_token=lease_token,
-                )
-                completed.append(str(unit["id"]))
+                    completed.extend(group_ids)
             if zero_unit_ids and (prepared is not None or zero_run_id is not None):
                 self.handoffs.complete_units(
                     project_id=project_id, handoff_id=handoff_id, unit_ids=sorted(zero_unit_ids),
@@ -246,75 +275,171 @@ class PresetMlEvidenceDispatchService:
         max_items = min(int(self.context.config.oracle.max_items_per_request),
                         ORACLE_PROTOCOL_MAX_ITEMS, prepared.effective_max_items)
         max_bytes = int(self.context.config.oracle.max_payload_bytes)
-        batch: list[tuple[str, dict[str, Any], dict[str, Any], Any, dict[str, Any]]] = []
-        used = 0
-
-        def flush() -> None:
-            nonlocal batch, used
-            if not batch:
-                return
+        # Reservation locks the inference run while an evidence insert checks
+        # its foreign key. Serialize those transactions for this claim.
+        ledger_write = Lock()
+        def predict(batch: _PreparedRoiBatch) -> tuple[str, list[_EvidenceInput]]:
             key = ":".join(f"{checkpoint_id}:{observation['id']}" for checkpoint_id, observation, *_ in batch)
             request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"pelagia:recipe-ml-group:{prepared.run_id}:{key}"))
             items = [OracleInferenceItem(
-                "versioned_refined_roi", str(observation["id"]), {"image": crop},
+                "versioned_refined_roi", str(observation["id"]), inputs,
                 {"project_id": project_id, "recipe_checkpoint_id": checkpoint_id,
-                 "recipe_product_sha256": descriptor["sha256"], "classification_input": metadata},
+                 "recipe_product_sha256": descriptor["sha256"], "classification_input": metadata,
+                 **{key: metadata[key] for key in ("feature_values", "feature_provenance") if key in metadata}},
                 item_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"pelagia:recipe-ml-item:{prepared.run_id}:{request_id}:{observation['id']}")),
-            ) for checkpoint_id, observation, descriptor, crop, metadata in batch]
-            attested = client.prepare_items(items, request_id=request_id)
-            self.evidence.storage.reserve_cross_checkpoint_batch(
-                project_id=project_id, inference_run_id=prepared.run_id, request_id=request_id,
-                items=[{"checkpoint_id": checkpoint_id, "observation_id": item.resource_id,
-                        "item_id": item.item_id, "input_sha256": str(att.input_sha256)}
-                       for (checkpoint_id, *_), item, att in zip(batch, items, attested, strict=True)],
-                worker_id=worker_id, lease_token=lease_token,
-            )
+            ) for checkpoint_id, observation, descriptor, inputs, metadata in batch]
+            with measure_phase("oracle_transport.attest_inputs"):
+                attested = client.prepare_items(items, request_id=request_id)
+                hashes = [str(item.input_sha256) for item in attested]
+            with ledger_write, measure_phase("ml_database.reserve_batch"):
+                self.evidence.storage.reserve_cross_checkpoint_batch(
+                    project_id=project_id, inference_run_id=prepared.run_id, request_id=request_id,
+                    items=[{"checkpoint_id": checkpoint_id, "observation_id": item.resource_id,
+                            "item_id": item.item_id, "input_sha256": input_hash}
+                           for (checkpoint_id, *_), item, input_hash in zip(batch, items, hashes, strict=True)],
+                    worker_id=worker_id, lease_token=lease_token,
+                )
             if checkpoint:
                 checkpoint()
+            transport_options = {"prepared_items": attested} if isinstance(client, OracleInferenceClient) else {}
             replies = client.predict_batch(prepared.model["artifact_id"], items,
-                fingerprint=prepared.model["fingerprint_sha256"], task=prepared.model["task"],
-                outputs=prepared.model["default_outputs"], request_id=request_id)
+                fingerprint=prepared.model["fingerprint_sha256"], task="classification",
+                outputs=prepared.model["default_outputs"], request_id=request_id, **transport_options)
             if len(replies) != len(items):
                 raise PresetMlEvidenceError("Oracle returned an incomplete grouped evidence batch.")
+            return request_id, [
+                (item.resource_id, item.item_id, input_hash, descriptor, item.metadata["classification_input"], reply)
+                for (_checkpoint_id, _observation, descriptor, _crop, _metadata), item, input_hash, reply
+                in zip(batch, items, hashes, replies, strict=True)
+            ]
+
+        def commit(request_id: str, reply_rows: list[_EvidenceInput]) -> None:
             outcomes = []
-            for (_checkpoint_id, observation, descriptor, _crop, _metadata), item, att, reply in zip(batch, items, attested, replies, strict=True):
-                evidence = self.evidence._evidence(reply.result, observation_id=str(observation["id"]),
-                    item_id=item.item_id, input_sha256=str(att.input_sha256), model=prepared.model,
-                    label_catalog=prepared.label_catalog, descriptor=descriptor,
-                    batch_parameters=getattr(reply, "batch_parameters", None))
-                outcomes.append({"observation_id": str(observation["id"]), "item_id": item.item_id,
-                    "input_sha256": str(att.input_sha256), "status": "succeeded" if evidence else "failed",
-                    "detail": {} if evidence else dict(reply.result.get("error") or {}), "evidence": evidence})
-            self.evidence.storage.commit_observation_batch(project_id=project_id,
-                inference_run_id=prepared.run_id, request_id=request_id, results=outcomes,
-                worker_id=worker_id, lease_token=lease_token)
-            batch, used = [], 0
+            with measure_phase("ml_evidence.prepare_outcomes"):
+                for observation_id, item_id, input_hash, descriptor, input_metadata, reply in reply_rows:
+                    evidence = self.evidence._evidence(reply.result, observation_id=observation_id,
+                        item_id=item_id, input_sha256=input_hash, model=prepared.model,
+                        label_catalog=prepared.label_catalog, descriptor=descriptor,
+                        batch_parameters=getattr(reply, "batch_parameters", None), input_metadata=input_metadata)
+                    outcomes.append({"observation_id": observation_id, "item_id": item_id,
+                        "input_sha256": input_hash, "status": "succeeded" if evidence else "failed",
+                        "detail": {} if evidence else dict(reply.result.get("error") or {}), "evidence": evidence})
+            with ledger_write, measure_phase("ml_database.commit_batch"):
+                self.evidence.storage.commit_observation_batch(project_id=project_id,
+                    inference_run_id=prepared.run_id, request_id=request_id, results=outcomes,
+                    worker_id=worker_id, lease_token=lease_token)
 
         def pending() -> Iterator[tuple[str, dict[str, Any], dict[str, Any]]]:
-            for unit, observations in entries:
-                checkpoint_id = str(unit["checkpoint_id"])
-                done = self.evidence.storage.completed_observation_ids(
-                    project_id=project_id, inference_run_id=prepared.run_id,
-                    checkpoint_id=checkpoint_id, observation_ids=[str(row["id"]) for row in observations],
-                )
-                for observation in observations:
-                    if str(observation["id"]) not in done:
-                        yield checkpoint_id, observation, self.evidence._descriptor(observation)
+            for group in batched(entries, CHECKPOINT_QUERY_BATCH):
+                with measure_phase("ml_database.find_completed_observations"):
+                    done = self.evidence.storage.completed_observations_by_checkpoint(
+                        project_id=project_id, inference_run_id=prepared.run_id, observation_ids_by_checkpoint={
+                            str(unit["checkpoint_id"]): [str(row["id"]) for row in observations]
+                            for unit, observations in group
+                        },
+                    )
+                for unit, observations in group:
+                    checkpoint_id = str(unit["checkpoint_id"])
+                    for observation in observations:
+                        if str(observation["id"]) not in done[checkpoint_id]:
+                            yield checkpoint_id, observation, self.evidence._descriptor(observation)
 
-        for group in batched(pending(), max_items):
-            if checkpoint:
-                checkpoint()
-            descriptors = [StoredArray.from_dict(descriptor) for _, _, descriptor in group]
-            images = read_arrays(self.evidence._store(), descriptors, trusted_metadata=True)
-            for (checkpoint_id, observation, descriptor), image in zip(group, images, strict=True):
-                self.evidence._validate_array(image, descriptor, str(observation["id"]))
-                crop = refined_bbox_classification_crop(image, observation)
-                entry = (checkpoint_id, observation, descriptor, crop.image, crop.metadata)
-                admitted = oracle_image_admission_bytes(crop.image, crop.metadata)
-                if batch and (len(batch) >= max_items or used + admitted > max_bytes):
-                    flush()
+        def crops() -> Iterator[_PreparedRoi]:
+            for group in batched(pending(), max_items):
+                descriptors = [StoredArray.from_dict(descriptor) for _, _, descriptor in group]
+                # Decode whichever chunk arrives first, but keep Oracle batches
+                # in source order so a retry constructs the same request IDs.
+                prepared_inputs: dict[int, _PreparedRoi] = {}
+                next_index = 0
+                with closing(read_arrays_prefetched(
+                    self.evidence._store(), descriptors, trusted_metadata=True,
+                )) as images:
+                    for _ in group:
+                        with measure_phase("ml_input.read_decode_crop"):
+                            index, image = next(images)
+                            checkpoint_id, observation, descriptor = group[index]
+                            self.evidence._validate_array(image, descriptor, str(observation["id"]))
+                            inputs, metadata = self.evidence._classification_inputs(
+                                prepared.model, project_id, observation, image,
+                            )
+                        prepared_inputs[index] = (checkpoint_id, observation, descriptor, inputs, metadata)
+                        while next_index in prepared_inputs:
+                            yield prepared_inputs.pop(next_index)
+                            next_index += 1
+
+        def batches() -> Iterator[_PreparedRoiBatch]:
+            batch: _PreparedRoiBatch = []
+            used = 0
+            for entry in crops():
+                admitted = oracle_inputs_admission_bytes(entry[3], entry[4])
                 if admitted > max_bytes:
                     raise PresetMlEvidenceError("One ROI exceeds the configured Oracle request budget.")
+                if batch and used + admitted > max_bytes:
+                    yield batch
+                    batch, used = [], 0
                 batch.append(entry)
                 used += admitted
-        flush()
+                if len(batch) == max_items:
+                    yield batch
+                    batch, used = [], 0
+            if batch:
+                yield batch
+
+        # The producer keeps two bounded Oracle batches ready while the caller
+        # owns lease checks and submits inference in order.  It shares its
+        # executor with the previous database commit. The queue holds two
+        # admitted batches and the producer can be preparing one more.
+        iterator = batches()
+        ready: Queue[_PreparedRoiBatch | object] = Queue(maxsize=2)
+        completed_reading = object()
+        stop_reading = Event()
+        reader_error: list[BaseException] = []
+
+        def fill_ready_batches() -> None:
+            try:
+                with closing(iterator):
+                    for next_batch in iterator:
+                        while not stop_reading.is_set():
+                            try:
+                                ready.put(next_batch, timeout=0.1)
+                                break
+                            except Full:
+                                continue
+                        if stop_reading.is_set():
+                            break
+            except BaseException as exc:
+                reader_error.append(exc)
+            finally:
+                while not stop_reading.is_set():
+                    try:
+                        ready.put(completed_reading, timeout=0.1)
+                        break
+                    except Full:
+                        continue
+
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pelagia-ml") as pipeline:
+            reading = pipeline.submit(copy_context().run, fill_ready_batches)
+            writing: Future[None] | None = None
+            try:
+                while True:
+                    with measure_phase("ml_input.wait_for_ready_batch"):
+                        batch = ready.get()
+                    if batch is completed_reading:
+                        reading.result()
+                        if reader_error:
+                            raise reader_error[0]
+                        break
+                    assert isinstance(batch, list)
+                    if writing is not None and writing.done():
+                        writing.result()
+                    if checkpoint:
+                        checkpoint()
+                    request_id, reply_rows = predict(batch)
+                    if writing is not None:
+                        writing.result()
+                    writing = pipeline.submit(copy_context().run, commit, request_id, reply_rows)
+                if writing is not None:
+                    writing.result()
+            finally:
+                stop_reading.set()
+                reading.result()

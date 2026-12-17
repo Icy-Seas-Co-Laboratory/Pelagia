@@ -439,6 +439,37 @@ def read_arrays(
         )
 
 
+def read_arrays_prefetched(
+    store: BlobStore, descriptors: Sequence[StoredArray], *, trusted_metadata: bool = False,
+    request_max_items: int = 64, request_max_bytes: int = 8 * 1024 * 1024,
+    max_concurrent_requests: int = 4,
+) -> Iterator[tuple[int, np.ndarray]]:
+    """Decode scientific arrays as bounded payload groups arrive.
+
+    The normal storage-neutral reader remains ordered.  This ML-specific path
+    uses SkerryKV's bounded concurrent reader when available, while preserving
+    compatibility with existing local stores.
+    """
+    for stored in descriptors:
+        _admit_descriptor(stored, DEFAULT_MAX_DECODED_BYTES, DEFAULT_MAX_PAYLOAD_BYTES)
+    read_prefetched = getattr(store, "get_many_prefetched", None)
+    if not callable(read_prefetched):
+        for index, value in enumerate(read_arrays(store, descriptors, trusted_metadata=trusted_metadata)):
+            yield index, value
+        return
+    objects = [(stored.payload_ref, stored.payload_byte_count) for stored in descriptors]
+    for index, payload in read_prefetched(
+        objects, request_max_items=request_max_items, request_max_bytes=request_max_bytes,
+        max_concurrent_requests=max_concurrent_requests,
+    ):
+        if payload is None:
+            raise ScientificArrayIOError(f"Scientific array payload {descriptors[index].payload_ref} is missing.")
+        yield index, _decode_stored_array(
+            descriptors[index], payload, max_payload_bytes=DEFAULT_MAX_PAYLOAD_BYTES,
+            trusted_metadata=trusted_metadata,
+        )
+
+
 def _decode_stored_array(
     stored: StoredArray, payload: bytes, *, max_payload_bytes: int, trusted_metadata: bool,
 ) -> np.ndarray:

@@ -1635,7 +1635,9 @@ def _classification_target_snapshot(repository, *, project_id: str, command: Cla
 
 
 def _classification_target_inputs(repository, *, project_id: str, command: ClassificationCommand,
-                                  roi_ids: list[str]) -> list[tuple[dict[str, Any], OracleInferenceItem]]:
+                                  roi_ids: list[str], capabilities: dict[str, Any]) -> list[tuple[dict[str, Any], OracleInferenceItem]]:
+    from ..services.oracle_feature_inputs import resolve_model_features
+
     rows = repository.list_classification_targets(
         project_id=project_id, model_ref=command.model_ref,
         evidence_kind=command.evidence_kind, roi_ids=roi_ids,
@@ -1645,6 +1647,9 @@ def _classification_target_inputs(repository, *, project_id: str, command: Class
     if set(indexed) != set(roi_ids):
         raise RuntimeError("A selected refined ROI is no longer available in this project")
     prepared = []
+    features_by_frame = {}
+    required = capabilities.get("required_inputs") or []
+    accepts_mask = "refined_mask" in [*required, *(capabilities.get("optional_inputs") or [])]
     for roi_id in roi_ids:
         row = indexed[roi_id]
         with measure_phase("classification.roi_decode"):
@@ -1654,11 +1659,29 @@ def _classification_target_inputs(repository, *, project_id: str, command: Class
                  "dtype": row.get("roi_dtype"), "shape": row.get("roi_shape")},
             )
         with measure_phase("classification.roi_crop"):
-            crop = refined_bbox_classification_crop(image, row)
+            mask = None
+            if accepts_mask:
+                if row.get("mask_payload") is not None:
+                    mask = decode_array_payload(
+                        row["mask_payload"],
+                        {"kvstore_encoding": row.get("mask_encoding"), "kvstore_format": row.get("mask_format"),
+                         "dtype": row.get("mask_dtype"), "shape": row.get("mask_shape")},
+                    )
+                elif "refined_mask" in required:
+                    raise ValueError(f"Selected artifact requires the refined mask for ROI {roi_id}.")
+            crop = refined_bbox_classification_crop(image, row, refined_mask=mask)
+        frame_id = str(row.get("frame_id") or "")
+        if frame_id not in features_by_frame:
+            features_by_frame[frame_id] = resolve_model_features(
+                repository, project_id, capabilities,
+                lambda: repository.get_frame(frame_id, project_id=project_id) if frame_id else None,
+            )
+        features = features_by_frame[frame_id]
         prepared.append((row, OracleInferenceItem(
             resource_type="refined_detection", resource_id=roi_id,
-            inputs={"image": crop.image},
-            metadata={"project_id": project_id, "classification_input": crop.metadata},
+            inputs=crop.inputs,
+            metadata={"project_id": project_id, "classification_input": crop.metadata | features,
+                      **features},
         )))
     return prepared
 
@@ -1780,7 +1803,7 @@ def classification_handler(job: dict[str, Any], context: AppContext) -> dict[str
                             message=f"Loading ROI inputs for batch {batch_number} of {batch_count}", force=True)
             with measure_phase("classification.target_database_read"):
                 pairs = _classification_target_inputs(context.repository, project_id=project_id,
-                                                      command=command, roi_ids=roi_ids)
+                                                      command=command, roi_ids=roi_ids, capabilities=capabilities)
             request_id = str(batch.get("request_id") or uuid.uuid5(
                 uuid.NAMESPACE_URL, f"pelagia:oracle:{inference_run['id']}:{batch_number - 1}"))
             items = []
@@ -1858,7 +1881,7 @@ def classification_handler(job: dict[str, Any], context: AppContext) -> dict[str
                 embedding_records = []
                 cluster_records = []
                 embedding_payload_records: list[tuple[list[dict[str, Any]], bytes]] = []
-                for (target, _), response in zip(pairs, responses, strict=True):
+                for (target, submitted_input), response in zip(pairs, responses, strict=True):
                     row = response.result
                     item_id = str(row["item_id"])
                     prepared_item = prepared_by_id[str(target["id"])]
@@ -1924,6 +1947,7 @@ def classification_handler(job: dict[str, Any], context: AppContext) -> dict[str
                         "output_schema_version": output_v2.get("schema_version"),
                         "execution": execution, "duration_ms": duration_ms,
                         "output_packet": output_packet,
+                        "pelagia_classification_input": submitted_input.metadata["classification_input"],
                     }
                     record = {"refined_detection_id": str(target["id"]), "output": output,
                               "oracle_result": oracle_result, "embedding_payload_ref": embedding_ref,

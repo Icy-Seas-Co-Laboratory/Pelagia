@@ -629,6 +629,7 @@ async def preview_oracle_evidence(
             model_ref=body.model_ref,
             preview=result,
             preview_provenance=provenance,
+            project_id=auth.project_id,
         )
     except ExplorerOracleUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

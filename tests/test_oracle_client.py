@@ -246,6 +246,40 @@ def test_v2_predict_splits_frames_before_the_configured_byte_limit():
     assert [len(call["items"]) for call in calls] == [1, 1]
 
 
+def test_reserved_prediction_reuses_prepared_items(monkeypatch):
+    from oracle_data_contracts.inference_v2 import decode_v2_inference_request
+
+    fingerprint = "f" * 64
+    request_id, item_id = str(uuid.uuid4()), str(uuid.uuid4())
+    image = np.arange(16, dtype=np.uint8).reshape(4, 4)
+    item = OracleInferenceItem("roi", "one", {"image": image}, item_id=item_id)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        received = decode_v2_inference_request(request.content)
+        assert received.request_id == request_id
+        assert received.items[0].input_sha256 == prepared[0].input_sha256
+        np.testing.assert_array_equal(received.items[0].inputs["image"].values, image)
+        mask = np.ones((1, 1), dtype=np.uint8)
+        row = _row(request_id, item_id, "artifact-1", fingerprint, mask)
+        return httpx.Response(200, content=_response_payload(
+            [row], {row["output"]["mask"]["transport_key"]: mask},
+        ))
+
+    client = _client(handler)
+    prepared = client.prepare_items([item], request_id=request_id)
+
+    def unexpected_rebuild(*_):
+        pytest.fail("prediction rebuilt the input that was already attested")
+
+    monkeypatch.setattr(client, "_v2_item", unexpected_rebuild)
+    result = client.predict_batch("artifact-1", [item], fingerprint=fingerprint, task="mask_refinement",
+                                  request_id=request_id, prepared_items=prepared)
+    assert result[0].transport_request_id == request_id
+    with pytest.raises(OracleRejectedError, match="do not match"):
+        client.predict_batch("artifact-1", [item], fingerprint=fingerprint, task="mask_refinement",
+                             request_id=str(uuid.uuid4()), prepared_items=prepared)
+
+
 def test_warmed_oom_resolved_limit_controls_following_request_frames():
     fingerprint = "f" * 64
     request_sizes = []

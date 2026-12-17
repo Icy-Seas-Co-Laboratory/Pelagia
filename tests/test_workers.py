@@ -2680,3 +2680,26 @@ def test_workspace_transfer_worker_preserves_preview_and_scope(monkeypatch):
     assert seen["project_id"] == "project-1"
     assert seen["owner_username"] == "curator"
     assert PipelineStage.REGISTRY_WORKSPACE_TRANSFER in default_handler_registry()._handlers
+
+
+def test_queued_classification_supplies_the_refined_mask():
+    from types import SimpleNamespace
+    from Pelagia.workers.handlers import _classification_target_inputs
+
+    roi = np.arange(12, dtype=np.uint8).reshape(3, 4)
+    mask = np.zeros_like(roi)
+    mask[1, 2] = 255
+    fields = {"encoding": "raw", "format": "raw_ndarray_c_order", "dtype": "|u1", "shape": [3, 4]}
+    row = {
+        "id": "roi", "bbox_x": 11, "bbox_y": 21, "bbox_w": 2, "bbox_h": 2,
+        "crop_bbox_x": 10, "crop_bbox_y": 20, "crop_bbox_w": 4, "crop_bbox_h": 3,
+        "roi_payload": roi.tobytes(), "mask_payload": mask.tobytes(),
+        **{f"{role}_{key}": value for role in ("roi", "mask") for key, value in fields.items()},
+    }
+    repository = SimpleNamespace(list_classification_targets=lambda **_: [row])
+    [(_, item)] = _classification_target_inputs(
+        repository, project_id="survey", command=SimpleNamespace(model_ref="model", evidence_kind="classification"),
+        roi_ids=["roi"], capabilities={"required_inputs": ["image", "refined_mask"]},
+    )
+    np.testing.assert_array_equal(item.inputs["image"], roi[1:3, 1:3])
+    np.testing.assert_array_equal(item.inputs["refined_mask"], [[0, 1], [0, 0]])

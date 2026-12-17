@@ -15,11 +15,21 @@ CLASSIFICATION_CROP_POLICY = "refined_detection_bbox_v1"
 class ClassificationCrop:
     image: np.ndarray
     metadata: dict[str, Any]
+    refined_mask: np.ndarray | None = None
+
+    @property
+    def inputs(self) -> dict[str, np.ndarray]:
+        inputs = {"image": self.image}
+        if self.refined_mask is not None:
+            inputs["refined_mask"] = self.refined_mask
+        return inputs
 
 
 def refined_bbox_classification_crop(
     image: np.ndarray,
     detection: Mapping[str, Any],
+    *,
+    refined_mask: np.ndarray | None = None,
 ) -> ClassificationCrop:
     """Crop a stored, padded refined ROI to its frame-coordinate object bbox."""
 
@@ -62,13 +72,21 @@ def refined_bbox_classification_crop(
         )
 
     cropped = np.ascontiguousarray(array[local_y:y1, local_x:x1, ...])
+    mask = None
+    if refined_mask is not None:
+        mask = np.asarray(refined_mask)
+        if mask.shape != array.shape[:2] or not np.isin(mask, (0, 1, 255)).all():
+            raise ValueError(f"Refined detection {detection_id} requires an aligned binary mask.")
+        mask = np.ascontiguousarray((mask[local_y:y1, local_x:x1] > 0).astype(np.uint8))
     return ClassificationCrop(
         image=cropped,
+        refined_mask=mask,
         metadata={
             "policy": CLASSIFICATION_CROP_POLICY,
             "frame_bbox": [bbox_x, bbox_y, bbox_w, bbox_h],
             "stored_crop_bbox": [crop_x, crop_y, crop_w, crop_h],
             "stored_shape": list(array.shape),
             "input_shape": list(cropped.shape),
+            **({"refined_mask": "aligned_to_frame_bbox"} if mask is not None else {}),
         },
     )
