@@ -44,6 +44,7 @@ class PresetMlEvidenceUnavailable(PresetMlEvidenceError):
 
 
 ORACLE_PROTOCOL_MAX_INPUT_BYTES = 32 * 1024 * 1024
+MAX_CONCURRENT_ML_BATCHES = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +56,7 @@ class PreparedPresetMlModel:
     detail: dict[str, Any]
     label_catalog: Any
     effective_max_items: int = ORACLE_PROTOCOL_MAX_ITEMS
+    max_concurrent_batches: int = 1
 
 
 def _embedding_summary(value: np.ndarray | None, normalized: bool | None) -> dict[str, Any] | None:
@@ -369,6 +371,11 @@ class PresetMlEvidenceService:
                     "Oracle model fingerprint changed after preset revision was saved."
                 )
             warm = client.warm_model(model["artifact_id"], model["fingerprint_sha256"])
+            batch_capacity = warm.get("max_concurrent_batches") if isinstance(warm, Mapping) else None
+            max_concurrent_batches = (
+                min(batch_capacity, MAX_CONCURRENT_ML_BATCHES)
+                if type(batch_capacity) is int and batch_capacity > 0 else 1
+            )
             effective_max_items = (
                 client.effective_max_items(model["artifact_id"], model["fingerprint_sha256"])
                 if callable(getattr(client, "effective_max_items", None))
@@ -418,6 +425,7 @@ class PresetMlEvidenceService:
                 model=model, detail=dict(detail),
                 label_catalog=_sealed_label_catalog(detail["capabilities"]),
                 effective_max_items=effective_max_items,
+                max_concurrent_batches=max_concurrent_batches,
             )
         except PresetMlEvidenceError:
             raise

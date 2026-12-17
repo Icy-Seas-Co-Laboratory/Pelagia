@@ -131,6 +131,13 @@ exceed the limit so that it can still be processed.
 count limit from 1 through 256, with 0 disabling it. Oracle request item and byte
 limits apply independently to each inference batch.
 
+Within a claim, Pelagia keeps up to eight batches in flight when the warmed
+Oracle runtime advertises that capacity. Each completed response frees room
+to send another batch while the claim still has prepared ROIs. Oracle's fleet
+assigns those requests to available workers. Warm responses without a capacity
+field use one batch at a time. Pelagia serializes evidence writes and keeps
+each batch tied to its original checkpoint and ROI IDs.
+
 The ML consumer reads checkpoint observations, checks saved inference items,
 and verifies checkpoint completion in bounded groups. Dedicated classification
 workers use their own round-robin claim state so recipe polling does not hold

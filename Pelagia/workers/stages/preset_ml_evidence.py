@@ -19,6 +19,7 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
         raise RuntimeError("Preset ML evidence requires an active consumer job lease.")
     reporter = JobProgressReporter(
         job, context, stage="classify", unit="checkpoint", total=0, emit_every=1,
+        control_poll_interval_s=1.0,
     )
     reporter.start("Processing queued ML evidence")
     service = PresetMlEvidenceDispatchService(context)

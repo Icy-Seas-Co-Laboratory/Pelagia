@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
 from itertools import batched
-from queue import Full, Queue
+from queue import Empty, Full, Queue
 from threading import Event, Lock
 from typing import Any
 import uuid
@@ -275,6 +275,7 @@ class PresetMlEvidenceDispatchService:
         max_items = min(int(self.context.config.oracle.max_items_per_request),
                         ORACLE_PROTOCOL_MAX_ITEMS, prepared.effective_max_items)
         max_bytes = int(self.context.config.oracle.max_payload_bytes)
+        stopping = Event()
         # Reservation locks the inference run while an evidence insert checks
         # its foreign key. Serialize those transactions for this claim.
         ledger_write = Lock()
@@ -292,6 +293,8 @@ class PresetMlEvidenceDispatchService:
                 attested = client.prepare_items(items, request_id=request_id)
                 hashes = [str(item.input_sha256) for item in attested]
             with ledger_write, measure_phase("ml_database.reserve_batch"):
+                if stopping.is_set():
+                    raise CancelledError()
                 self.evidence.storage.reserve_cross_checkpoint_batch(
                     project_id=project_id, inference_run_id=prepared.run_id, request_id=request_id,
                     items=[{"checkpoint_id": checkpoint_id, "observation_id": item.resource_id,
@@ -299,8 +302,8 @@ class PresetMlEvidenceDispatchService:
                            for (checkpoint_id, *_), item, input_hash in zip(batch, items, hashes, strict=True)],
                     worker_id=worker_id, lease_token=lease_token,
                 )
-            if checkpoint:
-                checkpoint()
+            if stopping.is_set():
+                raise CancelledError()
             transport_options = {"prepared_items": attested} if isinstance(client, OracleInferenceClient) else {}
             replies = client.predict_batch(prepared.model["artifact_id"], items,
                 fingerprint=prepared.model["fingerprint_sha256"], task="classification",
@@ -385,61 +388,85 @@ class PresetMlEvidenceDispatchService:
             if batch:
                 yield batch
 
-        # The producer keeps two bounded Oracle batches ready while the caller
-        # owns lease checks and submits inference in order.  It shares its
-        # executor with the previous database commit. The queue holds two
-        # admitted batches and the producer can be preparing one more.
+        # Keep prefetch bounded independently of the number of Oracle requests.
+        # The coordinator owns lease checks and advances whenever a batch is
+        # prepared, a response arrives, or the single database writer finishes.
         iterator = batches()
         ready: Queue[_PreparedRoiBatch | object] = Queue(maxsize=2)
         completed_reading = object()
-        stop_reading = Event()
+        activity = Event()
         reader_error: list[BaseException] = []
+
+        def publish(batch: _PreparedRoiBatch | object) -> bool:
+            while not stopping.is_set():
+                try:
+                    ready.put(batch, timeout=0.1)
+                    activity.set()
+                    return True
+                except Full:
+                    continue
+            return False
 
         def fill_ready_batches() -> None:
             try:
                 with closing(iterator):
                     for next_batch in iterator:
-                        while not stop_reading.is_set():
-                            try:
-                                ready.put(next_batch, timeout=0.1)
-                                break
-                            except Full:
-                                continue
-                        if stop_reading.is_set():
+                        if not publish(next_batch):
                             break
             except BaseException as exc:
                 reader_error.append(exc)
             finally:
-                while not stop_reading.is_set():
-                    try:
-                        ready.put(completed_reading, timeout=0.1)
-                        break
-                    except Full:
-                        continue
+                publish(completed_reading)
 
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pelagia-ml") as pipeline:
+        capacity = prepared.max_concurrent_batches
+        with (
+            ThreadPoolExecutor(max_workers=2, thread_name_prefix="pelagia-ml") as pipeline,
+            ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="pelagia-oracle") as requests,
+        ):
             reading = pipeline.submit(copy_context().run, fill_ready_batches)
+            predictions: list[Future[tuple[str, list[_EvidenceInput]]]] = []
             writing: Future[None] | None = None
+            read_complete = False
             try:
-                while True:
-                    with measure_phase("ml_input.wait_for_ready_batch"):
-                        batch = ready.get()
-                    if batch is completed_reading:
-                        reading.result()
-                        if reader_error:
-                            raise reader_error[0]
-                        break
-                    assert isinstance(batch, list)
-                    if writing is not None and writing.done():
-                        writing.result()
+                while not read_complete or predictions or writing is not None:
+                    activity.clear()
                     if checkpoint:
                         checkpoint()
-                    request_id, reply_rows = predict(batch)
-                    if writing is not None:
+                    if writing is not None and writing.done():
                         writing.result()
-                    writing = pipeline.submit(copy_context().run, commit, request_id, reply_rows)
-                if writing is not None:
-                    writing.result()
+                        writing = None
+                    for prediction in predictions:
+                        if prediction.done() and prediction.exception() is not None:
+                            prediction.result()
+                    if writing is None:
+                        completed = next((prediction for prediction in predictions if prediction.done()), None)
+                        if completed is not None:
+                            predictions.remove(completed)
+                            request_id, reply_rows = completed.result()
+                            writing = pipeline.submit(copy_context().run, commit, request_id, reply_rows)
+                            writing.add_done_callback(lambda _: activity.set())
+
+                    if not read_complete and len(predictions) < capacity:
+                        try:
+                            batch = ready.get_nowait()
+                        except Empty:
+                            with measure_phase("ml_input.wait_for_ready_batch"):
+                                activity.wait(timeout=0.25)
+                        else:
+                            if batch is completed_reading:
+                                read_complete = True
+                            else:
+                                assert isinstance(batch, list)
+                                prediction = requests.submit(copy_context().run, predict, batch)
+                                prediction.add_done_callback(lambda _: activity.set())
+                                predictions.append(prediction)
+                            continue
+                    elif predictions or writing is not None:
+                        activity.wait(timeout=0.25)
+                if reader_error:
+                    raise reader_error[0]
             finally:
-                stop_reading.set()
+                stopping.set()
+                for prediction in predictions:
+                    prediction.cancel()
                 reading.result()

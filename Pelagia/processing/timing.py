@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
+from threading import Lock
 from typing import Any, Callable, Iterator, TypeVar, cast
 
 
@@ -15,10 +16,12 @@ from typing import Any, Callable, Iterator, TypeVar, cast
 class PhaseTimingCollector:
     durations_ms: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     counts: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    _lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
 
     def record(self, phase: str, duration_ms: float) -> None:
-        self.durations_ms[phase] += duration_ms
-        self.counts[phase] += 1
+        with self._lock:
+            self.durations_ms[phase] += duration_ms
+            self.counts[phase] += 1
 
     def snapshot(self, *, total_ms: float, unit_count: int, phases_overlap: bool = False) -> dict[str, Any]:
         phases_ms = {
