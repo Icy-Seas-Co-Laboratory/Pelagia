@@ -23,6 +23,7 @@ from Pelagia.services.processing_presets import PRESET_PIPELINE_VERSION, Process
 from Pelagia.services.processing_queue import ProcessingSubmissionService
 from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
 from Pelagia.storage.observation_annotations import ObservationAnnotationRepository
+from Pelagia.storage.preset_ml_result_spool import restore_raw_results
 from Pelagia.storage.preset_ml_evidence import PresetMlEvidenceRepository
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
 from Pelagia.storage.refinement_profile import RefinementProfileRepository
@@ -104,8 +105,14 @@ class FakeOracle:
     def __init__(self):
         self.catalog_calls = 0
         self.predict_calls = 0
-        self.fail_once = False
+        self.fail_on_call = None
+        self.max_items = 1024
+        self.extra_probabilities = []
+        self.prototype_similarity = None
+        self.knn = None
+        self.packed = False
         self.request_admitted_bytes: list[int] = []
+        self.request_resources: list[list[str]] = []
 
     def get_model(self, artifact_id):
         self.catalog_calls += 1
@@ -121,11 +128,11 @@ class FakeOracle:
 
     def warm_model(self, artifact_id, fingerprint):
         assert artifact_id == ARTIFACT and fingerprint == PIN
-        return {"effective_max_batch_size": 1024}
+        return {"effective_max_batch_size": self.max_items}
 
     def effective_max_items(self, artifact_id, fingerprint):
         assert artifact_id == ARTIFACT and fingerprint == PIN
-        return 1024
+        return self.max_items
 
     def prepare_items(self, items, *, request_id):
         del request_id
@@ -135,6 +142,7 @@ class FakeOracle:
     def predict_batch(self, artifact_id, items, *, fingerprint, task, outputs, request_id):
         assert artifact_id == ARTIFACT and fingerprint == PIN and task == "classification"
         self.predict_calls += 1
+        self.request_resources.append([item.resource_id for item in items])
         self.request_admitted_bytes.append(sum(
             int(item.inputs["image"].nbytes) + 8 * 1024 for item in items
         ))
@@ -145,17 +153,35 @@ class FakeOracle:
             "output": {"schema_name": "oracle_builder.inference.v2.image_output",
                 "schema_version": "1.0.0", "type": "image_analysis", "model_task": "classification",
                 "class_probabilities": {"classes": [{"class_index": 0, "label_id": "target",
-                    "label_name": "Target", "probability": 0.9}]},
+                    "label_name": "Target", "probability": 0.9}, *self.extra_probabilities]},
                 "primary_decision": {"class_index": 0, "label_id": "target",
                     "label_name": "Target", "abstained": False},
-                "embedding": None, "embedding_normalized": None, "knn": None,
-                "prototype_similarity": None, "secondary_heads": None, "cluster_evidence": None}}
+                "embedding": None, "embedding_normalized": None, "knn": self.knn,
+                "prototype_similarity": self.prototype_similarity, "secondary_heads": None,
+                "cluster_evidence": None}}
             ) for item, attested in zip(items, prepared, strict=True)]
-        if self.fail_once:
-            self.fail_once = False
+        if self.predict_calls == self.fail_on_call:
             results[0].result["status"] = "failed"
             results[0].result["error"] = {"message": "retryable fixture failure"}
             results[0].result.pop("output")
+        if self.packed:
+            catalog = [{key: value for key, value in row.items() if key != "probability"}
+                       for row in [{"class_index": 0, "label_id": "target", "label_name": "Target"},
+                                   *self.extra_probabilities]]
+            for reply in results:
+                if reply.result["status"] != "ok":
+                    continue
+                output = reply.result["output"]
+                probabilities = output.pop("class_probabilities")["classes"]
+                prototype = output.pop("prototype_similarity")
+                output.pop("embedding")
+                reply.packed_class_catalog = catalog
+                reply.result["output"] = {"packed_classification": {
+                    "fields": output, "class_probabilities_meta": {},
+                    "class_probabilities": np.array([row["probability"] for row in probabilities], dtype=np.float32),
+                    "prototype_similarity_meta": {key: value for key, value in prototype.items() if key != "similarities"},
+                    "prototype_similarity_values": np.array(list(prototype["similarities"].values()), dtype=np.float32),
+                }}
         return results
 
 
@@ -254,7 +280,8 @@ def test_encoded_roi_handoff_requires_descriptor_hash_and_decodes_exact_bytes():
     assert all(size <= ORACLE_PROTOCOL_MAX_INPUT_BYTES for size in oracle.request_admitted_bytes)
 
 
-def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize("packed", [False, True])
+def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_path, monkeypatch, packed):
     env, preset = _setup(postgres_repo, tmp_path)
     settings = _settings()
     settings["ml_evidence"] = {"enabled": True, "model_ref": ARTIFACT,
@@ -274,7 +301,21 @@ def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_pa
     [child] = population.status(project_id=env.project_id,
                                 submission_id=str(submission["id"]))["child_runs"]
     oracle = FakeOracle()
-    oracle.fail_once = True
+    oracle.packed = packed
+    oracle.max_items = 2
+    oracle.fail_on_call = 2
+    oracle.extra_probabilities = [
+        {"class_index": index, "label_id": f"other-{index}", "probability": 0.01}
+        for index in range(1, 8)
+    ]
+    oracle.prototype_similarity = {
+        "predicted_class": 0, "nearest_similarity": 0.75,
+        "similarities": {str(index): 0.75 - index / 16 for index in range(8)},
+    }
+    oracle.knn = {
+        "strongest_label": 0, "label_agreement": 0.75,
+        "weighted_label_support": {"0": 0.875, "1": 0.125}, "label_support_margin": 0.75,
+    }
     env.context.oracle = oracle
     Worker(env.context, default_handler_registry(), worker_id="recipe-ml-test").run_once(
         stages=[PipelineStage.SEGMENT])
@@ -292,7 +333,19 @@ def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_pa
         stages=[PipelineStage.CLASSIFY])
     failed_ml = postgres_repo.get_job(ml_job_id, project_id=env.project_id)
     assert failed_ml["status"] == "queued"
+    first_attempt = list(oracle.request_resources)
     with postgres_repo.connect() as connection:
+        for table in ("classification_evidence", "preset_ml_result_chunks"):
+            assert connection.execute(
+                f"SELECT count(*) AS count FROM {postgres_repo.schema}.{table} WHERE project_id=%s",
+                (env.project_id,),
+            ).fetchone()["count"] == 0
+        [claim] = connection.execute(
+            f"""SELECT claim_group_id,count(*) AS units FROM {postgres_repo.schema}.preset_ml_handoff_units
+                WHERE project_id=%s AND status='pending' GROUP BY claim_group_id""",
+            (env.project_id,),
+        ).fetchall()
+        assert claim["claim_group_id"] is not None and claim["units"] == len(checkpoints)
         connection.execute(
             f"UPDATE {postgres_repo.schema}.processing_jobs SET available_at=NOW() WHERE id=%s",
             (ml_job_id,),
@@ -301,6 +354,7 @@ def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_pa
     Worker(env.context, default_handler_registry(), worker_id="recipe-ml-retry-test").run_once(
         stages=[PipelineStage.CLASSIFY])
     assert postgres_repo.get_job(ml_job_id, project_id=env.project_id)["status"] == "succeeded"
+    assert first_attempt == oracle.request_resources[len(first_attempt):][:len(first_attempt)]
     expected = len(RefinementGenerationRepository(postgres_repo).query_outputs(
         project_id=env.project_id, population="retained", limit=250,
     ))
@@ -313,6 +367,13 @@ def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_pa
     assert evidence[0]["status"] == "complete"
     assert evidence[0]["model_ref"] == ARTIFACT
     assert evidence[0]["decision"]["label"] == "Target"
+    assert len(evidence[0]["probabilities"]) == 5
+    assert "similarities" not in evidence[0]["evidence"]["prototype"]
+    detail = RefinementGenerationRepository(postgres_repo).get_output(
+        rows[0]["id"], project_id=env.project_id, include_context=True,
+    )
+    assert len(detail["model_evidence"]["probabilities"]) == 8
+    assert detail["model_evidence"]["evidence"]["prototype"]["similarities"] == oracle.prototype_similarity["similarities"]
     serialized = ModelEvidence.model_validate(evidence[0]).model_dump(mode="json")
     assert serialized["model_task"] == "classification"
     assert serialized["recipe_product_sha256"]
@@ -337,10 +398,54 @@ def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_pa
               AND evidence.predicted_label_id IS NOT NULL""",
             (env.project_id, ml_job_id),
         ).fetchone()["count"]
+        stored_packet = connection.execute(
+            f"""SELECT probabilities,evidence_packet,oracle_result,evidence.inference_run_id,ml_claim_id,
+                       pg_typeof(ml_confidence_real)::text AS confidence_type,
+                       ml_confidence_real, ml_prototype_similarity_real, knn_class_index,
+                       ml_knn_agreement_real, ml_knn_weighted_support_real, ml_knn_margin_real
+            FROM {postgres_repo.schema}.classification_evidence evidence
+            JOIN {postgres_repo.schema}.classification_inference_runs run
+              ON run.id=evidence.inference_run_id AND run.project_id=evidence.project_id
+            WHERE evidence.project_id=%s AND run.job_id=%s
+            ORDER BY evidence.id
+            LIMIT 1""",
+            (env.project_id, ml_job_id),
+        ).fetchone()
+        assert stored_packet["confidence_type"] == "real"
+        assert stored_packet["ml_confidence_real"] == pytest.approx(0.9)
+        assert stored_packet["ml_prototype_similarity_real"] == 0.75
+        assert stored_packet["knn_class_index"] == 0
+        assert stored_packet["ml_knn_agreement_real"] == 0.75
+        assert stored_packet["ml_knn_weighted_support_real"] == 0.875
+        assert stored_packet["ml_knn_margin_real"] == 0.75
+        assert stored_packet["oracle_result"].get("pelagia_raw_archive")
+        with connection.cursor() as cursor:
+            restore_raw_results(cursor, postgres_repo.schema, env.project_id, [stored_packet])
+        count = connection.execute(
+            f"""SELECT count(*) AS count FROM {postgres_repo.schema}.classification_inference_batches batch
+                JOIN {postgres_repo.schema}.classification_inference_runs run ON run.id=batch.inference_run_id
+                WHERE run.job_id=%s""", (ml_job_id,),
+        ).fetchone()["count"]
+        assert count == 0
     assert [(row["class_index"], row["name"]) for row in registered_labels] == [
         (0, "Target"), (1, "Background"),
     ]
     assert predicted_ids == expected
+    # Review-facing data and the restored raw response retain the original values.
+    assert len(stored_packet["probabilities"]) == 8
+    first_probability = stored_packet["probabilities"][0]
+    assert {key: value for key, value in first_probability.items() if key != "probability"} == {
+        "class_index": 0, "label_id": "target", "label_name": "Target",
+        "label": "Target", "label_source": "oracle_output",
+    }
+    assert first_probability["probability"] == pytest.approx(0.9)
+    assert stored_packet["evidence_packet"]["decision"]["label_name"] == "Target"
+    restored_classes = stored_packet["oracle_result"]["output"]["class_probabilities"]["classes"]
+    expected_classes = [{"class_index": 0, "label_id": "target", "label_name": "Target", "probability": 0.9}, *oracle.extra_probabilities]
+    assert [{key: value for key, value in row.items() if key != "probability"} for row in restored_classes] == [
+        {key: value for key, value in row.items() if key != "probability"} for row in expected_classes]
+    assert [row["probability"] for row in restored_classes] == pytest.approx(
+        [row["probability"] for row in expected_classes])
 
     # Review must be able to pin a sealed model run instead of resolving a
     # potentially different "latest" evidence record for each observation.

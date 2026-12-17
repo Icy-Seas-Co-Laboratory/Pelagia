@@ -143,14 +143,14 @@ max_width_plus_height = null
 [processing.roi_recording]
 # Stored candidate ROI payload and mask behavior.
 padding = 25
-# Both image sizes default to JPG. The cutoff remains for existing projects
-# with explicitly different small/large policies; it uses padded crop pixels.
+# Deprecated codec settings retained for compatibility. New ROI/mask pairs
+# share one lossless Zstd level 1 payload regardless of these tier settings.
 small_roi_encoding = "jpg"
 large_roi_encoding = "jpg"
 large_roi_min_pixels = 1000
-# Lossy ROI quality for jpg and jxl payloads.
+# Legacy quality for previously supported JPEG and JPEG XL storage.
 roi_quality = 75
-# Masks are independent scientific payloads and remain lossless by default.
+# Legacy standalone mask codec.
 mask_encoding = "zstd"
 # Store masks for every retained candidate, even when ROI image bytes are skipped.
 always_store_mask = true
@@ -374,6 +374,7 @@ read_timeout_seconds = 120.0
 max_items_per_request = 1024
 max_payload_bytes = 33554432
 max_output_bytes_per_item = 33554432
+packed_classification_responses = true
 retry_attempts = 2
 # Poll readiness only while jobs are held for an Oracle Builder outage.
 recovery_poll_seconds = 30.0

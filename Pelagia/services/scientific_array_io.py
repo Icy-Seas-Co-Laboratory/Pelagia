@@ -17,11 +17,12 @@ import numpy as np
 
 from ..processing.codec_registry import normalize_image_encoding
 from ..processing.frame_codec import decode_array_payload, encode_array_payload
+from ..processing.roi_codec import decode_packed_roi, encode_packed_roi, roi_plane_dtype, roi_plane_index
 from ..storage.blob_store import read_blobs
 from .project_settings import resolve_project_storage_settings, validate_allowed_storage_encodings
 
 
-ArrayRole = Literal["frame", "roi", "mask", "background", "profile"]
+ArrayRole = Literal["frame", "roi", "mask", "roi_pair", "background", "profile"]
 Checkpoint = Callable[[str], None]
 DEFAULT_MAX_DECODED_BYTES = 512 * 1024 * 1024
 DEFAULT_MAX_PAYLOAD_BYTES = 512 * 1024 * 1024
@@ -80,7 +81,8 @@ class StoredArray:
         object.__setattr__(self, "encoding", encoding)
         if not isinstance(self.format, str) or not self.format:
             raise ScientificArrayIOError("Stored array format is required.")
-        if self.format != _FORMATS_BY_ENCODING[encoding]:
+        packed_plane = roi_plane_index(self.format)
+        if self.format != _FORMATS_BY_ENCODING[encoding] and not (encoding == "zstd" and packed_plane is not None):
             raise ScientificArrayIOError("Stored array format does not match its codec.")
         try:
             dtype = np.dtype(self.dtype)
@@ -93,6 +95,13 @@ class StoredArray:
         if not shape or any(not isinstance(value, int) or isinstance(value, bool) or value < 1 for value in shape):
             raise ScientificArrayIOError("Stored array shape must contain positive integer dimensions.")
         object.__setattr__(self, "shape", shape)
+        if packed_plane is not None:
+            if len(shape) != 2:
+                raise ScientificArrayIOError("Packed ROI descriptors require a two-dimensional logical shape.")
+            try:
+                roi_plane_dtype(self.format, dtype)
+            except (TypeError, ValueError) as exc:
+                raise ScientificArrayIOError("Packed ROI descriptor has an invalid dtype.") from exc
         expected = _array_nbytes(dtype, shape)
         if not isinstance(self.byte_count, int) or isinstance(self.byte_count, bool) or self.byte_count != expected:
             raise ScientificArrayIOError("Stored array byte_count does not match dtype and shape.")
@@ -172,6 +181,7 @@ class ProjectArrayStoragePolicy:
     large_roi_min_pixels: int
     mask: ArrayEncoding
     auxiliary: ArrayEncoding
+    packed_roi: bool = False
 
     @classmethod
     def from_context(
@@ -187,7 +197,12 @@ class ProjectArrayStoragePolicy:
         project = repository.get_project(project_id) if repository is not None and hasattr(repository, "get_project") else None
         if not isinstance(project, Mapping):
             raise ScientificArrayIOError("Cannot resolve scientific array storage policy for an unknown project.")
-        settings = resolve_project_storage_settings(context, project_id, **dict(overrides or {}))
+        # Legacy codec options are still accepted by planning interfaces.
+        # They do not select the format of newly planned ROI products.
+        requested = dict(overrides or {})
+        requested.update(small_roi_encoding="zstd", large_roi_encoding="zstd", mask_encoding="zstd",
+                         roi_quality=75, large_roi_min_pixels=1000)
+        settings = resolve_project_storage_settings(context, project_id, **requested)
         # The resolver validates the persisted/project codecs.  Auxiliary
         # scientific arrays are deliberately lossless regardless of image UI
         # preferences, and must remain permitted by deployment policy.
@@ -202,16 +217,17 @@ class ProjectArrayStoragePolicy:
         return cls(
             project_id=project_id,
             frame=ArrayEncoding(settings.frame_encoding, settings.frame_quality),
-            small_roi=ArrayEncoding(settings.small_roi_encoding, settings.roi_quality),
-            large_roi=ArrayEncoding(settings.large_roi_encoding, settings.roi_quality),
+            small_roi=ArrayEncoding("zstd"),
+            large_roi=ArrayEncoding("zstd"),
             large_roi_min_pixels=settings.large_roi_min_pixels,
             mask=ArrayEncoding(settings.mask_encoding),
             auxiliary=ArrayEncoding("zstd"),
+            packed_roi=True,
         )
 
     def as_dict(self) -> dict[str, Any]:
         """Persist the resolved snapshot with a recipe/checkpoint, not settings references."""
-        return {
+        result = {
             "project_id": self.project_id,
             "frame": self.frame.as_dict(),
             "small_roi": self.small_roi.as_dict(),
@@ -220,12 +236,18 @@ class ProjectArrayStoragePolicy:
             "mask": self.mask.as_dict(),
             "auxiliary": self.auxiliary.as_dict(),
         }
+        if self.packed_roi:
+            result["packed_roi"] = True
+        return result
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "ProjectArrayStoragePolicy":
         """Rehydrate a frozen policy; this deliberately does not consult context."""
         if not isinstance(value, Mapping):
             raise ScientificArrayIOError("Project array storage policy must be an object.")
+        packed_roi = value.get("packed_roi", False)
+        if not isinstance(packed_roi, bool):
+            raise ScientificArrayIOError("Frozen packed ROI policy must be a boolean.")
         project_id = value.get("project_id")
         cutoff = value.get("large_roi_min_pixels")
         if not isinstance(project_id, str) or not project_id:
@@ -240,6 +262,7 @@ class ProjectArrayStoragePolicy:
             large_roi_min_pixels=cutoff,
             mask=ArrayEncoding.from_dict(value.get("mask")),
             auxiliary=ArrayEncoding.from_dict(value.get("auxiliary")),
+            packed_roi=packed_roi,
         )
         if result.mask.encoding in _LOSSY_ENCODINGS:
             raise ScientificArrayIOError("Frozen mask storage policy uses a lossy codec.")
@@ -250,6 +273,8 @@ class ProjectArrayStoragePolicy:
     def for_role(self, role: ArrayRole, *, shape: tuple[int, ...] | None = None) -> ArrayEncoding:
         if role == "frame":
             return self.frame
+        if role == "roi_pair":
+            return ArrayEncoding("zstd")
         if role == "mask":
             return self.mask
         if role in {"background", "profile"}:
@@ -392,7 +417,10 @@ def _encode_array(
         raise ScientificArrayIOError("Mask arrays require a lossless storage codec.")
     _validate_image_array(value, selected.encoding)
     try:
-        payload, encoding, format_name = encode_array_payload(value, selected.encoding, quality=selected.quality)
+        if role == "roi_pair":
+            payload, encoding, format_name = encode_packed_roi(value), "zstd", "zstd_ndarray_c_order"
+        else:
+            payload, encoding, format_name = encode_array_payload(value, selected.encoding, quality=selected.quality)
     except Exception as exc:
         raise ScientificArrayIOError(f"Could not encode scientific array as {selected.encoding}: {exc}") from exc
     if len(payload) > max_payload_bytes:
@@ -417,6 +445,48 @@ def read_array(
         raise ScientificArrayIOError(f"Could not read scientific array payload: {exc}") from exc
     return _decode_stored_array(
         stored, payload, max_payload_bytes=max_payload_bytes, trusted_metadata=trusted_metadata,
+    )
+
+
+def read_roi_pair(
+    store: BlobStore,
+    image: StoredArray,
+    mask: StoredArray,
+    *,
+    max_decoded_bytes: int = DEFAULT_MAX_DECODED_BYTES,
+    max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+    trusted_metadata: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Read both logical planes, fetching and inflating a packed object once."""
+    image_index, mask_index = roi_plane_index(image.format), roi_plane_index(mask.format)
+    if image_index is None and mask_index is None:
+        return (
+            read_array(store, image, max_decoded_bytes=max_decoded_bytes,
+                       max_payload_bytes=max_payload_bytes, trusted_metadata=trusted_metadata),
+            read_array(store, mask, max_decoded_bytes=max_decoded_bytes,
+                       max_payload_bytes=max_payload_bytes, trusted_metadata=trusted_metadata),
+        )
+    physical = roi_plane_dtype(image.format, image.dtype)
+    if (
+        (image_index, mask_index) != (0, 1)
+        or (image.payload_ref, image.sha256, image.payload_byte_count, image.shape)
+        != (mask.payload_ref, mask.sha256, mask.payload_byte_count, mask.shape)
+        or physical != roi_plane_dtype(mask.format, mask.dtype)
+    ):
+        raise ScientificArrayIOError("Packed ROI image and mask descriptors do not share one payload.")
+    _admit_descriptor(image, max_decoded_bytes, max_payload_bytes)
+    try:
+        payload = bytes(store.get_store(image.payload_ref))
+    except Exception as exc:
+        raise ScientificArrayIOError(f"Could not read scientific array payload: {exc}") from exc
+    _verify_payload(image, payload, max_payload_bytes)
+    try:
+        packed = decode_packed_roi(payload, physical, image.shape)
+    except Exception as exc:
+        raise ScientificArrayIOError(f"Could not decode packed ROI payload: {exc}") from exc
+    return (
+        packed[..., 0].astype(np.dtype(image.dtype), order="C", copy=True),
+        packed[..., 1].astype(np.dtype(mask.dtype), order="C", copy=True),
     )
 
 
@@ -470,15 +540,19 @@ def read_arrays_prefetched(
         )
 
 
-def _decode_stored_array(
-    stored: StoredArray, payload: bytes, *, max_payload_bytes: int, trusted_metadata: bool,
-) -> np.ndarray:
+def _verify_payload(stored: StoredArray, payload: bytes, max_payload_bytes: int) -> None:
     if len(payload) > max_payload_bytes or (
         stored.payload_byte_count is not None and len(payload) != stored.payload_byte_count
     ):
         raise ScientificArrayIOError("Scientific array payload length does not match its descriptor.")
     if sha256(payload).hexdigest() != stored.sha256:
         raise ScientificArrayIOError("Scientific array payload hash does not match its descriptor.")
+
+
+def _decode_stored_array(
+    stored: StoredArray, payload: bytes, *, max_payload_bytes: int, trusted_metadata: bool,
+) -> np.ndarray:
+    _verify_payload(stored, payload, max_payload_bytes)
     _admit_compressed_payload(stored, payload)
     _admit_image_payload(stored, payload, trusted_metadata=trusted_metadata)
     try:
@@ -534,12 +608,16 @@ def _pixel_count(shape: tuple[int, ...]) -> int:
 def _admit_descriptor(stored: StoredArray, max_decoded_bytes: int, max_payload_bytes: int) -> None:
     if max_decoded_bytes < 1 or max_payload_bytes < 1:
         raise ScientificArrayIOError("Array admission limits must be positive.")
-    if stored.byte_count > max_decoded_bytes:
+    if _physical_byte_count(stored) > max_decoded_bytes:
         raise ScientificArrayIOError("Scientific array exceeds the decoded-byte admission limit.")
     if stored.payload_byte_count is not None and stored.payload_byte_count > max_payload_bytes:
         raise ScientificArrayIOError("Scientific array exceeds the payload admission limit.")
-    if stored.encoding in {"raw", "zstd"} and stored.byte_count > max_decoded_bytes:
-        raise ScientificArrayIOError("Unsafe compressed scientific array descriptor.")
+
+
+def _physical_byte_count(stored: StoredArray) -> int:
+    if roi_plane_index(stored.format) is None:
+        return stored.byte_count
+    return 2 * prod(stored.shape) * roi_plane_dtype(stored.format, stored.dtype).itemsize
 
 
 def _admit_compressed_payload(stored: StoredArray, payload: bytes) -> None:
@@ -554,7 +632,7 @@ def _admit_compressed_payload(stored: StoredArray, payload: bytes) -> None:
         error = getattr(zstd, "CONTENTSIZE_ERROR", -2)
     except Exception as exc:
         raise ScientificArrayIOError(f"Could not inspect zstd scientific array payload: {exc}") from exc
-    if declared in {unknown, error} or declared != stored.byte_count:
+    if declared in {unknown, error} or declared != _physical_byte_count(stored):
         raise ScientificArrayIOError("Zstd scientific array expansion does not match its descriptor.")
 
 

@@ -4,8 +4,8 @@ from dataclasses import fields, replace
 from typing import Any
 
 from ..domain import DetectionRecord
-from .detection_recording import choose_roi_encoding
 from .frame_codec import decode_array_payload, encode_array_payload
+from .roi_codec import ROI_IMAGE_FORMAT, ROI_MASK_FORMAT, encode_packed_roi, pack_roi, roi_plane_format
 from .timing import measure_phase
 
 
@@ -13,36 +13,41 @@ def encode_candidate_record(record: Any, policy: dict[str, Any], *, store_roi: b
     """Serialize a transient candidate using an already resolved storage policy."""
     roi, mask = record.transient_roi, record.transient_mask
     reference = roi if store_roi else roi[:record.bbox_h, :record.bbox_w]
-    encoding = choose_roi_encoding(
-        reference, policy["roi_encoding"],
-        small_roi_encoding=policy["small_roi_encoding"],
-        large_roi_encoding=policy["large_roi_encoding"],
-        large_roi_min_pixels=policy["large_roi_min_pixels"],
-    )
     values = {item.name: getattr(record, item.name) for item in fields(DetectionRecord)}
-    for kind, array, requested, enabled in (
-        ("roi", roi, encoding, store_roi),
-        ("mask", mask, policy["mask_encoding"], store_roi and policy["always_store_mask"]),
-    ):
-        if enabled:
-            with measure_phase(f"segmentation.{kind}_encode"):
-                payload, actual, payload_format = encode_array_payload(
-                    array, requested, quality=policy["roi_quality"] if kind == "roi" else None,
-                )
-            values.update({f"{kind}_payload": payload, f"{kind}_encoding": actual,
-                           f"{kind}_format": payload_format, f"{kind}_dtype": str(array.dtype),
-                           f"{kind}_shape": list(array.shape)})
-        else:
-            values.update({f"{kind}_payload": None, f"{kind}_encoding": None,
-                           f"{kind}_format": None, f"{kind}_dtype": None, f"{kind}_shape": []})
+    # New candidate payloads always retain the ROI and its mask as one
+    # physical object.  Do not introduce a mask-only payload for candidates
+    # that were previously ineligible for ROI persistence.
+    if store_roi:
+        packed = pack_roi(roi, mask)
+        with measure_phase("segmentation.roi_mask_encode"):
+            payload = encode_packed_roi(packed)
+        values.update({
+            "roi_payload": payload,
+            "roi_encoding": "zstd",
+            "roi_format": roi_plane_format(ROI_IMAGE_FORMAT, packed.dtype, roi.dtype),
+            "roi_dtype": str(roi.dtype),
+            "roi_shape": list(roi.shape),
+            "mask_payload": payload,
+            "mask_encoding": "zstd",
+            "mask_format": roi_plane_format(ROI_MASK_FORMAT, packed.dtype, mask.dtype),
+            "mask_dtype": str(mask.dtype),
+            "mask_shape": list(mask.shape),
+        })
+    else:
+        values.update({"roi_payload": None, "roi_encoding": None, "roi_format": None,
+                       "roi_dtype": None, "roi_shape": []})
+        values.update({"mask_payload": None, "mask_encoding": None, "mask_format": None,
+                       "mask_dtype": None, "mask_shape": []})
     values["metadata"] = {
         **dict(record.metadata or {}), "payloads_encoded": True,
         "roi_payload_stored": bool(store_roi),
-        "mask_payload_stored": bool(store_roi and policy["always_store_mask"]),
+        "mask_payload_stored": bool(store_roi),
         "roi_storage_policy": {
-            "selected_encoding": encoding, "pixel_count": int(reference.shape[0] * reference.shape[1]),
-            "large_min_pixels": policy["large_roi_min_pixels"], "quality": policy["roi_quality"],
-            "mask_encoding": policy["mask_encoding"],
+            "selected_encoding": "zstd" if store_roi else None,
+            "pixel_count": int(reference.shape[0] * reference.shape[1]),
+            "large_min_pixels": policy.get("large_roi_min_pixels"), "quality": None,
+            "mask_encoding": "zstd" if store_roi else None,
+            "layout": "roi_mask_packed_v1" if store_roi else None,
         },
     }
     return DetectionRecord(**values)
@@ -56,7 +61,8 @@ def decode_candidate_roi(detection: DetectionRecord) -> Any:
         return np.array(transient, copy=True, order="C")
     if detection.roi_payload is None:
         raise ValueError("Detection does not include ROI payload data.")
-    metadata = {"array_encoding": detection.roi_encoding, "dtype": detection.roi_dtype,
+    metadata = {"array_encoding": detection.roi_encoding, "array_format": detection.roi_format,
+                "dtype": detection.roi_dtype,
                 "shape": detection.roi_shape}
     import numpy as np
     return np.ascontiguousarray(decode_array_payload(detection.roi_payload, metadata))
@@ -70,7 +76,8 @@ def decode_candidate_mask(detection: DetectionRecord, roi: Any = None) -> Any:
     if transient is not None:
         return as_binary_mask(np.array(transient, copy=True, order="C"))
     if detection.mask_payload is not None:
-        metadata = {"array_encoding": detection.mask_encoding, "dtype": detection.mask_dtype,
+        metadata = {"array_encoding": detection.mask_encoding, "array_format": detection.mask_format,
+                    "dtype": detection.mask_dtype,
                     "shape": detection.mask_shape}
         return as_binary_mask(decode_array_payload(detection.mask_payload, metadata))
     source_roi = roi if roi is not None else decode_candidate_roi(detection)
@@ -83,6 +90,7 @@ def encode_refinement_record(
     encoding: str | None = None,
     quality: int | None = None,
     mask_encoding: str | None = None,
+    packed_roi: bool = True,
 ) -> DetectionRecord:
     """Serialize a storage-neutral refinement result as a durable record."""
     # Local import keeps the numerical refinement kernel independent of this IO
@@ -97,16 +105,26 @@ def encode_refinement_record(
         "mask_kind": "refined",
         "candidate_detection_id": result.candidate_detection.id,
         "refinement_method": result.method,
+        "roi_storage_layout": "roi_mask_packed_v1" if packed_roi else "separate_payloads_v1",
     })
-    requested_encoding = encoding or result.candidate_detection.roi_encoding or "png"
-    with measure_phase("refinement.roi_encode"):
-        roi_payload, roi_encoding, roi_format = encode_array_payload(
-            result.roi, requested_encoding, quality=quality,
-        )
-    with measure_phase("refinement.mask_encode"):
-        mask_payload, mask_encoding_actual, mask_format = encode_array_payload(
-            result.refined_mask, mask_encoding or requested_encoding,
-        )
+    if packed_roi:
+        packed = pack_roi(result.roi, result.refined_mask)
+        with measure_phase("refinement.roi_mask_encode"):
+            payload = encode_packed_roi(packed)
+        roi_payload = mask_payload = payload
+        roi_encoding = mask_encoding_actual = "zstd"
+        roi_format = roi_plane_format(ROI_IMAGE_FORMAT, packed.dtype, result.roi.dtype)
+        mask_format = roi_plane_format(ROI_MASK_FORMAT, packed.dtype, result.refined_mask.dtype)
+    else:
+        requested_encoding = encoding or result.candidate_detection.roi_encoding or "png"
+        with measure_phase("refinement.roi_encode"):
+            roi_payload, roi_encoding, roi_format = encode_array_payload(
+                result.roi, requested_encoding, quality=quality,
+            )
+        with measure_phase("refinement.mask_encode"):
+            mask_payload, mask_encoding_actual, mask_format = encode_array_payload(
+                result.refined_mask, mask_encoding or requested_encoding,
+            )
     metadata.update({
         "major_axis_orientation_method": "pca_mask_extent_centroid_direction_v1",
         "major_axis_orientation_coordinate_system": "image_px_x_right_y_down",
@@ -135,7 +153,8 @@ def encode_refinement_record(
         major_axis_center_y=measurements["major_axis_center_y"],
         major_axis_orientation_degrees=measurements["major_axis_orientation_degrees"],
         major_axis_direction_degrees=measurements["major_axis_direction_degrees"],
-        mask_payload=mask_payload, roi_encoding=roi_encoding,
+        mask_payload=mask_payload, roi_payload_ref=None, mask_payload_ref=None,
+        roi_encoding=roi_encoding,
         roi_format=roi_format, roi_dtype=str(result.roi.dtype),
         roi_shape=list(result.roi.shape), mask_encoding=mask_encoding_actual,
         mask_format=mask_format, mask_dtype=str(result.refined_mask.dtype),

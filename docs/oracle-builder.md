@@ -99,6 +99,7 @@ read_timeout_seconds = 120
 max_items_per_request = 1024
 max_payload_bytes = 33554432
 max_output_bytes_per_item = 33554432
+packed_classification_responses = true
 retry_attempts = 2
 ```
 
@@ -107,6 +108,18 @@ that size. Pelagia first warms the pinned model and uses Oracle Builder's
 OOM-resolved effective batch limit, then further splits frames at the unchanged
 32 MiB encoded-input boundary. Per-item output limits remain independently
 enforced.
+
+Classification requests can negotiate the V2 `packed_f32_v1` response. Packed
+responses transmit probability, embedding, logit, and prototype vectors as
+float32 arrays and share class identities within the response. Older Oracle
+servers return the standard format. Set
+`PELAGIA_ORACLE_PACKED_CLASSIFICATION_RESPONSES=false` to request the standard
+format during a canary or rollback. Mask refinement already transports its
+arrays in NPZ and uses the standard response.
+
+Pelagia also requests an NPZ response for the sealed model's embedding PCA
+basis. This transfer preserves the sealed array dtypes and accepts JSON from
+older Oracle Builder versions.
 
 Set `PELAGIA_ORACLE_API_TOKEN` to an Oracle Builder analyst-or-higher role
 token. Keep it server-side. The Oracle Builder stack must run its Orchestrator

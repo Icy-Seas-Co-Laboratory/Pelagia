@@ -170,11 +170,13 @@ class DetectionRefinementResult:
         encoding: str | None = None,
         quality: int | None = None,
         mask_encoding: str | None = None,
+        packed_roi: bool = True,
     ) -> DetectionRecord:
         """Return a copy of the candidate record annotated as refined metadata."""
         from .detection_io import encode_refinement_record
         return encode_refinement_record(
             self, encoding=encoding, quality=quality, mask_encoding=mask_encoding,
+            packed_roi=packed_roi,
         )
 
 

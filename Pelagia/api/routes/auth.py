@@ -560,18 +560,21 @@ if APIRouter is not None:
         _require_project_management(auth, repository, resolved_project_id)
         context = get_context(request)
         invalidate_project_settings(context, resolved_project_id)
-        settings = resolve_project_storage_settings(context, resolved_project_id)
+        settings = resolve_project_storage_settings(
+            context, resolved_project_id, small_roi_encoding="zstd", large_roi_encoding="zstd",
+            mask_encoding="zstd", roi_quality=75, large_roi_min_pixels=1000,
+        )
         policy = {
             "frame_encoding": settings.frame_encoding,
             "frame_quality": settings.frame_quality,
-            "small_roi_encoding": settings.small_roi_encoding,
-            "large_roi_encoding": settings.large_roi_encoding,
-            "large_roi_min_pixels": settings.large_roi_min_pixels,
-            "roi_quality": settings.roi_quality,
-            "mask_encoding": settings.mask_encoding,
+            "small_roi_encoding": "zstd",
+            "large_roi_encoding": "zstd",
+            "large_roi_min_pixels": 1000,
+            "roi_quality": 75,
+            "mask_encoding": "zstd",
+            "packed_roi": True,
         }
-        encodings = (settings.frame_encoding, settings.small_roi_encoding,
-                     settings.large_roi_encoding, settings.mask_encoding)
+        encodings = (settings.frame_encoding, "zstd")
         try:
             validate_allowed_storage_encodings(context, *encodings)
         except ValueError as exc:

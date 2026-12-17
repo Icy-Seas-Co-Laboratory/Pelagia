@@ -6,6 +6,8 @@ import base64
 import hashlib
 import json
 import math
+
+from psycopg.errors import QueryCanceled
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -258,8 +260,9 @@ else:
         observations: list[ObservationQueryItem]
         next_cursor: str | None
         methods: list[str]
-        matching_count: int = Field(ge=0)
-        count_status: Literal["exact", "at_least"]
+        matching_count: int | None = Field(ge=0)
+        count_status: Literal["exact", "at_least", "unknown"]
+        results_status: Literal["complete", "partial", "timed_out"] = "complete"
 
     class GeometryRange(BaseModel):
         minimum: float | None = None
@@ -558,62 +561,81 @@ else:
                 body.cursor, fingerprint=fingerprint, sort=body.sort,
                 direction=body.direction, random_seed=body.random_seed,
             )
-        rows = generations.query_outputs(
+        scope = dict(
             project_id=project, generation_id=body.generation_id, asset_id=body.asset_id,
             run_id=body.run_id, inference_run_id=body.inference_run_id,
-            search=body.search, method=body.method, sort=body.sort, direction=body.direction,
-            label_id=body.label_id, annotation_state=body.annotation_state, population=body.population,
-            after=after, random_seed=body.random_seed,
+            search=body.search, method=body.method, label_id=body.label_id,
+            annotation_state=body.annotation_state, population=body.population,
             evidence_source_run_id=body.evidence_source_run_id,
             model_source_id=body.model_source_id,
-            plot_filters=[item.model_dump() for item in body.plot_filters], limit=body.limit + 1,
-            review_state=body.review_state, tag_ids_any=body.tag_ids_any, tag_ids_all=body.tag_ids_all,
-            tag_ids_none=body.tag_ids_none, evidence_state=body.evidence_state,
-            confidence_min=body.confidence_min, confidence_max=body.confidence_max,
-            prototype_similarity_min=body.prototype_similarity_min,
+            plot_filters=[item.model_dump() for item in body.plot_filters],
+            review_state=body.review_state, tag_ids_any=body.tag_ids_any,
+            tag_ids_all=body.tag_ids_all, tag_ids_none=body.tag_ids_none,
+            evidence_state=body.evidence_state, confidence_min=body.confidence_min,
+            confidence_max=body.confidence_max, prototype_similarity_min=body.prototype_similarity_min,
             prototype_similarity_max=body.prototype_similarity_max,
-            evidence_disagreement=body.evidence_disagreement,
-            analysis_product_id=body.analysis_product_id, analysis_cluster_labels=body.analysis_cluster_labels, collection_id=body.collection_id,
+            evidence_disagreement=body.evidence_disagreement, analysis_product_id=body.analysis_product_id,
+            analysis_cluster_labels=body.analysis_cluster_labels, collection_id=body.collection_id,
         )
+        ordering = dict(sort=body.sort, direction=body.direction, after=after,
+                        random_seed=body.random_seed, limit=body.limit + 1)
+        candidate_rows = []
+        candidate_checked = False
+        complete_area_prefix = False
+        if body.sort == "area":
+            try:
+                candidate_rows = generations.query_outputs(
+                    **scope, **ordering, statement_timeout_ms=900, area_window=True,
+                )
+                candidate_checked = True
+            except QueryCanceled:
+                pass
+            # The candidate scan uses the area index's UUID tie order. A page
+            # strictly inside the window edge contains every tie it could show
+            # under the public sort order, so the normal cursor is safe.
+            if len(candidate_rows) > body.limit:
+                edge = candidate_rows[0]["area_window_edge"]
+                last = candidate_rows[-1]["area"]
+                complete_area_prefix = edge is not None and last is not None and (
+                    last < edge if body.direction == "asc" else last > edge
+                )
+
+        results_status = "complete"
+        if complete_area_prefix:
+            rows = candidate_rows
+        else:
+            try:
+                rows = generations.query_outputs(**scope, **ordering, statement_timeout_ms=2000)
+            except QueryCanceled:
+                rows = candidate_rows
+                results_status = "partial" if candidate_checked else "timed_out"
+
+        methods = []
+        count, count_status = None, "unknown"
+        if results_status == "complete" and body.cursor is None:
+            try:
+                count, count_status = generations.query_output_count_bounded(**scope, statement_timeout_ms=600)
+            except QueryCanceled:
+                pass
+            try:
+                methods = generations.list_output_methods(
+                    **{key: value for key, value in scope.items() if key != "method"},
+                    statement_timeout_ms=600,
+                )
+            except QueryCanceled:
+                pass
+
         page = rows[:body.limit]
-        count, count_status = generations.query_output_count_bounded(
-            project_id=project, generation_id=body.generation_id, asset_id=body.asset_id,
-            run_id=body.run_id, inference_run_id=body.inference_run_id, search=body.search,
-            method=body.method, label_id=body.label_id, annotation_state=body.annotation_state,
-            population=body.population, plot_filters=[item.model_dump() for item in body.plot_filters],
-            review_state=body.review_state, tag_ids_any=body.tag_ids_any, tag_ids_all=body.tag_ids_all,
-            tag_ids_none=body.tag_ids_none, evidence_state=body.evidence_state,
-            confidence_min=body.confidence_min, confidence_max=body.confidence_max,
-            prototype_similarity_min=body.prototype_similarity_min,
-            prototype_similarity_max=body.prototype_similarity_max,
-            evidence_disagreement=body.evidence_disagreement, evidence_source_run_id=body.evidence_source_run_id,
-            model_source_id=body.model_source_id,
-            analysis_product_id=body.analysis_product_id, analysis_cluster_labels=body.analysis_cluster_labels, collection_id=body.collection_id,
-        )
         return {
             "observations": [_observation_view(row) for row in page],
             "next_cursor": _encode_query_cursor(
                 page[-1], fingerprint=fingerprint, sort=body.sort, direction=body.direction,
                 random_seed=body.random_seed,
-            )
-            if len(rows) > body.limit else None,
-            "methods": generations.list_output_methods(
-                project_id=project, generation_id=body.generation_id, run_id=body.run_id,
-                inference_run_id=body.inference_run_id, asset_id=body.asset_id, search=body.search, label_id=body.label_id,
-                annotation_state=body.annotation_state, population=body.population,
-                plot_filters=[item.model_dump() for item in body.plot_filters],
-                review_state=body.review_state, tag_ids_any=body.tag_ids_any, tag_ids_all=body.tag_ids_all,
-                tag_ids_none=body.tag_ids_none, evidence_state=body.evidence_state,
-                confidence_min=body.confidence_min, confidence_max=body.confidence_max,
-                prototype_similarity_min=body.prototype_similarity_min,
-                prototype_similarity_max=body.prototype_similarity_max,
-                evidence_disagreement=body.evidence_disagreement,
-                evidence_source_run_id=body.evidence_source_run_id,
-                model_source_id=body.model_source_id,
-                analysis_product_id=body.analysis_product_id, analysis_cluster_labels=body.analysis_cluster_labels, collection_id=body.collection_id,
-            ) if body.cursor is None else [],
+            ) if results_status == "complete" and len(rows) > body.limit else None,
+            "methods": methods,
             "matching_count": count,
             "count_status": count_status,
+            "results_status": results_status,
         }
 
     @router.post("/review/taxonomy-facets", response_model=ReviewTaxonomyFacets)

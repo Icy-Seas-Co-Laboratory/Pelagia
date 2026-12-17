@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from Pelagia.api.routes.v2_observation_images import _array_from_output
 from Pelagia.processing.codec_registry import image_codec_available
+from Pelagia.processing.roi_codec import ROI_IMAGE_FORMAT, ROI_MASK_FORMAT, encode_roi_pair
 from Pelagia.services.scientific_array_io import ArrayEncoding, ProjectArrayStoragePolicy, write_array
 
 
@@ -94,3 +95,34 @@ def test_legacy_raw_observation_remains_supported_without_recipe_descriptor() ->
     decoded = _array_from_output(output, "roi", SimpleNamespace(hot_store=store))
 
     np.testing.assert_array_equal(decoded, source)
+
+
+def test_legacy_packed_roi_and_mask_share_one_object() -> None:
+    image = np.arange(12, dtype=np.uint8).reshape(3, 4)
+    mask = np.zeros_like(image)
+    mask[1, 2] = 255
+    payload = encode_roi_pair(image, mask)
+    store = MemoryStore()
+    store.payloads["packed"] = payload
+    common = {
+        "roi_payload_ref": "packed",
+        "mask_payload_ref": "packed",
+        "roi_payload_bytes": len(payload),
+        "mask_payload_bytes": len(payload),
+        "roi_encoding": "zstd",
+        "mask_encoding": "zstd",
+        "roi_dtype": image.dtype.str,
+        "mask_dtype": mask.dtype.str,
+        "roi_shape": list(image.shape),
+        "mask_shape": list(mask.shape),
+    }
+
+    decoded_image = _array_from_output(
+        {**common, "roi_format": ROI_IMAGE_FORMAT}, "roi", SimpleNamespace(hot_store=store)
+    )
+    decoded_mask = _array_from_output(
+        {**common, "mask_format": ROI_MASK_FORMAT}, "mask", SimpleNamespace(hot_store=store)
+    )
+
+    np.testing.assert_array_equal(decoded_image, image)
+    np.testing.assert_array_equal(decoded_mask, mask)

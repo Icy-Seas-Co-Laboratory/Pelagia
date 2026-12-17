@@ -6,14 +6,15 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from psycopg.errors import ForeignKeyViolation
+from psycopg.errors import ForeignKeyViolation, QueryCanceled
 import pytest
 
 from Pelagia.api.routes.v2 import router
 from Pelagia.domain import PipelineStage
 from Pelagia.services.context import AppContext
+from Pelagia.storage.refinement_generations import RefinementGenerationRepository
 from test_postgres import postgres_repo  # noqa: F401 -- shared isolated PostgreSQL fixture
-from test_refinement_generations import _candidate, _worker
+from test_refinement_generations import _candidate, _candidate_population, _worker
 
 
 def _authorization(repository, project_id, role):
@@ -37,6 +38,90 @@ def _planning_row_counts(repository, project_id):
                 "refinement_run_results",
             )
         )
+
+
+def test_observation_area_timeout_returns_a_labeled_bounded_page(postgres_repo, monkeypatch):
+    project, asset, _, _ = _candidate(postgres_repo)
+    viewer = _authorization(postgres_repo, project, "viewer")
+    app = FastAPI()
+    app.include_router(router)
+    app.state.context = AppContext(config=postgres_repo.config, repository=postgres_repo)
+    original = RefinementGenerationRepository.query_outputs
+    calls = []
+
+    def query(repository, **kwargs):
+        calls.append(kwargs)
+        if not kwargs.get("area_window"):
+            raise QueryCanceled("statement timeout")
+        return original(repository, **kwargs)
+
+    monkeypatch.setattr(RefinementGenerationRepository, "query_outputs", query)
+    with TestClient(app) as client:
+        response = client.post("/v2/query/observations", headers=viewer, json={
+            "sort": "area", "population": "retained", "asset_id": str(asset),
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["results_status"] == "partial"
+        assert response.json()["next_cursor"] is None
+        assert response.json()["matching_count"] is None
+        assert [call["statement_timeout_ms"] for call in calls] == [900, 2000]
+        assert calls[0]["asset_id"] == calls[1]["asset_id"] == asset
+        response = client.post("/v2/query/observations", headers=viewer, json={"sort": "recorded"})
+        assert response.json()["results_status"] == "timed_out"
+
+
+def test_observation_area_prefix_paginates_only_past_complete_ties(postgres_repo, monkeypatch):
+    project, asset = _candidate_population(postgres_repo, count=6)
+    viewer = _authorization(postgres_repo, project, "viewer")
+    manager = _authorization(postgres_repo, project, "manager")
+    app = FastAPI()
+    app.include_router(router)
+    app.state.context = AppContext(config=postgres_repo.config, repository=postgres_repo)
+    with TestClient(app) as client:
+        preview = client.post("/v2/processing-runs/preview", headers=manager, json={
+            "asset_ids": [str(asset)], "policy": "complete",
+        })
+        assert preview.status_code == 200, preview.text
+        submitted = client.post("/v2/processing-runs", headers=manager, json={
+            "request_id": str(uuid4()), "asset_ids": [str(asset)], "policy": "complete",
+            "expected_plan_digest": preview.json()["plan_digest"],
+        })
+        assert submitted.status_code == 202, submitted.text
+        assert _worker(postgres_repo).run_once(stages=[PipelineStage.VERSIONED_ROI_REFINEMENT]) == 1
+        with postgres_repo.connect() as connection:
+            connection.execute(
+                f"UPDATE {postgres_repo.schema}.versioned_refined_rois SET area = roi_index / 2 + 1 WHERE project_id = %s",
+                (project,),
+            )
+
+        original = RefinementGenerationRepository.query_outputs
+        windows = []
+
+        def query(repository, **kwargs):
+            windows.append(kwargs.get("area_window", False))
+            return original(repository, **kwargs)
+
+        monkeypatch.setattr(RefinementGenerationRepository, "query_outputs", query)
+        for direction, areas in (("asc", [1, 1, 2, 2, 3, 3]), ("desc", [3, 3, 2, 2, 1, 1])):
+            windows.clear()
+            body = {
+                "sort": "area", "direction": direction, "limit": 2,
+                "asset_id": str(asset), "population": "retained",
+            }
+            rows = []
+            for _ in range(3):
+                response = client.post("/v2/query/observations", headers=viewer, json=body)
+                assert response.status_code == 200, response.text
+                page = response.json()
+                assert page["results_status"] == "complete"
+                rows.extend(page["observations"])
+                body["cursor"] = page["next_cursor"]
+            assert body["cursor"] is None
+            assert [row["area"] for row in rows] == areas
+            assert len({row["id"] for row in rows}) == 6
+            # The first lookahead is inside the window. The second touches its
+            # edge, so it and the final page require the exact query.
+            assert windows == [True, True, False, True, False]
 
 
 def test_run_preview_is_read_only_scoped_and_guards_submission_plan(postgres_repo):
@@ -328,7 +413,7 @@ def test_versioned_api_runs_real_pipeline_and_scopes_history(postgres_repo):
     assert archived.json()["status"] == "archived"
     assert client.post("/v2/query/observations", headers=viewer, json={}).json() == {
         "observations": [], "next_cursor": None, "methods": [],
-        "matching_count": 0, "count_status": "exact",
+        "matching_count": 0, "count_status": "exact", "results_status": "complete",
     }
     assert client.post("/v2/query/observations", headers=viewer, json={
         "generation_id": completed["id"],

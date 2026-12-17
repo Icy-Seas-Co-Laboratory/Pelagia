@@ -77,7 +77,7 @@ class ProjectFinalizationRepository:
         """
         cursor.execute(
             f"""WITH population AS MATERIALIZED (
-                SELECT rois.id, rois.asset_id
+                SELECT rois.id, rois.asset_id, rois.project_id, rois.metadata->>'recipe_checkpoint_id' AS checkpoint_id
                 FROM {self.schema}.versioned_refined_rois rois
                 LEFT JOIN {self.schema}.raw_assets asset
                   ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
@@ -109,19 +109,24 @@ class ProjectFinalizationRepository:
                 JOIN {self.schema}.classification_evidence evidence
                   ON evidence.project_id = %s
                  AND evidence.versioned_observation_id = population.id
-            ), completed_item_counts AS (
-                SELECT count(DISTINCT population.id)::bigint AS completed_item_count
-                FROM population
-                JOIN {self.schema}.classification_inference_batch_items item
-                  ON item.project_id = %s
-                 AND item.versioned_observation_id = population.id
-                 AND item.status = 'succeeded'
-                 AND item.completed_at IS NOT NULL
-                JOIN {self.schema}.classification_inference_runs run
-                  ON run.id = item.inference_run_id
-                 AND run.project_id = item.project_id
-                 AND run.status = 'complete'
-                 AND run.completed_at IS NOT NULL
+            ), completed_work AS (
+                SELECT EXISTS (
+                    SELECT 1 FROM population
+                    JOIN {self.schema}.classification_inference_batch_items item
+                      ON item.project_id = %s AND item.versioned_observation_id = population.id
+                     AND item.status = 'succeeded' AND item.completed_at IS NOT NULL
+                    JOIN {self.schema}.classification_inference_runs run
+                      ON run.id = item.inference_run_id AND run.project_id = item.project_id
+                     AND run.status = 'complete' AND run.completed_at IS NOT NULL
+                ) OR EXISTS (
+                    SELECT 1 FROM population
+                    JOIN {self.schema}.preset_ml_handoff_units unit
+                      ON unit.project_id = population.project_id AND unit.checkpoint_id::text = population.checkpoint_id
+                     AND unit.claim_group_id IS NOT NULL AND unit.status = 'complete' AND unit.observation_count > 0
+                    JOIN {self.schema}.classification_inference_runs run
+                      ON run.id = unit.inference_run_id AND run.project_id = unit.project_id
+                     AND run.status = 'complete' AND run.completed_at IS NOT NULL
+                ) AS exists
             ), artifact_coverage AS (
                 SELECT run.model_artifact_id,
                        count(DISTINCT population.id)::bigint AS covered_observation_count
@@ -141,7 +146,7 @@ class ProjectFinalizationRepository:
                  AND artifact.artifact_fingerprint IS NOT NULL
                  AND (run.oracle_artifact_fingerprint_sha256 IS NULL
                       OR run.oracle_artifact_fingerprint_sha256 = artifact.artifact_fingerprint)
-                WHERE EXISTS (
+                WHERE evidence.ml_claim_id IS NOT NULL OR EXISTS (
                     SELECT 1
                     FROM {self.schema}.classification_inference_batch_items item
                     WHERE item.project_id = run.project_id
@@ -158,14 +163,14 @@ class ProjectFinalizationRepository:
                 LIMIT 1
             )
             SELECT population_counts.*, evidence_counts.*,
-                   completed_item_counts.completed_item_count,
+                   completed_work.exists AS has_completed_work,
                    (SELECT count(*)::bigint FROM artifact_coverage)
                        AS eligible_model_source_count,
                    best_artifact.model_artifact_id,
                    coalesce(best_artifact.covered_observation_count, 0)::bigint
                        AS covered_observation_count
             FROM population_counts CROSS JOIN evidence_counts
-            CROSS JOIN completed_item_counts
+            CROSS JOIN completed_work
             LEFT JOIN best_artifact ON true""",
             (
                 project_id, list(FINALIZABLE_ASSET_KINDS), project_id,
@@ -175,10 +180,9 @@ class ProjectFinalizationRepository:
         row = cursor.fetchone()
         observation_count = int(row["observation_count"])
         evidence_count = int(row["evidence_count"])
-        completed_item_count = int(row["completed_item_count"])
         covered = int(row["covered_observation_count"])
         missing = max(0, observation_count - covered)
-        if evidence_count == 0 and completed_item_count == 0:
+        if evidence_count == 0 and not row["has_completed_work"]:
             status = "none"
             ready = True
             reason = "No ML evidence is recorded."
@@ -548,9 +552,9 @@ class ProjectFinalizationRepository:
                            'predicted_label_id', evidence.predicted_label_id,
                            'predicted_class_index', evidence.predicted_class_index,
                            'predicted_label_name', evidence.predicted_label_name,
-                           'confidence', evidence.confidence,
+                           'confidence', coalesce(evidence.ml_confidence_real::double precision, evidence.confidence),
                            'prototype_class_index', evidence.prototype_class_index,
-                           'prototype_similarity', evidence.prototype_similarity,
+                           'prototype_similarity', coalesce(evidence.ml_prototype_similarity_real::double precision, evidence.prototype_similarity),
                            'embedding_payload_ref', evidence.embedding_payload_ref,
                            'embedding_dtype', evidence.embedding_dtype,
                            'embedding_shape', evidence.embedding_shape,

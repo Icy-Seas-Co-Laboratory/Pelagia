@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -7,12 +8,14 @@ import pytest
 
 from Pelagia.config import CoreConfig
 from Pelagia.processing.codec_registry import image_codec_available
+from Pelagia.processing.roi_codec import ROI_IMAGE_FORMAT, ROI_MASK_FORMAT, pack_roi, roi_plane_format
 from Pelagia.services.scientific_array_io import (
     ArrayEncoding,
     ProjectArrayStoragePolicy,
     ScientificArrayIOError,
     StoredArray,
     read_array,
+    read_roi_pair,
     write_array,
     write_arrays,
 )
@@ -236,6 +239,7 @@ def test_policy_snapshots_project_settings_and_rejects_disabled_auxiliary_codec(
     resolved = ProjectArrayStoragePolicy.from_context(context, "project-1")
     assert resolved.frame.encoding == "jpg"
     assert resolved.mask.encoding == "zstd"
+    assert resolved.packed_roi
     assert resolved.for_role("profile").encoding == "zstd"
     assert ProjectArrayStoragePolicy.from_dict(resolved.as_dict()) == resolved
 
@@ -244,3 +248,24 @@ def test_policy_snapshots_project_settings_and_rejects_disabled_auxiliary_codec(
     context = SimpleNamespace(config=disabled, repository=Repository())
     with pytest.raises(ValueError, match="disabled"):
         ProjectArrayStoragePolicy.from_context(context, "project-1")
+
+
+def test_packed_roi_pair_round_trips_with_one_write_and_one_verified_read() -> None:
+    image = np.array([[16, 1024], [512, 4095]], dtype=np.uint16)
+    mask = np.array([[0, 255], [255, 0]], dtype=np.uint8)
+    store = BatchMemoryStore()
+    packed = pack_roi(image, mask)
+    stored = write_array(store, packed, policy=policy(), role="roi_pair")
+    roi = replace(stored, shape=image.shape, dtype=image.dtype.str, byte_count=image.nbytes,
+                  format=roi_plane_format(ROI_IMAGE_FORMAT, packed.dtype, image.dtype))
+    seg = replace(stored, shape=mask.shape, dtype=mask.dtype.str, byte_count=mask.nbytes,
+                  format=roi_plane_format(ROI_MASK_FORMAT, packed.dtype, mask.dtype))
+    actual_image, actual_mask = read_roi_pair(store, roi, seg)
+    np.testing.assert_array_equal(actual_image, image, strict=True)
+    np.testing.assert_array_equal(actual_mask, mask, strict=True)
+    assert store.calls == store.reads == 1
+    with pytest.raises(ScientificArrayIOError, match="decoded-byte admission limit"):
+        read_array(store, seg, max_decoded_bytes=mask.nbytes)
+    with pytest.raises(ScientificArrayIOError, match="do not share"):
+        read_roi_pair(store, roi, replace(seg, payload_ref="wrong"))
+    assert store.reads == 1

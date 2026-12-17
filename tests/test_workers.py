@@ -2261,7 +2261,7 @@ def test_roi_refinement_handler_uses_project_size_policy():
 
     assert result["refined_count"] == 1
     assert result["resolved_options"]["encoding"] is None
-    assert repo.refined_detections[0][0][1].roi_encoding == "jpg"
+    assert repo.refined_detections[0][0][1].roi_encoding == "zstd"
 
 
 def test_roi_refinement_handler_skips_candidate_without_roi_crop(monkeypatch):

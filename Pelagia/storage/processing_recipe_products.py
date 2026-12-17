@@ -20,6 +20,7 @@ from uuid import UUID, uuid5
 import numpy as np
 
 from ..domain import PipelineStage
+from ..processing.roi_codec import roi_plane_dtype, roi_plane_index
 from .postgres import PostgresRepository
 
 
@@ -157,9 +158,12 @@ def _descriptor(value: Mapping[str, Any], *, product_key: str) -> dict[str, Any]
             descriptor[key], name=f"products[{product_key}].descriptor.{key}",
             limit=2048 if key == "payload_ref" else 128,
         )
+    plane_index = roi_plane_index(descriptor["format"])
     expected_format = _FORMATS_BY_ENCODING.get(descriptor["encoding"])
-    if expected_format is None or descriptor["format"] != expected_format:
+    if plane_index is None and (expected_format is None or descriptor["format"] != expected_format):
         raise ValueError(f"products[{product_key}].descriptor format does not match its codec.")
+    if plane_index is not None and descriptor["encoding"] != "zstd":
+        raise ValueError(f"products[{product_key}].descriptor packed ROI plane must use zstd.")
     descriptor["shape"] = _shape(
         descriptor["shape"], name=f"products[{product_key}].descriptor.shape",
     )
@@ -176,6 +180,22 @@ def _descriptor(value: Mapping[str, Any], *, product_key: str) -> dict[str, Any]
     if supplied_dtype != dtype.str:
         raise ValueError(f"products[{product_key}].descriptor.dtype must use NumPy dtype.str form.")
     descriptor["dtype"] = dtype.str
+    if plane_index is not None:
+        expected_plane = 0 if product_key.endswith("/image") else 1 if product_key.endswith("/mask") else None
+        if expected_plane is None or plane_index != expected_plane or len(descriptor["shape"]) != 2:
+            raise ValueError(
+                f"products[{product_key}].descriptor packed ROI plane does not match its logical product."
+            )
+        try:
+            physical_dtype = roi_plane_dtype(descriptor["format"], dtype)
+        except ValueError as exc:
+            raise ValueError(
+                f"products[{product_key}].descriptor packed ROI plane dtype is invalid."
+            ) from exc
+        if physical_dtype.itemsize < dtype.itemsize:
+            raise ValueError(
+                f"products[{product_key}].descriptor packed ROI plane cannot represent its logical dtype."
+            )
     expected_bytes = int(dtype.itemsize * math.prod(descriptor["shape"]))
     if descriptor["byte_count"] != expected_bytes:
         raise ValueError(
@@ -200,7 +220,7 @@ def _descriptor(value: Mapping[str, Any], *, product_key: str) -> dict[str, Any]
 
 def _products(values: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     products: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    descriptors: dict[str, dict[str, Any]] = {}
     for value in values:
         item = _json_object(value, name="products")
         if set(item) != {"product_key", "role", "descriptor", "metadata"}:
@@ -208,18 +228,34 @@ def _products(values: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 "Each product must contain exactly product_key, role, descriptor, and metadata."
             )
         product_key = _bounded_text(item["product_key"], name="product_key", limit=512)
-        if product_key in seen:
+        if product_key in descriptors:
             raise ValueError("Product keys must be unique within a recipe work unit.")
-        seen.add(product_key)
         role = _bounded_text(item["role"], name="role", limit=128)
         if not isinstance(item["descriptor"], dict) or not isinstance(item["metadata"], dict):
             raise ValueError("Product descriptor and metadata must be JSON objects.")
+        descriptor = _descriptor(item["descriptor"], product_key=product_key)
+        descriptors[product_key] = descriptor
         products.append({
             "product_key": product_key,
             "role": role,
-            "descriptor": _descriptor(item["descriptor"], product_key=product_key),
+            "descriptor": descriptor,
             "metadata": item["metadata"],
         })
+    for key, descriptor in descriptors.items():
+        index = roi_plane_index(descriptor["format"])
+        if index is None:
+            continue
+        paired_key = f"{key.rsplit('/', 1)[0]}/{'mask' if index == 0 else 'image'}"
+        paired = descriptors.get(paired_key)
+        if (
+            paired is None
+            or roi_plane_index(paired["format"]) != 1 - index
+            or any(descriptor.get(field) != paired.get(field)
+                   for field in ("payload_ref", "sha256", "shape", "payload_byte_count"))
+            or roi_plane_dtype(descriptor["format"], descriptor["dtype"])
+            != roi_plane_dtype(paired["format"], paired["dtype"])
+        ):
+            raise ValueError(f"Packed recipe product {key!r} has no matching plane descriptor.")
     return sorted(products, key=lambda product: product["product_key"])
 
 

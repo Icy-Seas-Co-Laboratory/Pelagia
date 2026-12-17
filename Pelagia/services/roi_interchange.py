@@ -19,6 +19,7 @@ import uuid
 import zipfile
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -29,6 +30,8 @@ from oracle_data_contracts.datasets.transfer import import_dataset_export
 from ..processing.frame_codec import decode_array_payload, encode_array_payload
 from ..processing.frame_preprocess import as_grayscale_array
 from ..processing.frame_threshold import calculate_threshold_mask
+from ..processing.roi_codec import roi_plane_index
+from ..storage.preset_ml_result_spool import restore_raw_results
 from ..storage.review_collections import ReviewCollectionRepository
 from ..utils.serialization import json_ready
 
@@ -383,13 +386,34 @@ def _related_mask_assets(connection: sqlite3.Connection, item_id: str) -> list[s
         UNION SELECT mask_asset_id FROM mask_annotations WHERE item_id=?) ORDER BY asset.asset_id""",(item_id,item_id)).fetchall()
 
 
-def _decode(payload: bytes, encoding: str, shape: Any, dtype: str | None) -> np.ndarray:
+def _decode(
+    payload: bytes,
+    encoding: str,
+    shape: Any,
+    dtype: str | None,
+    format_name: str | None = None,
+) -> np.ndarray:
     if len(payload) > _MAX_PAYLOAD_BYTES:
         raise RoiInterchangeError("ROI payload exceeds the per-item admission limit.")
     return decode_array_payload(payload, {
-        "kvstore_encoding": encoding, "kvstore_format": encoding,
+        "kvstore_encoding": encoding, "kvstore_format": format_name or encoding,
         "shape": _json(shape, []), "dtype": dtype,
     })
+
+
+def _portable_payload(
+    payload: bytes,
+    encoding: str,
+    shape: Any,
+    dtype: str | None,
+    format_name: str | None,
+) -> tuple[bytes, str, str, np.ndarray]:
+    """Split a packed plane before placing it in a portable interchange archive."""
+    array = _decode(payload, encoding, shape, dtype, format_name)
+    if roi_plane_index(format_name) is None:
+        return payload, encoding, format_name or encoding, array
+    portable, portable_encoding, portable_format = encode_array_payload(array, "zstd")
+    return portable, portable_encoding, portable_format, array
 
 
 def _valid_mask(mask: np.ndarray, image: np.ndarray) -> np.ndarray:
@@ -1416,6 +1440,15 @@ def _validated_roi_export_rows(rows: Iterator[dict[str, Any]]) -> Iterator[dict[
         yield row
 
 
+def _restore_roi_export_evidence(rows, cursor, schema: str, project_id: str):
+    for group in batched(rows, 64):
+        restore_raw_results(
+            cursor, schema, project_id,
+            [evidence for row in group for evidence in row["evidence_history"]],
+        )
+        yield from group
+
+
 def _validated_source_export_rows(rows: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
     for row in rows:
         if row["payload_sha256"] != row["frozen_sha256"]:
@@ -1502,6 +1535,7 @@ def export_training_dataset(
                 coalesce(import_candidate.payload_ref,local_candidate.mask_payload_ref) AS candidate_mask_payload_ref,
                 import_candidate.payload_bytes AS candidate_mask_export_bytes,
                 coalesce(import_candidate.encoding,local_candidate.record->>'mask_encoding') AS candidate_mask_encoding,
+                coalesce(import_candidate.encoding,local_candidate.record->>'mask_format') AS candidate_mask_format,
                 coalesce(import_candidate.shape,local_candidate.record->'mask_shape',rois.mask_shape) AS candidate_mask_shape,
                 coalesce(import_candidate.dtype,local_candidate.record->>'mask_dtype',rois.mask_dtype) AS candidate_mask_dtype,
                 coalesce(import_candidate.payload_sha256,local_candidate.mask_payload_ref) AS candidate_mask_sha256
@@ -1528,25 +1562,36 @@ def export_training_dataset(
                     AND frozen.observation_id=membership.observation_id) history ON true
                 LEFT JOIN LATERAL ((SELECT to_jsonb(g) AS lineage FROM {repository.schema}.roi_interchange_generations g WHERE g.id=rois.import_generation_id AND g.project_id=rois.project_id) UNION ALL (SELECT jsonb_build_object('refinement_generation',to_jsonb(local),'processing_run',to_jsonb(run)) AS lineage FROM {repository.schema}.refinement_generations local LEFT JOIN {repository.schema}.processing_runs run ON run.id=local.processing_run_id AND run.project_id=local.project_id WHERE local.id=rois.generation_id AND local.project_id=rois.project_id) LIMIT 1) lineage ON true
                 WHERE membership.selection_id=%s AND membership.project_id=%s ORDER BY membership.position"""
-            with repository.connect() as connection, connection.cursor(name="roi_interchange_export_rows") as cursor:
+            with (repository.connect() as connection,
+                  connection.cursor(name="roi_interchange_export_rows") as cursor,
+                  connection.cursor() as archive_cursor):
                 cursor.execute(query,(selection_id,project_id))
+                rows = _restore_roi_export_evidence(
+                    _validated_roi_export_rows(cursor), archive_cursor, repository.schema, str(project_id),
+                )
                 for row, prefetched in _export_rows_with_payloads(
-                    _validated_roi_export_rows(cursor), hot_store, _roi_export_references, checkpoint,
+                    rows, hot_store, _roi_export_references, checkpoint,
                 ):
                     if checkpoint: checkpoint()
                     if row["source_import_id"] is not None:
                         source_import_ids.add(str(row["source_import_id"]))
                     frozen_payloads = row["payload_snapshot"]
-                    roi_payload=_export_payload(hot_store,prefetched,row["roi_payload_ref"])
-                    roi_array=_decode(roi_payload,str(row["roi_encoding"] or row["roi_format"]),row["roi_shape"] or [],row["roi_dtype"])
+                    retained_roi_payload = _export_payload(hot_store,prefetched,row["roi_payload_ref"])
+                    descriptors=frozen_payloads.get("recipe_product_descriptors") or {}
+                    expected_roi=_frozen_payload_sha(row["roi_payload_ref"],descriptors.get("roi"),role="ROI")
+                    if expected_roi != hashlib.sha256(retained_roi_payload).hexdigest():
+                        raise RoiInterchangeError(f"Observation {row['id']} ROI payload no longer matches its immutable descriptor.")
+                    roi_payload, roi_encoding, roi_format, roi_array = _portable_payload(
+                        retained_roi_payload,
+                        str(row["roi_encoding"] or row["roi_format"]),
+                        row["roi_shape"] or [],
+                        row["roi_dtype"],
+                        row["roi_format"],
+                    )
                     if roi_array.dtype.hasobject or roi_array.dtype.kind not in "biuf" or roi_array.ndim not in {2,3}:
                         raise RoiInterchangeError(f"Observation {row['id']} is not a valid numeric training image.")
                     roi_sha=hashlib.sha256(roi_payload).hexdigest(); image_asset_id=str(uuid.uuid5(uuid.UUID(dataset_id),"image:"+str(row["id"])))
-                    descriptors=frozen_payloads.get("recipe_product_descriptors") or {}
-                    expected_roi=_frozen_payload_sha(row["roi_payload_ref"],descriptors.get("roi"),role="ROI")
-                    if expected_roi != roi_sha:
-                        raise RoiInterchangeError(f"Observation {row['id']} ROI payload no longer matches its immutable descriptor.")
-                    output.execute("INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,original_filename,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",(image_asset_id,dataset_id,roi_sha,roi_payload,row["roi_encoding"] or row["roi_format"],None,json.dumps(row["roi_shape"] or []),row["roi_dtype"],(row["metadata"] or {}).get("source_filename"),json.dumps({"pelagia_observation_id":str(row["id"])}),datetime.now(UTC).isoformat()))
+                    output.execute("INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,original_filename,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",(image_asset_id,dataset_id,roi_sha,roi_payload,roi_encoding,None,json.dumps(list(roi_array.shape)),roi_array.dtype.str,(row["metadata"] or {}).get("source_filename"),json.dumps({"pelagia_observation_id":str(row["id"])}),datetime.now(UTC).isoformat()))
                     item_id=str(uuid.uuid5(uuid.UUID(dataset_id),"item:"+str(row["id"])))
                     if row["source_import_id"] is not None and row["source_item_id"] is not None:
                         source_item_remap[(str(row["source_import_id"]),str(row["source_item_id"]))]=item_id
@@ -1568,22 +1613,42 @@ def export_training_dataset(
                     else:
                         if not row["mask_payload_ref"]: raise RoiInterchangeError(f"Mask-refinement export requires a valid mask for observation {row['id']}.")
                         if not row["candidate_mask_payload_ref"]: raise RoiInterchangeError(f"Mask-refinement export requires a candidate mask for observation {row['id']}.")
-                        candidate_payload=_export_payload(hot_store,prefetched,row["candidate_mask_payload_ref"])
-                        candidate_array=_decode(candidate_payload,str(row["candidate_mask_encoding"] or "raw"),row["candidate_mask_shape"] or row["mask_shape"] or [],row["candidate_mask_dtype"] or row["mask_dtype"])
+                        retained_candidate_payload=_export_payload(hot_store,prefetched,row["candidate_mask_payload_ref"])
+                        candidate_array=_decode(
+                            retained_candidate_payload,
+                            str(row["candidate_mask_encoding"] or "raw"),
+                            row["candidate_mask_shape"] or row["mask_shape"] or [],
+                            row["candidate_mask_dtype"] or row["mask_dtype"],
+                            row["candidate_mask_format"],
+                        )
                         _valid_mask(candidate_array,roi_array)
-                        candidate_sha=hashlib.sha256(candidate_payload).hexdigest()
+                        candidate_sha=hashlib.sha256(retained_candidate_payload).hexdigest()
                         if row["candidate_mask_sha256"] and candidate_sha != row["candidate_mask_sha256"]:
                             raise RoiInterchangeError(f"Candidate mask checksum mismatch for observation {row['id']}.")
+                        candidate_payload, candidate_encoding, _candidate_format, candidate_array = _portable_payload(
+                            retained_candidate_payload,
+                            str(row["candidate_mask_encoding"] or "raw"),
+                            row["candidate_mask_shape"] or row["mask_shape"] or [],
+                            row["candidate_mask_dtype"] or row["mask_dtype"],
+                            row["candidate_mask_format"],
+                        )
+                        candidate_sha=hashlib.sha256(candidate_payload).hexdigest()
                         candidate_asset_id=str(uuid.uuid5(uuid.UUID(dataset_id),"candidate-mask:"+str(row["id"])))
-                        output.execute("INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,original_filename,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",(candidate_asset_id,dataset_id,candidate_sha,candidate_payload,row["candidate_mask_encoding"] or "raw",None,json.dumps(row["candidate_mask_shape"] or row["mask_shape"] or []),row["candidate_mask_dtype"] or row["mask_dtype"],None,json.dumps({"role":"candidate_mask"}),datetime.now(UTC).isoformat()))
-                        mask_payload=_export_payload(hot_store,prefetched,row["mask_payload_ref"])
+                        output.execute("INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,original_filename,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",(candidate_asset_id,dataset_id,candidate_sha,candidate_payload,candidate_encoding,None,json.dumps(list(candidate_array.shape)),candidate_array.dtype.str,None,json.dumps({"role":"candidate_mask"}),datetime.now(UTC).isoformat()))
+                        retained_mask_payload=_export_payload(hot_store,prefetched,row["mask_payload_ref"])
                         expected_mask=_frozen_payload_sha(row["mask_payload_ref"],descriptors.get("mask"),role="truth mask")
-                        if expected_mask != hashlib.sha256(mask_payload).hexdigest():
+                        if expected_mask != hashlib.sha256(retained_mask_payload).hexdigest():
                             raise RoiInterchangeError(f"Observation {row['id']} mask payload no longer matches its immutable descriptor.")
-                        mask_array=_decode(mask_payload,str(row["mask_encoding"] or row["mask_format"]),row["mask_shape"] or [],row["mask_dtype"])
+                        mask_payload, mask_encoding, _mask_format, mask_array = _portable_payload(
+                            retained_mask_payload,
+                            str(row["mask_encoding"] or row["mask_format"]),
+                            row["mask_shape"] or [],
+                            row["mask_dtype"],
+                            row["mask_format"],
+                        )
                         _valid_mask(mask_array,roi_array)
                         mask_asset_id=str(uuid.uuid5(uuid.UUID(dataset_id),"mask:"+str(row["id"])))
-                        output.execute("INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,original_filename,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",(mask_asset_id,dataset_id,hashlib.sha256(mask_payload).hexdigest(),mask_payload,row["mask_encoding"] or row["mask_format"],None,json.dumps(row["mask_shape"] or []),row["mask_dtype"],None,json.dumps({}),datetime.now(UTC).isoformat()))
+                        output.execute("INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,original_filename,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",(mask_asset_id,dataset_id,hashlib.sha256(mask_payload).hexdigest(),mask_payload,mask_encoding,None,json.dumps(list(mask_array.shape)),mask_array.dtype.str,None,json.dumps({}),datetime.now(UTC).isoformat()))
                         output.execute("INSERT INTO mask_refinement_items VALUES (?,?,?)",(item_id,image_asset_id,candidate_asset_id)); output.execute("INSERT INTO mask_annotations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",(str(uuid.uuid5(uuid.UUID(dataset_id),"mask-annotation:"+str(row["id"]))),item_id,mask_asset_id,datetime.now(UTC).isoformat(),"pelagia","frozen_selection",json.dumps({}),json.dumps({"source":"pelagia"}),"accepted",1,None,None))
                     row_metadata=row["metadata"] or {}
                     prior_recorded_geometry=row_metadata.get("recorded_pelagia_geometry")
@@ -1599,9 +1664,9 @@ def export_training_dataset(
                         or "recorded_pixels_unknown_frame"
                     )
                     record={"schema":"pelagia.roi-record.v1","source_observation_id":str(row["source_observation_id"]),"source_project_id":str(project_id),"oracle_item_id":item_id,"oracle_item_binding":_oracle_item_binding(output,item_id,task),"observation":json_ready({key:row[key] for key in row.keys() if key not in {"roi_payload_ref","mask_payload_ref","candidate_mask_export_bytes"}}),"recorded_geometry":{"coordinate_space":recorded_coordinate_space},"roi_payload_sha256":roi_sha,"frozen_annotation":row["annotation_snapshot"],"frozen_review":row["review_snapshot"],"frozen_tags":row["tag_assertion_snapshots"],"annotation_history":row["annotation_history"],"review_history":row["review_history"],"tag_history":row["tag_history"],"evidence_history":row["evidence_history"],"generation_lineage":row["generation_lineage"],"collection_memberships":row["collection_memberships"]}
-                    mask_roles=(("truth",row["mask_payload_ref"],row["mask_encoding"] or row["mask_format"],row["mask_shape"],row["mask_dtype"]),
-                                ("candidate",row["candidate_mask_payload_ref"],row["candidate_mask_encoding"],row["candidate_mask_shape"],row["candidate_mask_dtype"]))
-                    for role,retained_mask_ref,retained_encoding,retained_shape,retained_dtype in mask_roles:
+                    mask_roles=(("truth",row["mask_payload_ref"],row["mask_encoding"] or row["mask_format"],row["mask_format"],row["mask_shape"],row["mask_dtype"]),
+                                ("candidate",row["candidate_mask_payload_ref"],row["candidate_mask_encoding"],row["candidate_mask_format"],row["candidate_mask_shape"],row["candidate_mask_dtype"]))
+                    for role,retained_mask_ref,retained_encoding,retained_format,retained_shape,retained_dtype in mask_roles:
                         if not retained_mask_ref: continue
                         retained_mask_payload=_export_payload(hot_store,prefetched,retained_mask_ref)
                         retained_mask_id=f"{role}-mask:{row['source_observation_id']}"
@@ -1609,7 +1674,15 @@ def export_training_dataset(
                         role_descriptor=descriptors.get("mask") if role=="truth" else ({"sha256":row["candidate_mask_sha256"]} if row["candidate_mask_sha256"] else None)
                         if retained_mask_sha != _frozen_payload_sha(retained_mask_ref,role_descriptor,role=f"{role} mask"):
                             raise RoiInterchangeError(f"Observation {row['id']} {role} mask changed after selection freeze.")
-                        output.execute("INSERT OR IGNORE INTO pelagia_extension_payloads VALUES (?,?,?,?)",(retained_mask_id,retained_mask_sha,retained_mask_payload,json.dumps({"role":f"retained_{role}_mask","encoding":retained_encoding,"format":retained_encoding,"dtype":retained_dtype,"shape":retained_shape or []})))
+                        retained_mask_payload, retained_encoding, retained_format, retained_mask_array = _portable_payload(
+                            retained_mask_payload,
+                            str(retained_encoding or retained_format or "raw"),
+                            retained_shape or [],
+                            retained_dtype,
+                            retained_format,
+                        )
+                        retained_mask_sha=hashlib.sha256(retained_mask_payload).hexdigest()
+                        output.execute("INSERT OR IGNORE INTO pelagia_extension_payloads VALUES (?,?,?,?)",(retained_mask_id,retained_mask_sha,retained_mask_payload,json.dumps({"role":f"retained_{role}_mask","encoding":retained_encoding,"format":retained_format,"dtype":retained_mask_array.dtype.str,"shape":list(retained_mask_array.shape)})))
                         extension_payload_ids.add(retained_mask_id)
                         record[f"retained_{role}_mask_payload_id"]=retained_mask_id
                         record[f"retained_{role}_mask_sha256"]=retained_mask_sha

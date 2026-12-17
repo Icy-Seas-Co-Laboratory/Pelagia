@@ -63,6 +63,9 @@ test('project configuration stays global while Review selection and collection t
 	const lightPostprocessing = dialog.getByRole('region', { name: 'Postprocessing settings', exact: true });
 	await expect(lightPostprocessing.getByLabel('Projection dimensions', { exact: true })).toHaveValue('32');
 	await capture(page, 'project-configuration-postprocessing-light-1440x900');
+	await dialog.getByRole('button', { name: 'Storage codecs', exact: true }).click();
+	await expect(dialog.getByText(/Lossless Zstd level 1/)).toBeVisible();
+	await capture(page, 'project-configuration-storage-light-1440x900');
 	await dialog.getByRole('button', { name: 'Close project configuration', exact: true }).click();
 	await expect(dialog).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Project configuration', exact: true })).toBeFocused();
@@ -82,18 +85,21 @@ test('project configuration stays global while Review selection and collection t
 
 	await dialog.getByRole('button', { name: 'Storage codecs', exact: true }).click();
 	const storage = dialog.getByRole('region', { name: 'Storage codecs', exact: true });
-	await expect(storage.getByLabel('Large ROI cutoff', { exact: true })).toBeVisible();
+	await expect(storage.getByText(/Lossless Zstd level 1/)).toBeVisible();
+	for (const label of ['Small ROI codec', 'Large ROI codec', 'Large ROI cutoff', 'ROI quality', 'Mask codec']) {
+		await expect(storage.getByLabel(label, { exact: true })).toHaveCount(0);
+	}
 	await expect(storage.getByText(/System default|Project override/).first()).toBeVisible();
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await capture(page, 'project-configuration-storage-dark-1280x800');
-	await storage.getByLabel('Large ROI cutoff', { exact: true }).fill('4096');
+	await storage.getByLabel('Frame quality', { exact: true }).fill('93');
 	const saved = page.waitForRequest((request) => request.method() === 'PATCH'
 		&& new URL(request.url()).pathname.endsWith('/storage-settings')
-		&& request.postDataJSON()?.large_roi_min_pixels === 4096);
+		&& request.postDataJSON()?.frame_quality === 93);
 	await storage.getByRole('button', { name: 'Save overrides', exact: true }).click();
 	const request = await saved;
-	expect(request.postDataJSON()).toMatchObject({ large_roi_min_pixels: 4096 });
-	await expect(storage.getByRole('status')).toContainText('Storage policy saved for newly created products.');
+	expect(request.postDataJSON()).toEqual({ frame_encoding: await storage.getByLabel('Frame codec', { exact: true }).inputValue(), frame_quality: 93 });
+	await expect(storage.getByRole('status')).toContainText('Frame storage overrides saved.');
 
 	await dialog.getByRole('button', { name: 'Postprocessing', exact: true }).click();
 	const postprocessing = dialog.getByRole('region', { name: 'Postprocessing settings', exact: true });
@@ -119,19 +125,19 @@ test('project configuration stays global while Review selection and collection t
 	dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
 	const reopenedStorage = dialog.getByRole('region', { name: 'Storage codecs', exact: true });
-	await expect(reopenedStorage.getByLabel('Large ROI cutoff', { exact: true })).toHaveValue('4096');
-	await expect(reopenedStorage.getByLabel('Large ROI cutoff', { exact: true }).locator('xpath=..').getByText('Project override', { exact: true })).toBeVisible();
+	await expect(reopenedStorage.getByLabel('Frame quality', { exact: true })).toHaveValue('93');
+	await expect(reopenedStorage.getByLabel('Frame quality', { exact: true }).locator('xpath=..').getByText('Project override', { exact: true })).toBeVisible();
 	await page.setViewportSize({ width: 390, height: 820 });
 	await capture(page, 'project-configuration-storage-dark-390x820');
 	await expect(dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).resolves.toBe(true);
-	const [dialogBox, closeBox, cutoffBox] = await Promise.all([
+	const [dialogBox, closeBox, qualityBox] = await Promise.all([
 		dialog.boundingBox(),
 		dialog.getByRole('button', { name: 'Close project configuration', exact: true }).boundingBox(),
-		reopenedStorage.getByLabel('Large ROI cutoff', { exact: true }).boundingBox()
+		reopenedStorage.getByLabel('Frame quality', { exact: true }).boundingBox()
 	]);
-	if (!dialogBox || !closeBox || !cutoffBox) throw new Error('Project configuration geometry is unavailable.');
+	if (!dialogBox || !closeBox || !qualityBox) throw new Error('Project configuration geometry is unavailable.');
 	expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(dialogBox.x + dialogBox.width + 1);
-	expect(cutoffBox.x + cutoffBox.width).toBeLessThanOrEqual(dialogBox.x + dialogBox.width + 1);
+	expect(qualityBox.x + qualityBox.width).toBeLessThanOrEqual(dialogBox.x + dialogBox.width + 1);
 	await dialog.getByRole('button', { name: 'Postprocessing', exact: true }).click();
 	const narrowPostprocessing = dialog.getByRole('region', { name: 'Postprocessing settings', exact: true });
 	await expect(narrowPostprocessing.getByLabel('Projection dimensions', { exact: true })).toHaveValue('32');

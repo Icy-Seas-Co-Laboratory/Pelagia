@@ -14,7 +14,7 @@ from ..domain import DetectionRecord
 from ..processing.array_records import ArrayBackedDetectionRecord
 from ..processing.memory_recipe import InMemoryRecipeResult
 from ..storage.processing_recipe_products import ProcessingRecipeProductRepository
-from .scientific_array_io import StoredArray, read_array
+from .scientific_array_io import StoredArray, read_array, read_roi_pair
 
 
 class RecipeStageInputError(ValueError):
@@ -149,6 +149,10 @@ def _candidates(context: Any, project_id: str, products: Mapping[str, Mapping[st
         if key.startswith("candidate/") and key.endswith("/image")
     })
     binding = dict(checkpoint.get("input_binding") or {})
+    scoped = context.for_project(project_id) if hasattr(context, "for_project") else context
+    store = getattr(scoped, "hot_storage", None) or getattr(getattr(context, "repository", None), "hot_store", None)
+    if candidate_indexes and store is None:
+        raise RecipeStageInputError("Hot scientific array storage is unavailable.")
     for index in candidate_indexes:
         image = products.get(f"candidate/{index}/image")
         mask = products.get(f"candidate/{index}/mask")
@@ -179,7 +183,12 @@ def _candidates(context: Any, project_id: str, products: Mapping[str, Mapping[st
             "roi_payload": None, "mask_payload": None,
             "metadata": dict(metadata.get("record_metadata") or {}),
         })
-        record.transient_roi = _array(context, project_id, image, f"candidate {index} image")
-        record.transient_mask = _array(context, project_id, mask, f"candidate {index} mask")
+        try:
+            record.transient_roi, record.transient_mask = read_roi_pair(
+                store, StoredArray.from_dict(image["descriptor"]), StoredArray.from_dict(mask["descriptor"]),
+                trusted_metadata=True,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RecipeStageInputError(f"Reusable candidate {index} payloads are unavailable or invalid: {exc}") from exc
         result.append(record)
     return result

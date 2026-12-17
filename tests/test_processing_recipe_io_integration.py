@@ -14,6 +14,7 @@ import pytest
 import Pelagia.services.processing_recipe_io as recipe_io
 from Pelagia.domain import FrameRecord, PipelineStage
 from Pelagia.processing.frame_codec import encode_array_payload
+from Pelagia.processing.roi_codec import ROI_IMAGE_FORMAT, ROI_MASK_FORMAT
 from Pelagia.processing.memory_recipe import InMemoryCorrectionArtifacts, execute_in_memory_recipe
 from Pelagia.processing.detection_refinement import refinement_measurements
 from Pelagia.services.context import AppContext
@@ -263,7 +264,7 @@ def _checkpoint_count(repository, *, project_id: str, job_id: str) -> int:
         ).fetchone()["total"])
 
 
-def test_full_fenced_recipe_uses_default_jpg_images_and_zstd_masks(postgres_repo):
+def test_full_fenced_recipe_uses_packed_lossless_roi_pairs(postgres_repo):
     environment = _environment(postgres_repo, database_dtype="uint8")
     manifest = plan_frame_recipe(
         environment.context,
@@ -281,15 +282,25 @@ def test_full_fenced_recipe_uses_default_jpg_images_and_zstd_masks(postgres_repo
     assert manifest["source_binding"]["dtype"] == "|u1"
     assert manifest["input_binding"]["dtype"] == "uint8"
     assert manifest["storage_policy"]["frame"]["encoding"] == "jpg"
-    assert manifest["storage_policy"]["small_roi"]["encoding"] == "jpg"
-    assert manifest["storage_policy"]["large_roi"]["encoding"] == "jpg"
+    assert manifest["storage_policy"]["small_roi"]["encoding"] == "zstd"
+    assert manifest["storage_policy"]["large_roi"]["encoding"] == "zstd"
     assert manifest["storage_policy"]["mask"]["encoding"] == "zstd"
+    assert manifest["storage_policy"]["packed_roi"] is True
     assert products["preprocessed"]["descriptor"]["encoding"] == "jpg"
-    assert _products_with_role(checkpoint, "candidate_roi_image")[0]["descriptor"]["encoding"] == "jpg"
-    assert products["refined/0/image"]["descriptor"]["encoding"] == "jpg"
     assert products["threshold_mask"]["descriptor"]["encoding"] == "zstd"
-    assert _products_with_role(checkpoint, "candidate_roi_mask")[0]["descriptor"]["encoding"] == "zstd"
-    assert products["refined/0/mask"]["descriptor"]["encoding"] == "zstd"
+    pairs = (
+        (_products_with_role(checkpoint, "candidate_roi_image")[0],
+         _products_with_role(checkpoint, "candidate_roi_mask")[0]),
+        (products["refined/0/image"], products["refined/0/mask"]),
+    )
+    for image_product, mask_product in pairs:
+        image, mask = image_product["descriptor"], mask_product["descriptor"]
+        assert image["encoding"] == mask["encoding"] == "zstd"
+        assert image["payload_ref"] == mask["payload_ref"]
+        assert image["sha256"] == mask["sha256"]
+        assert image["payload_byte_count"] == mask["payload_byte_count"]
+        assert image["format"].split(":", 1)[0] == ROI_IMAGE_FORMAT
+        assert mask["format"].split(":", 1)[0] == ROI_MASK_FORMAT
     assert checkpoint["result_metadata"]["counts"]["recorded_detection_count"] == 1
     assert checkpoint["result_metadata"]["counts"]["refined_detection_count"] == 1
     assert environment.source_store.reads == 1
@@ -336,7 +347,7 @@ def test_png_policy_round_trips_every_image_product_exactly(postgres_repo):
             ),
             value,
         )
-        expected_encoding = "zstd" if product_key.endswith("mask") else "png"
+        expected_encoding = "zstd" if product_key.startswith(("candidate/", "refined/")) or product_key.endswith("mask") else "png"
         assert products[product_key]["descriptor"]["encoding"] == expected_encoding
     assert direct.candidates[0].frame_id == str(environment.frame["id"])
     assert direct.candidates[0].run_id == str(environment.frame["run_id"])
@@ -561,7 +572,7 @@ def test_execution_uses_frozen_policy_after_project_settings_change(postgres_rep
     products = _product_map(checkpoint)
 
     assert products["preprocessed"]["descriptor"]["encoding"] == "jpg"
-    assert _products_with_role(checkpoint, "candidate_roi_image")[0]["descriptor"]["encoding"] == "jpg"
+    assert _products_with_role(checkpoint, "candidate_roi_image")[0]["descriptor"]["encoding"] == "zstd"
     assert _products_with_role(checkpoint, "candidate_roi_mask")[0]["descriptor"]["encoding"] == "zstd"
     assert checkpoint["storage_policy"] == manifest["storage_policy"]
 

@@ -18,6 +18,11 @@ from oracle_data_contracts.inference_v2 import (
     decode_v2_inference_result_set,
     encode_v2_inference_request,
 )
+try:
+    from oracle_data_contracts.model_pca import MODEL_PCA_NPZ_MEDIA_TYPE, decode_model_pca_npz
+except ImportError:  # Older deployed contract packages support JSON PCA only.
+    MODEL_PCA_NPZ_MEDIA_TYPE = None
+    decode_model_pca_npz = None
 
 from ..config import OracleConfig
 from .detection_refinement import RoiRefinementInput, RoiRefinementPrediction
@@ -30,6 +35,8 @@ ORACLE_PROTOCOL_MAX_ITEMS = 1024
 _REQUEST_SUPPORTS_COMPRESSION_LEVEL = (
     "compresslevel" in inspect.signature(encode_v2_inference_request).parameters
 )
+_REQUEST_SUPPORTS_PACKED_EVIDENCE = "evidence_format" in inspect.signature(V2ResponseOptions).parameters
+_RESULT_SUPPORTS_PACKED_EVIDENCE = "unpack_packed" in inspect.signature(decode_v2_inference_result_set).parameters
 
 
 def oracle_image_admission_bytes(image: np.ndarray, metadata: dict[str, Any]) -> int:
@@ -82,6 +89,7 @@ class OracleInferenceResult:
     transport_request_id: str
     result: dict[str, Any]
     batch_parameters: dict[str, Any] = field(default_factory=dict)
+    packed_class_catalog: list[dict[str, Any]] | None = None
 
 
 def _detail(response: httpx.Response) -> str:
@@ -214,25 +222,29 @@ class OracleInferenceClient:
 
     def get_pca(self, model_ref: str, fingerprint: str) -> dict[str, Any] | None:
         """Read a sealed PCA basis without loading a resident inference model."""
-        return self._model_asset_json(model_ref, fingerprint, "pca", "pca_unavailable")
+        return self._model_asset(model_ref, fingerprint, "pca", "pca_unavailable")
 
     def get_model_labels(self, model_ref: str, fingerprint: str) -> dict[str, Any] | None:
         """Read the complete sealed label catalog, independently of predictions."""
-        result = self._model_asset_json(model_ref, fingerprint, "labels", "labels_unavailable")
+        result = self._model_asset(model_ref, fingerprint, "labels", "labels_unavailable")
         if result is not None and not isinstance(result.get("labels"), list):
             raise OracleInferenceError("Oracle returned an invalid model label catalog")
         return result
 
-    def _model_asset_json(self, model_ref: str, fingerprint: str, asset: str, unavailable: str) -> dict[str, Any] | None:
+    def _model_asset(self, model_ref: str, fingerprint: str, asset: str, unavailable: str) -> dict[str, Any] | None:
         url = f"/v2/inference/models/{quote(model_ref, safe='')}/{asset}"
+        headers = {"X-Artifact-Fingerprint": fingerprint}
+        if asset == "pca" and MODEL_PCA_NPZ_MEDIA_TYPE is not None:
+            headers["Accept"] = f"{MODEL_PCA_NPZ_MEDIA_TYPE}, application/json"
         attempts = self._retry_attempts() + 1
         failure: Exception | None = None
         status = 0
         body = b""
+        media_type = ""
         for attempt in range(attempts):
             try:
                 with self._http().stream(
-                    "GET", url, headers={"X-Artifact-Fingerprint": fingerprint},
+                    "GET", url, headers=headers,
                 ) as response:
                     status = response.status_code
                     if status == 503:
@@ -240,6 +252,7 @@ class OracleInferenceClient:
                             "Oracle Builder resident runtime is unavailable (503)"
                         )
                     else:
+                        media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                         bounded = bytearray()
                         for chunk in response.iter_bytes():
                             if len(bounded) + len(chunk) > 16 * 1024 * 1024:
@@ -260,7 +273,8 @@ class OracleInferenceClient:
                 )
             failure = None
 
-        detail = body.decode("utf-8", errors="replace").strip()[:1000] or "no detail supplied"
+        if status >= 400:
+            detail = body[:4000].decode("utf-8", errors="replace").strip()[:1000] or "no detail supplied"
         if status == 409:
             if _is_fingerprint_mismatch(body):
                 raise OracleFingerprintMismatchError(
@@ -277,10 +291,21 @@ class OracleInferenceClient:
             raise OracleUnavailableError(
                 f"Oracle Builder request failed ({status}): {detail}"
             )
-        try:
-            payload = json.loads(body)
-        except ValueError as exc:
-            raise OracleInferenceError("Oracle model asset response is not valid JSON") from exc
+        if status == 200 and asset == "pca" and media_type == MODEL_PCA_NPZ_MEDIA_TYPE and decode_model_pca_npz:
+            try:
+                metadata, arrays = decode_model_pca_npz(body)
+            except ValueError as exc:
+                raise OracleInferenceError("Oracle returned an invalid binary PCA basis") from exc
+            payload = {
+                **metadata, **arrays,
+                "explained_variance": arrays["explained_variance"].tolist(),
+                "explained_variance_ratio": arrays["explained_variance_ratio"].tolist(),
+            }
+        else:
+            try:
+                payload = json.loads(body)
+            except ValueError as exc:
+                raise OracleInferenceError("Oracle model asset response is not valid JSON") from exc
         if status == 404 and isinstance(payload, dict):
             detail = payload.get("detail", {})
             if isinstance(detail, dict) and detail.get("code") == unavailable:
@@ -367,6 +392,7 @@ class OracleInferenceClient:
         outputs: Iterable[str] | None = None,
         request_id: str | None = None,
         prepared_items: list[V2InferenceItem] | None = None,
+        retain_packed: bool = False,
     ) -> list[OracleInferenceResult]:
         """Submit bounded V2 frames and return rows in the original item order.
 
@@ -391,10 +417,16 @@ class OracleInferenceClient:
             ):
                 raise OracleRejectedError("Prepared inference items do not match the reserved request")
         fingerprint = fingerprint or str(self.get_model(model_ref)["fingerprint_sha256"])
-        options = V2ResponseOptions(
-            outputs=frozenset(outputs) if outputs is not None else None,
-            max_output_bytes=self._max_output_bytes(),
-        )
+        response_settings: dict[str, Any] = {
+            "outputs": frozenset(outputs) if outputs is not None else None,
+            "max_output_bytes": self._max_output_bytes(),
+        }
+        packed_requested = (task == "classification" and self.config.packed_classification_responses
+                            and _REQUEST_SUPPORTS_PACKED_EVIDENCE and _RESULT_SUPPORTS_PACKED_EVIDENCE)
+        if packed_requested:
+            response_settings["evidence_format"] = "packed_f32_v1"
+        options = V2ResponseOptions(**response_settings)
+        decode_options = {"unpack_packed": False} if retain_packed and packed_requested else {}
         pending = list(inputs)
         complete: list[OracleInferenceResult] = []
         while pending:
@@ -411,7 +443,7 @@ class OracleInferenceClient:
             def encoded_prefix(count: int) -> bytes:
                 with measure_phase("oracle_transport.request_encode"):
                     request = V2InferenceRequest(frame_request_id, task, candidates[:count], options)
-                    if prepared_items is not None and _REQUEST_SUPPORTS_COMPRESSION_LEVEL:
+                    if request_id is not None and _REQUEST_SUPPORTS_COMPRESSION_LEVEL:
                         return encode_v2_inference_request(request, compresslevel=1)
                     return encode_v2_inference_request(request)
 
@@ -445,7 +477,7 @@ class OracleInferenceClient:
             with measure_phase("oracle_transport.response_decode"):
                 try:
                     result_set = decode_v2_inference_result_set(
-                        response.content, max_payload_bytes=_MAX_RESPONSE_BYTES,
+                        response.content, max_payload_bytes=_MAX_RESPONSE_BYTES, **decode_options,
                     )
                 except (TypeError, ValueError) as exc:
                     raise OracleInferenceError("Oracle Builder returned an invalid V2 result") from exc
@@ -475,7 +507,16 @@ class OracleInferenceClient:
                 "resident_batch_item_count", "resident_batch_request_count",
                 "resident_scheduling", "batch_diagnostics",
             ) if key in parameters}
-            complete.extend(OracleInferenceResult(frame_request_id, indexed[item.item_id], batch_parameters) for item in selected)
+            catalogs = result_set.get("classification_class_catalogs") or {}
+            for item in selected:
+                row = indexed[item.item_id]
+                packed = (row.get("output") or {}).get("packed_classification")
+                catalog = None
+                if packed is not None:
+                    catalog = catalogs.get(packed.get("class_catalog_id")) if isinstance(packed, dict) else None
+                    if not isinstance(catalog, list):
+                        raise OracleInferenceError("Oracle Builder packed result is missing its class catalog")
+                complete.append(OracleInferenceResult(frame_request_id, row, batch_parameters, catalog))
         return complete
 
     def close(self) -> None:

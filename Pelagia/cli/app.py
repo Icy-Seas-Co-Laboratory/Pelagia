@@ -654,6 +654,23 @@ if typer is not None:
         finally:
             context.close()
 
+    @app.command("purge-project")
+    def purge_project_command(
+        project_id: uuid.UUID,
+        confirm_project_key: str = typer.Option(..., help="Exact key of the inactive project to delete."),
+        online: bool = typer.Option(False, "--online", help="Allow other projects to keep writing."),
+    ) -> None:
+        """Permanently delete an inactive project's PostgreSQL records."""
+        from ..storage.project_purge import purge_project
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            if context.repository is None:
+                raise RuntimeError("A PostgreSQL repository is required for project deletion.")
+            _echo_json(purge_project(context.repository, project_id, expected_key=confirm_project_key, online=online))
+        finally:
+            context.close()
+
     @app.command("export-project-snapshot")
     def export_project_snapshot_command(
         project_id: uuid.UUID,

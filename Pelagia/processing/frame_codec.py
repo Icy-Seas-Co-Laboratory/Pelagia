@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from .codec_registry import normalize_image_encoding
+from .roi_codec import decode_roi_plane, roi_plane_index
 
 
 DEFAULT_LOSSY_IMAGE_QUALITY = 90
@@ -59,6 +60,10 @@ def encode_array_payload(array: np.ndarray, encoding: object, *, quality: int | 
 
 
 def decode_array_payload(payload: bytes, metadata: dict[str, Any]) -> np.ndarray:
+    format_name = metadata.get("kvstore_format") or metadata.get("array_format")
+    if roi_plane_index(format_name) is not None:
+        return decode_roi_plane(payload, format_name, metadata["dtype"], metadata["shape"])
+
     encoding = str(
         metadata.get(
             "kvstore_encoding",

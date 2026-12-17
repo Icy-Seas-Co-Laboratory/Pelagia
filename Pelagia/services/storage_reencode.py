@@ -10,6 +10,10 @@ from typing import Any
 import numpy as np
 
 from ..processing.frame_codec import decode_array_payload, encode_array_payload
+from ..processing.roi_codec import (
+    ROI_IMAGE_FORMAT, ROI_MASK_FORMAT, decode_packed_roi, encode_packed_roi, pack_roi,
+    roi_plane_format, roi_plane_index,
+)
 from ..processing.thumbhash import compute_thumbhash
 from ..services.context import AppContext
 from ..workers.progress import JobProgressReporter
@@ -126,6 +130,10 @@ def _reencode_detection(
     old_mask = row.get("mask_payload")
     if old_roi is None and old_mask is None:
         return 0, 0, 0
+    if roi_plane_index(row.get("roi_format")) is not None:
+        # Older queued jobs must never convert a packed pair back to two objects.
+        return 0, 0, 0
+    packed = policy.get("packed_roi", False) and old_roi is not None and old_mask is not None
     marker = metadata.get("storage_reencode") or {}
     if (marker.get("fingerprint") == fingerprint
             and marker.get("roi_sha256") == (None if old_roi is None else hashlib.sha256(bytes(old_roi)).hexdigest())
@@ -133,7 +141,7 @@ def _reencode_detection(
         return 0, 0, 0
     if old_roi is None and row.get("mask_encoding") == policy["mask_encoding"]:
         return 0, 0, 0
-    if old_roi is not None and resource == "detection_candidate":
+    if not packed and old_roi is not None and resource == "detection_candidate":
         shape = row.get("roi_shape") or []
         pixels = int(shape[0] * shape[1]) if len(shape) >= 2 else None
         target = None if pixels is None else (
@@ -147,7 +155,22 @@ def _reencode_detection(
             return 0, 0, 0
     roi_payload, roi_encoding, roi_format = old_roi, row.get("roi_encoding"), row.get("roi_format")
     mask_payload, mask_encoding, mask_format = old_mask, row.get("mask_encoding"), row.get("mask_format")
-    if old_roi is not None:
+    if packed:
+        roi = _decode(old_roi, encoding=roi_encoding, format=roi_format,
+                      dtype=row.get("roi_dtype"), shape=row.get("roi_shape"))
+        mask = _decode(old_mask, encoding=mask_encoding, format=mask_format,
+                       dtype=row.get("mask_dtype"), shape=row.get("mask_shape"))
+        pair = pack_roi(roi, mask)
+        roi_payload = mask_payload = encode_packed_roi(pair)
+        restored = decode_packed_roi(roi_payload, pair.dtype, roi.shape)
+        for index, plane in enumerate((roi, mask)):
+            if restored[..., index].astype(plane.dtype).tobytes() != plane.tobytes():
+                raise ValueError("Lossless packed ROI re-encoding changed pixel values.")
+        roi_encoding = mask_encoding = "zstd"
+        roi_format = roi_plane_format(ROI_IMAGE_FORMAT, pair.dtype, roi.dtype)
+        mask_format = roi_plane_format(ROI_MASK_FORMAT, pair.dtype, mask.dtype)
+        pixels = roi.size
+    elif old_roi is not None:
         roi = _decode(old_roi, encoding=roi_encoding, format=roi_format,
                       dtype=row.get("roi_dtype"), shape=row.get("roi_shape"))
         pixels = int(roi.shape[0] * roi.shape[1])
@@ -156,7 +179,7 @@ def _reencode_detection(
         roi_payload, roi_encoding, roi_format = _encode_verified(
             roi, str(target), int(policy["roi_quality"]),
         )
-    if old_mask is not None:
+    if not packed and old_mask is not None:
         mask = _decode(old_mask, encoding=mask_encoding, format=mask_format,
                        dtype=row.get("mask_dtype"), shape=row.get("mask_shape"))
         mask_payload, mask_encoding, mask_format = _encode_verified(
@@ -183,6 +206,8 @@ def _reencode_detection(
         "quality": int(policy["roi_quality"]),
         "mask_encoding": mask_encoding,
     }
+    if packed:
+        metadata["roi_storage_layout"] = "roi_mask_packed_v1"
     updated = repository.update_storage_reencode_detection(
         project_id=project_id, resource=resource, resource_id=resource_id,
         row_version=str(row["row_version"]), roi_payload=roi_payload,
@@ -192,7 +217,7 @@ def _reencode_detection(
     if not updated:
         return 0, 0, 0
     before = len(old_roi or b"") + len(old_mask or b"")
-    after = len(roi_payload or b"") + len(mask_payload or b"")
+    after = len(roi_payload or b"") + (0 if packed else len(mask_payload or b""))
     return int(old_roi is not None) + int(old_mask is not None), before, after
 
 

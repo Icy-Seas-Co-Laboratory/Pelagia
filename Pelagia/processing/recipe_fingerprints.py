@@ -59,7 +59,7 @@ def processing_implementation_digest() -> str:
         "frame_correction.py", "frame_threshold.py", "mask_augmentation.py",
         "roi_assembly.py", "roi_filter.py", "roi_measurements.py",
         "detection_recording.py", "array_records.py", "frame_model.py",
-        "frame_codec.py", "codec_registry.py", "classification.py", "defaults.py",
+        "frame_codec.py", "roi_codec.py", "codec_registry.py", "classification.py", "defaults.py",
         "../domain.py", "../services/preset_recipe_execution.py",
         "../services/processing_recipe_io.py", "../services/scientific_array_io.py",
     )

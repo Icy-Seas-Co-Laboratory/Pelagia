@@ -164,12 +164,12 @@ def test_get_many_prefetched_bounds_requests_and_reports_input_indexes(monkeypat
     calls = []
     store = SkerryKVStore("http://skerry.test")
 
-    def get_many(objects, **_):
+    def batch_get(objects, **_):
         batch = list(objects)
         calls.append(batch)
-        return iter([key[:1].encode() for key, _ in batch])
+        yield from enumerate(key[:1].encode() for key, _ in batch)
 
-    monkeypatch.setattr(store, "get_many", get_many)
+    monkeypatch.setattr(store, "_batch_get", batch_get)
     results = list(store.get_many_prefetched(
         ((key, 3) for key in keys), request_max_items=2,
         request_max_bytes=5, max_concurrent_requests=2,
@@ -177,6 +177,25 @@ def test_get_many_prefetched_bounds_requests_and_reports_input_indexes(monkeypat
 
     assert sorted(results) == list(enumerate([key[:1].encode() for key in keys]))
     assert [len(batch) for batch in calls] == [1, 1, 1, 1, 1, 1]
+
+
+def test_get_many_prefetched_yields_before_the_batch_finishes(monkeypatch):
+    from contextlib import closing
+    from threading import Event
+
+    store = SkerryKVStore("http://skerry.test")
+    finish = Event()
+
+    def batch_get(objects, **_):
+        yield 1, b"b"
+        assert finish.wait(timeout=2), "prefetch buffered the entire response"
+        yield 0, b"a"
+
+    monkeypatch.setattr(store, "_batch_get", batch_get)
+    with closing(store.get_many_prefetched([("a" * 64, 1), ("b" * 64, 1)])) as payloads:
+        assert next(payloads) == (1, b"b")
+        finish.set()
+        assert list(payloads) == [(0, b"a")]
 
 
 def test_get_many_prefetched_rejects_unbounded_request_concurrency():

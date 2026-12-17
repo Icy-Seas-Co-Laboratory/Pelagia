@@ -14,7 +14,6 @@ if APIRouter is not None:
     from ..auth import require_project_write, scoped_project_id
     from ..schemas import OptionsResponse
     from ...domain import DetectionRecord, PipelineStage
-    from ...processing.detection_recording import choose_roi_encoding
     from ...processing.detection_refinement import RoiRefinementOptions, identity_refine_detections, refine_detections, refined_storage_candidate_detection_id
     from ...processing.frame_store import retrieve_frame
     from ...processing.heuristic_refinement import (
@@ -204,8 +203,7 @@ if APIRouter is not None:
                     else values["residual_padding"]
                 ),
             )
-            if options.encoding is not None:
-                validate_allowed_storage_encodings(context, options.encoding)
+            validate_allowed_storage_encodings(context, "zstd")
             return options
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -437,17 +435,7 @@ if APIRouter is not None:
             )
             storage = resolve_project_storage_settings(context, project_id)
             refined_records = [
-                result.as_detection_record(
-                    encoding=choose_roi_encoding(
-                        result.roi,
-                        encoding=options.encoding,
-                        small_roi_encoding=storage.small_roi_encoding,
-                        large_roi_encoding=storage.large_roi_encoding,
-                        large_roi_min_pixels=storage.large_roi_min_pixels,
-                    ),
-                    quality=storage.roi_quality,
-                    mask_encoding=storage.mask_encoding,
-                )
+                result.as_detection_record()
                 for result in results
             ]
         except OracleRejectedError as exc:

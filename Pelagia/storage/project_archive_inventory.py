@@ -55,6 +55,7 @@ _TABLE_RULES = (
         "preferred_refinement_revisions",
         "preset_ml_handoff_requests",
         "preset_ml_handoff_units",
+        "preset_ml_result_chunks",
         "preset_ml_handoffs",
         "processing_job_dispatches",
         "processing_jobs",

@@ -67,11 +67,13 @@ def test_verification_reports_missing_and_size_conflicts_without_cross_project_r
     project, generation = _completed_generation(postgres_repo)
     products = RefinementGenerationRepository(postgres_repo)
     [output] = products.list_outputs(generation["id"], project_id=project)
+    [seed] = products.get_input_rows(generation["id"], project_id=project, job_id=generation["job_id"])
+    assert output["roi_payload_ref"] == output["mask_payload_ref"]
     original = postgres_repo.hot_store
     guarded = _ReadOnlyStore(
         original,
         missing={output["roi_payload_ref"]},
-        replacements={str(output["mask_payload_ref"]): b"mismatch"},
+        replacements={str(seed["mask_payload_ref"]): b"mismatch"},
     )
     store = guarded
     batch_requests = []
@@ -96,7 +98,7 @@ def test_verification_reports_missing_and_size_conflicts_without_cross_project_r
     )
     statuses = {item["reference"]: item["status"] for item in report["payloads"]}
     assert statuses[output["roi_payload_ref"]] == "missing"
-    assert statuses[output["mask_payload_ref"]] == "size_conflict"
+    assert statuses[seed["mask_payload_ref"]] == "size_conflict"
     assert report["missing_count"] >= 1
     assert report["size_conflict_count"] >= 1
     assert guarded.write_attempts == 0

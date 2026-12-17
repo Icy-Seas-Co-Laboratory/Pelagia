@@ -848,8 +848,8 @@ test('scientific Review workbench account administration and advanced project op
 	await createForm.getByLabel('Description').fill('Advanced scientific context');
 	await createForm.getByLabel('Frame encoding', { exact: true }).selectOption('png');
 	await createForm.getByLabel('Frame quality', { exact: true }).fill('93');
-	await createForm.getByLabel('Large ROI cutoff (px²)', { exact: true }).fill('64000');
-	await createForm.getByLabel('Mask encoding', { exact: true }).selectOption('zstd');
+	await expect(createForm.getByText(/ROI storage is managed by the server/)).toBeVisible();
+	await expect(createForm.getByLabel('Mask encoding', { exact: true })).toHaveCount(0);
 	await capture(page, 'advanced-project-dark-390x820');
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await setTheme(page, 'light');
@@ -862,7 +862,7 @@ test('scientific Review workbench account administration and advanced project op
 	expect(body.project.description).toBe('Advanced scientific context');
 	expect(body.project.metadata.instrument).toBe('microscopy fixture');
 	expect(body.project.settings.storage.frame).toEqual({ encoding: 'png', quality: 93 });
-	expect(body.project.settings.storage.roi).toEqual({ large_min_pixels: 64000, mask_encoding: 'zstd' });
+	expect(body.project.settings.storage.roi).toBeUndefined();
 	await expect(page).toHaveURL(`/projects/${body.project.project_key}`);
 	await page.reload();
 	await expect(page.getByLabel('Active project')).toHaveValue(body.project.project_key);

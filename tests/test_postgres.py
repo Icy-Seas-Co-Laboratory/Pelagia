@@ -250,6 +250,33 @@ def test_detection_insert_publishes_bounded_skerry_batches_before_sql():
     assert first[1][23] is None
 
 
+def test_detection_insert_publishes_one_payload_for_a_packed_roi_pair():
+    class BatchStore(_MemoryBlobStore):
+        def __init__(self):
+            super().__init__()
+            self.batches = []
+
+        def put_many(self, payloads):
+            self.batches.append(list(payloads))
+            return [self.put_store(payload) for payload in payloads]
+
+    repository = object.__new__(PostgresRepository)
+    repository.schema = "pelagia_unit"
+    repository.hot_store = BatchStore()
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
+    record = _unit_detection(0)
+    record.roi_payload = record.mask_payload = b"packed"
+    record.roi_format = "zstd_roi_image_v1"
+    record.mask_format = "zstd_roi_mask_v1"
+    cursor = _DetectionInsertCursor()
+
+    repository._insert_detection_rows(cursor, "run-1", [record], returning="none")
+
+    assert repository.hot_store.batches == [[b"packed"]]
+    parameters = cursor.executions[0][1][0]
+    assert parameters[23] == parameters[24]
+
+
 def test_detection_insert_does_not_publish_sql_after_failed_blob_batch():
     class FailedStore:
         def put_many(self, payloads):
@@ -603,6 +630,8 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0079_project_archive_locations",
             "0080_ml_claim_rotation",
             "0081_ml_checkpoint_lookup_statistics",
+            "0082_preset_ml_claim_results",
+            "0083_preset_ml_compact_evidence",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered

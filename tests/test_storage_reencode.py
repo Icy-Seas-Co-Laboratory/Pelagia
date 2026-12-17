@@ -9,7 +9,7 @@ import pytest
 
 from Pelagia.config import CoreConfig
 from Pelagia.processing.frame_codec import decode_array_payload, encode_array_payload
-from Pelagia.services.storage_reencode import _encode_verified, reencode_project_storage
+from Pelagia.services.storage_reencode import _encode_verified, _reencode_detection, reencode_project_storage
 
 
 class _BlobStore:
@@ -99,6 +99,27 @@ def _roi_row(row_id, array, created_at, *, project_id="project-1"):
         "mask_encoding": "raw", "mask_format": "raw_ndarray_c_order",
         "mask_dtype": "uint8", "mask_shape": list(mask.shape), "metadata": {},
     }
+
+
+def test_packed_reencode_preserves_existing_planes_and_skips_retry():
+    image = np.array([[11, 600], [700, 2048]], dtype=np.uint16)
+    row = _roi_row("a", image, datetime.now(timezone.utc))
+    repository = _Repository({"detection_candidate": {"a": row}}, {})
+    arguments = dict(
+        project_id="project-1", resource="detection_candidate", resource_id="a",
+        policy={"packed_roi": True, "large_roi_min_pixels": 1000, "roi_quality": 75},
+        fingerprint="policy", job_id="job",
+    )
+    rewritten, before, after = _reencode_detection(repository, **arguments)
+    assert (rewritten, before, after) == (2, image.nbytes + image.size, len(row["roi_payload"]))
+    assert row["roi_payload"] == row["mask_payload"]
+    for field, expected in (("roi", image), ("mask", np.full(image.shape, 255, dtype=np.uint8))):
+        actual = decode_array_payload(row[f"{field}_payload"], {
+            "kvstore_format": row[f"{field}_format"],
+            "dtype": row[f"{field}_dtype"], "shape": row[f"{field}_shape"],
+        })
+        np.testing.assert_array_equal(actual, expected, strict=True)
+    assert _reencode_detection(repository, **arguments) == (0, 0, 0)
 
 
 def test_project_storage_reencode_applies_cutoff_and_keeps_project_scope():

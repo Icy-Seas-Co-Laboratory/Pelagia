@@ -5,6 +5,7 @@ from time import monotonic
 from typing import Any
 
 from ..processing.codec_registry import STORAGE_ENCODINGS, normalize_image_encoding
+from ..processing.roi_codec import ROI_ZSTD_LEVEL
 
 
 ROI_STORAGE_ENCODINGS = STORAGE_ENCODINGS
@@ -84,6 +85,9 @@ class ProjectStorageSettings:
         return {
             "frame": {"encoding": self.frame_encoding, "quality": self.frame_quality},
             "roi": {
+                "storage_layout": "roi_mask_packed_v1",
+                "zstd_level": ROI_ZSTD_LEVEL,
+                "legacy_codec_options_deprecated": True,
                 "small_encoding": self.small_roi_encoding,
                 "large_encoding": self.large_roi_encoding,
                 "large_min_pixels": self.large_roi_min_pixels,

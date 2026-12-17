@@ -2,6 +2,19 @@
 
 Owner-approved direction. The [durable array I/O checkpoint](0007-durable-array-io-and-compatibility.md) implements shared kernels, compatibility adapters and fenced frame work units; the broader scheduling and lifecycle gates below remain open.
 
+## ROI storage amendment · December 17, 2026
+
+New native candidate and refined ROIs store intensity and mask as channels 0
+and 1 of one lossless height × width × 2 array compressed with Zstd level 1.
+Logical descriptors share the SkerryKV reference while retaining each plane's
+shape and dtype. Level 1 gave the best speed and size balance in the paired
+benchmark. Separate ROI codecs, quality settings, and size tiers are deprecated.
+Frame codec choices, external interchange payload provenance, and the read
+contracts for previously stored products continue to apply. Previously frozen
+jobs retain their selected policy when retried.
+
+The remaining decision below records the original codec plan.
+
 ## Decision
 
 Use a generalized worker runtime to execute versioned processing recipes over

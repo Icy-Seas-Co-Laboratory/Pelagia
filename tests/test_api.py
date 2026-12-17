@@ -1387,9 +1387,9 @@ def test_project_datastore_update_queues_saved_policy_with_management_scope():
     assert queued[0]["project_id"] == "project-2"
     assert queued[0]["policy"] == {
         "frame_encoding": "jpg", "frame_quality": 75,
-        "small_roi_encoding": "jpg", "large_roi_encoding": "jpg",
+        "small_roi_encoding": "zstd", "large_roi_encoding": "zstd",
         "large_roi_min_pixels": 1000, "roi_quality": 75,
-        "mask_encoding": "zstd",
+        "mask_encoding": "zstd", "packed_roi": True,
     }
     assert client.get("/projects/other/storage-reencode", headers=admin_headers).json()["job"]["id"] == "storage-job-1"
     assert client.post("/jobs", headers=editor_headers, json={
@@ -3201,7 +3201,7 @@ def test_api_roi_refinement_rejects_missing_crop_even_with_expansion(monkeypatch
     assert loaded == []
 
 
-def test_api_roi_refinement_uses_project_size_policy_without_override():
+def test_api_roi_refinement_stores_packed_image_and_mask():
     client, _, _ = make_client()
 
     response = client.post(
@@ -3218,7 +3218,10 @@ def test_api_roi_refinement_uses_project_size_policy_without_override():
     body = response.json()
     assert body["stored_count"] == 1
     assert body["resolved_options"]["encoding"] is None
-    assert body["refined_detections"][0]["roi_encoding"] == "jpg"
+    [refined] = body["refined_detections"]
+    assert refined["roi_encoding"] == refined["mask_encoding"] == "zstd"
+    assert refined["roi_format"] == "zstd_roi_image_v1"
+    assert refined["mask_format"] == "zstd_roi_mask_v1"
 
 
 def test_api_queue_roi_refinement_job():

@@ -82,6 +82,36 @@ def _request_manifest(request: httpx.Request) -> dict[str, object]:
         return json.loads(np.asarray(archive["manifest"], dtype=np.uint8).tobytes().decode())
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_classification_negotiates_packed_evidence_and_accepts_legacy_response(enabled):
+    fingerprint = "a" * 64
+    probabilities = {"classes": [{"class_index": 0, "label_name": "A", "probability": 0.75}]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        manifest = _request_manifest(request)
+        assert (manifest["response_options"].get("evidence_format") == "packed_f32_v1") is enabled
+        item = manifest["items"][0]
+        row = {
+            "status": "ok", "request_id": manifest["request_id"], "item_id": item["item_id"],
+            "model": {"artifact_id": "artifact-1", "artifact_fingerprint": fingerprint, "task": "classification"},
+            "output": {
+                "schema_name": "oracle_builder.inference.v2.image_output", "schema_version": "1.0.0",
+                "type": "image_analysis", "model_task": "classification", "class_probabilities": probabilities,
+                "primary_decision": {"class_index": 0}, "embedding": None, "embedding_normalized": None,
+                "knn": None, "prototype_similarity": None, "secondary_heads": None, "cluster_evidence": None,
+                "diagnostics": None,
+            },
+        }
+        return httpx.Response(200, content=_response_payload([row], {}))
+
+    client = _client(handler)
+    client.config.packed_classification_responses = enabled
+    [reply] = client.predict_batch("artifact-1", [
+        OracleInferenceItem("roi", "one", {"image": np.ones((2, 2), dtype=np.uint8)}),
+    ], fingerprint=fingerprint)
+    assert reply.result["output"]["class_probabilities"] == probabilities
+
+
 def test_v2_predict_uses_pinned_artifact_and_correlates_out_of_order_rows():
     seen: dict[str, object] = {}
     fingerprint = "a" * 64

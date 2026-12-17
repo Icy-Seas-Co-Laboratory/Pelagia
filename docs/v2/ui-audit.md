@@ -715,14 +715,15 @@ work unlocks refinement. Legacy candidate-only workflows remain compatible.
 [ADR 0003](decisions/0003-generalized-worker-and-codec-policy.md) records the
 approved direction: generalized recipe workers reuse existing durable work-unit
 machinery, retain bounded intermediates in memory between operations, and keep
-stage provenance/persistence independent of worker boundaries. Default frames
-and ROIs to JPG, binary masks to Zstandard; PNG image storage is a user choice.
-JPG processing equivalence is an explicit application assumption. Retiring
-size-dependent codecs, shared-format refinement, removal of forced lossless/raw
-image policies, and the worker migration are **outstanding**, not implemented or
-tested by this decision. Earlier prototype behavior above is superseded as a
-design direction. Small codec/workflow checks precede further large-file runs;
-scientific/storage policy changes require discussion with the owner.
+stage provenance and persistence independent of worker boundaries. The
+December 17 storage amendment packs new native ROI images and masks into one
+lossless Zstd object. Backend tests cover separate image and mask preview
+responses, historical payload reads, and portable interchange exports. Project
+configuration displays the packed policy read-only, and project creation and
+configuration submit frame codec overrides only. Live Playwright coverage
+verified saving frame overrides and creating a project, with storage views
+inspected at desktop and narrow widths in light and dark themes. The broader
+worker migration and large-workload validation remain open.
 
 
 ## Shift-click range selection
@@ -2221,3 +2222,13 @@ Chromium exercised live UUID lookup and off-page navigation with the isolated
 Review imagery, and used an offline archive fixture to check breadcrumbs and
 the 390px dark layout. PostgreSQL/SQLite tests cover authorized scope and
 catalog rebuilding after the archive volume goes offline.
+
+### Review observation query deadlines
+
+Observation pages apply a two-second database deadline. Contour-area sorting
+selects page IDs before loading annotation and model projections. A timed-out
+area query may return matches from a window of 2,048 candidate IDs, with a
+separate 900 ms deadline. Review labels this limited result and lets the user
+refine the filters or scope. An approximate page has no continuation cursor.
+A search that exhausts its budget without a usable page gets a timeout message.
+Page counts and method suggestions use 600 ms budgets on the first page.

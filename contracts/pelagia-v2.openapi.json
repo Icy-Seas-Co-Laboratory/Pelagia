@@ -7202,15 +7202,23 @@
           "count_status": {
             "enum": [
               "exact",
-              "at_least"
+              "at_least",
+              "unknown"
             ],
             "title": "Count Status",
             "type": "string"
           },
           "matching_count": {
-            "minimum": 0.0,
-            "title": "Matching Count",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matching Count"
           },
           "methods": {
             "items": {
@@ -7236,6 +7244,16 @@
             },
             "title": "Observations",
             "type": "array"
+          },
+          "results_status": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "partial",
+              "timed_out"
+            ],
+            "title": "Results Status",
+            "type": "string"
           }
         },
         "required": [

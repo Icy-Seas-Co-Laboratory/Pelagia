@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..utils.serialization import json_ready
+from .preset_ml_result_spool import checkpoint_evidence_sql
 from .processing_recipe_products import RECIPE_JOB_STAGE
 
 REUSE_CONTRACT = "pelagia-recipe-analysis-reuse-v1"
@@ -296,34 +297,31 @@ class RecipeStageReuseRepository:
         generation_id: str, inference_run_id: str,
     ) -> bool:
         """Verify exact inference coverage without trusting a run status flag."""
+        coverage = checkpoint_evidence_sql(
+            self.schema, project="checkpoint.project_id", checkpoint="checkpoint.id", run="inference.id",
+        )
         cursor.execute(
             f"""SELECT count(*)::bigint AS frame_count,
-                       bool_and(marker.eligible AND marker.generation_id=%s AND (
-                         (marker.observation_count=0 AND coverage.zero_markers=1) OR
-                         (marker.observation_count>0
-                          AND coverage.succeeded=marker.observation_count
-                          AND coverage.evidence_count=marker.observation_count)
-                       )) AS complete
+                       bool_and(marker.eligible AND marker.generation_id=%s AND CASE
+                         WHEN marker.observation_count>0 THEN results.evidence_count=marker.observation_count
+                         ELSE EXISTS (
+                           SELECT 1 FROM {self.schema}.preset_ml_handoff_units unit
+                           WHERE unit.project_id=checkpoint.project_id AND unit.checkpoint_id=checkpoint.id
+                             AND unit.inference_run_id=inference.id AND unit.status='complete'
+                             AND unit.observation_count=0
+                         ) OR EXISTS (
+                           SELECT 1 FROM {self.schema}.classification_inference_batches batch
+                           WHERE batch.project_id=checkpoint.project_id AND batch.recipe_checkpoint_id=checkpoint.id
+                             AND batch.inference_run_id=inference.id AND batch.status='complete'
+                             AND NOT EXISTS (SELECT 1 FROM {self.schema}.classification_inference_batch_items item
+                                             WHERE item.batch_id=batch.id)
+                         )
+                       END) AS complete
                 FROM {self.schema}.processing_recipe_checkpoints checkpoint
+                CROSS JOIN (SELECT %s::uuid AS id) inference
                 JOIN {self.schema}.recipe_observation_projection_checkpoints marker
                   ON marker.checkpoint_id=checkpoint.id AND marker.project_id=checkpoint.project_id
-                LEFT JOIN LATERAL (
-                  SELECT count(DISTINCT item.versioned_observation_id)
-                           FILTER (WHERE item.status='succeeded')::bigint AS succeeded,
-                         count(DISTINCT evidence.versioned_observation_id)::bigint AS evidence_count,
-                         count(DISTINCT batch.id)
-                           FILTER (WHERE batch.status='complete' AND item.id IS NULL)::bigint
-                           AS zero_markers
-                  FROM {self.schema}.classification_inference_batches batch
-                  LEFT JOIN {self.schema}.classification_inference_batch_items item
-                    ON item.batch_id=batch.id
-                  LEFT JOIN {self.schema}.classification_evidence evidence
-                    ON evidence.inference_run_id=item.inference_run_id
-                   AND evidence.versioned_observation_id=item.versioned_observation_id
-                  WHERE batch.project_id=checkpoint.project_id
-                    AND batch.recipe_checkpoint_id=checkpoint.id
-                    AND batch.inference_run_id=%s
-                ) coverage ON true
+                CROSS JOIN LATERAL ({coverage}) results
                 WHERE checkpoint.project_id=%s AND checkpoint.job_id=%s""",
             (generation_id, inference_run_id, project_id, producer_job_id),
         )

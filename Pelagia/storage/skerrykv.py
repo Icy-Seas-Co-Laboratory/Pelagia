@@ -10,7 +10,8 @@ import threading
 import time
 from contextlib import closing, contextmanager
 from collections.abc import Iterable, Iterator
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
+from queue import SimpleQueue
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
@@ -426,7 +427,7 @@ class SkerryKVStore:
         self, objects: Iterable[tuple[str, int | None]], *, request_max_items: int = 64,
         request_max_bytes: int = 8 * 1024 * 1024, max_concurrent_requests: int = 4,
     ) -> Iterator[tuple[int, bytes | None]]:
-        """Yield immutable payloads as bounded batch requests finish.
+        """Yield immutable payloads as frames arrive on bounded batch requests.
 
         Result indexes refer to the caller's input sequence.  The store-wide
         semaphore limits concurrent prefetch requests across work units while
@@ -438,53 +439,81 @@ class SkerryKVStore:
             objects, max_items=request_max_items, max_bytes=request_max_bytes,
         ))
 
-        def fetch(batch: list[tuple[str, int | None]]) -> list[bytes | None]:
+        cancelled = threading.Event()
+        ready: SimpleQueue[tuple[int, bytes | None] | Future[None]] = SimpleQueue()
+
+        def fetch(batch: list[tuple[str, int | None]], offset: int) -> None:
             expected_bytes = sum(
-                _PREFETCH_MAX_INFLIGHT_BYTES if size is None else size
-                for _, size in batch
+                _PREFETCH_MAX_INFLIGHT_BYTES if size is None else size for _, size in batch
             )
             reservation = min(expected_bytes, _PREFETCH_MAX_INFLIGHT_BYTES)
             with self._prefetch_condition:
-                while self._prefetch_inflight_bytes + reservation > _PREFETCH_MAX_INFLIGHT_BYTES:
-                    self._prefetch_condition.wait()
+                self._prefetch_condition.wait_for(
+                    lambda: cancelled.is_set()
+                    or self._prefetch_inflight_bytes + reservation <= _PREFETCH_MAX_INFLIGHT_BYTES
+                )
+                if cancelled.is_set():
+                    return
                 self._prefetch_inflight_bytes += reservation
             try:
-                with self._prefetch_read_slots:
-                    return list(self.get_many(batch))
+                with self._prefetch_read_slots, closing(
+                    self._read_objects(batch, retain=True, unordered=True)
+                ) as results:
+                    if cancelled.is_set():
+                        return
+                    for index, payload in results:
+                        if cancelled.is_set():
+                            break
+                        ready.put((offset + index, payload))
             finally:
                 with self._prefetch_condition:
                     self._prefetch_inflight_bytes -= reservation
                     self._prefetch_condition.notify_all()
 
         offset = 0
-        pending: dict[Any, int] = {}
+        active = 0
+        exhausted = False
         with ThreadPoolExecutor(max_workers=max_concurrent_requests, thread_name_prefix="skerry-prefetch") as pool:
-            while True:
-                while len(pending) < max_concurrent_requests:
-                    try:
-                        batch = next(batches)
-                    except StopIteration:
-                        break
-                    pending[pool.submit(fetch, batch)] = offset
-                    offset += len(batch)
-                if not pending:
-                    return
-                completed, _ = wait(pending, return_when=FIRST_COMPLETED)
-                for future in completed:
-                    start = pending.pop(future)
-                    for index, payload in enumerate(future.result(), start=start):
-                        yield index, payload
+            try:
+                while active or not exhausted:
+                    while not exhausted and active < max_concurrent_requests:
+                        batch = next(batches, None)
+                        if batch is None:
+                            exhausted = True
+                            break
+                        future = pool.submit(fetch, batch, offset)
+                        future.add_done_callback(ready.put)
+                        active += 1
+                        offset += len(batch)
+                    if active:
+                        result = ready.get()
+                        if isinstance(result, Future):
+                            result.result()
+                            active -= 1
+                        else:
+                            yield result
+            finally:
+                with self._prefetch_condition:
+                    cancelled.set()
+                    self._prefetch_condition.notify_all()
 
     def _read_objects(
         self, objects: Iterable[tuple[str, int | None]], *, retain: bool, allow_size_mismatch: bool = False,
-    ) -> Iterator[int | bytes | None]:
+        unordered: bool = False,
+    ) -> Iterator[int | bytes | None | tuple[int, bytes | None]]:
         batch_supported = True
+        offset = 0
         for batch in self._read_batches(objects):
+            start = offset
+            offset += len(batch)
             first_size = batch[0][1]
             if batch_supported and first_size is not None and first_size <= self.batch_max_bytes:
                 try:
                     with closing(self._batch_get(batch, retain=retain)) as results:
-                        if retain:
+                        if unordered:
+                            for index, payload in results:
+                                yield start + index, payload
+                        elif retain:
                             indexed = dict(results)
                             yield from (indexed[index] for index in range(len(batch)))
                         else:
@@ -498,18 +527,18 @@ class SkerryKVStore:
                     if exc.status_code not in {404, 405, 501}:
                         raise
                     batch_supported = False
-            for key, expected in batch:
+            for index, (key, expected) in enumerate(batch, start=start):
                 try:
                     payload = self.get_store(key)
                 except KeyError:
                     if not retain:
                         raise
-                    yield None
+                    yield (index, None) if unordered else None
                     continue
                 if expected is not None and len(payload) != expected and not allow_size_mismatch:
                     raise SkerryKVError(f"SkerryKV object {key} has an unexpected payload size.")
                 if retain:
-                    yield payload
+                    yield (index, payload) if unordered else payload
                 else:
                     yield len(payload)
 

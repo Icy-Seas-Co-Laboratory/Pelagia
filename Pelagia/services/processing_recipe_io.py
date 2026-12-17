@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 import numpy as np
@@ -12,6 +13,7 @@ from ..processing.memory_recipe import InMemoryCorrectionArtifacts, execute_in_m
 from ..processing.detection_refinement import refinement_measurements
 from ..processing.codec_registry import normalize_image_encoding
 from ..processing.frame_codec import decode_array_payload
+from ..processing.roi_codec import ROI_IMAGE_FORMAT, ROI_MASK_FORMAT, pack_roi, roi_plane_format
 from ..storage.processing_recipe_products import ProcessingRecipeProductRepository
 from .scientific_array_io import DEFAULT_MAX_PAYLOAD_BYTES, ProjectArrayStoragePolicy, ScientificArrayIOError, StoredArray, read_array, write_arrays
 from .processing_presets import normalize_preset_settings
@@ -244,7 +246,7 @@ def _stage_products(
     canonical_roi_payload_max_bytes: int = 32 * 1024 * 1024,
 ) -> list[dict[str, Any]]:
     output: list[dict[str, Any] | None] = []
-    pending: list[tuple[int, np.ndarray, str, int | None]] = []
+    pending: list[tuple[tuple[int, ...], np.ndarray, str, int | None, tuple[np.ndarray, np.ndarray] | None]] = []
     if canonical_roi_payload_max_bytes < 0:
         raise ProcessingRecipeIOError("Canonical ROI payload budget cannot be negative.")
 
@@ -260,8 +262,58 @@ def _stage_products(
                            "descriptor": dict(retained["descriptor"]),
                            "metadata": dict(retained["metadata"])})
             return
-        pending.append((len(output), value, array_role, canonical_roi_index))
+        pending.append(((len(output),), value, array_role, canonical_roi_index, None))
         output.append({"product_key": key, "role": role, "descriptor": None, "metadata": _json_object(metadata, key)})
+
+    def add_roi_pair(
+        key: str,
+        image: np.ndarray,
+        mask: np.ndarray,
+        image_role: str,
+        mask_role: str,
+        metadata: Mapping[str, Any],
+        *,
+        canonical_roi_index: int | None = None,
+    ) -> None:
+        """Stage a matched ROI/mask pair as one physical payload when enabled.
+
+        Product rows remain independently addressable logical views.  Their
+        descriptors share the physical object's identity while retaining the
+        plane's two-dimensional dtype and shape.
+        """
+        image_key, mask_key = f"{key}/image", f"{key}/mask"
+        retained_image = (reused_products or {}).get(image_key)
+        retained_mask = (reused_products or {}).get(mask_key)
+        if (retained_image is None) != (retained_mask is None):
+            raise ProcessingRecipeIOError(
+                f"Reusable ROI pair {key!r} has only one retained plane."
+            )
+        if retained_image is not None and retained_mask is not None:
+            if retained_image["role"] != image_role or retained_mask["role"] != mask_role:
+                raise ProcessingRecipeIOError("Reused product has a different scientific role.")
+            output.extend((
+                {"product_key": image_key, "role": image_role,
+                 "descriptor": dict(retained_image["descriptor"]), "metadata": dict(retained_image["metadata"])},
+                {"product_key": mask_key, "role": mask_role,
+                 "descriptor": dict(retained_mask["descriptor"]), "metadata": dict(retained_mask["metadata"])},
+            ))
+            return
+        if not policy.packed_roi:
+            add(image_key, image_role, image, "roi", metadata,
+                canonical_roi_index=canonical_roi_index)
+            add(mask_key, mask_role, mask, "mask", metadata)
+            return
+        image_index, mask_index = len(output), len(output) + 1
+        output.extend((
+            {"product_key": image_key, "role": image_role, "descriptor": None,
+             "metadata": _json_object(metadata, image_key)},
+            {"product_key": mask_key, "role": mask_role, "descriptor": None,
+             "metadata": _json_object(metadata, mask_key)},
+        ))
+        pending.append((
+            (image_index, mask_index), image, "roi_pair", canonical_roi_index,
+            (np.asarray(image), np.asarray(mask)),
+        ))
     origin = result.effective_preprocessing.get("origin_in_source_pixels")
     stage_metadata = {"stage": "preprocessing", "origin_in_source_pixels": origin}
     add("preprocessed", "preprocessed_frame", result.preprocessed, "frame", stage_metadata)
@@ -272,28 +324,31 @@ def _stage_products(
     for candidate in result.candidates:
         key = f"candidate/{candidate.roi_index}"
         geometry = _candidate_metadata(candidate)
-        add(f"{key}/image", "candidate_roi_image", candidate.transient_roi, "roi", geometry)
-        add(f"{key}/mask", "candidate_roi_mask", candidate.transient_mask, "mask", geometry)
+        add_roi_pair(
+            key, candidate.transient_roi, candidate.transient_mask,
+            "candidate_roi_image", "candidate_roi_mask", geometry,
+        )
     for index, refinement in enumerate(result.refinements):
         seed = refinement.candidate_detection.id
         key = f"refined/{index}"
         metadata = {**refinement_measurements(refinement), "method": refinement.method, "seed_id": None if seed is None else str(seed), "seed_roi_index": int(refinement.candidate_detection.roi_index), "frame_id": str(refinement.candidate_detection.frame_id), "coordinate_origin": "frame", "refinement_metadata": dict(refinement.metadata or {})}
-        add(
-            f"{key}/image", "refined_roi_image", refinement.roi, "roi", metadata,
+        add_roi_pair(
+            key, refinement.roi, refinement.refined_mask,
+            "refined_roi_image", "refined_roi_mask", metadata,
             canonical_roi_index=index,
         )
-        add(f"{key}/mask", "refined_roi_mask", refinement.refined_mask, "mask", metadata)
     pending_iterator = iter(pending)
     retained_bytes = 0
 
     def retain_encoded(descriptor: StoredArray, payload: bytes) -> None:
         nonlocal retained_bytes
         try:
-            _product_index, _value, _array_role, roi_index = next(pending_iterator)
+            _product_indexes, _value, _array_role, roi_index, _logical_planes = next(pending_iterator)
         except StopIteration as exc:  # Defensive against a nonconforming writer callback.
             raise ProcessingRecipeIOError("Scientific product storage acknowledged too many payloads.") from exc
         if (
             canonical_roi_payloads is not None and roi_index is not None
+            and _array_role != "roi_pair"
             and len(payload) <= canonical_roi_payload_max_bytes
             and retained_bytes + len(payload) <= canonical_roi_payload_max_bytes
         ):
@@ -302,15 +357,30 @@ def _stage_products(
 
     descriptors = write_arrays(
         store,
-        ((value, array_role) for _index, value, array_role, _roi_index in pending),
+        ((pack_roi(*planes) if planes is not None else value, array_role)
+         for _indexes, value, array_role, _roi_index, planes in pending),
         policy=policy,
         checkpoint=checkpoint,
         on_encoded=retain_encoded,
     )
     if len(descriptors) != len(pending):  # Defensive: preserve positional product identity.
         raise ProcessingRecipeIOError("Scientific product storage returned an incorrect descriptor batch.")
-    for (index, _value, _array_role, _roi_index), descriptor in zip(pending, descriptors, strict=True):
-        product = output[index]
+    for (indexes, _value, array_role, _roi_index, logical_planes), descriptor in zip(pending, descriptors, strict=True):
+        if array_role == "roi_pair":
+            image_product, mask_product = (output[index] for index in indexes)
+            assert image_product is not None and mask_product is not None
+            assert logical_planes is not None
+            image, mask = logical_planes
+            image_product["descriptor"] = replace(
+                descriptor, format=roi_plane_format(ROI_IMAGE_FORMAT, descriptor.dtype, image.dtype),
+                dtype=image.dtype.str, shape=tuple(image.shape), byte_count=image.nbytes,
+            ).as_dict()
+            mask_product["descriptor"] = replace(
+                descriptor, format=roi_plane_format(ROI_MASK_FORMAT, descriptor.dtype, mask.dtype),
+                dtype=mask.dtype.str, shape=tuple(mask.shape), byte_count=mask.nbytes,
+            ).as_dict()
+            continue
+        product = output[indexes[0]]
         assert product is not None
         product["descriptor"] = descriptor.as_dict()
     return [product for product in output if product is not None]

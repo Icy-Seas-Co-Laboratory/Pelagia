@@ -9,6 +9,7 @@ import pytest
 from Pelagia.config import CoreConfig
 from Pelagia.domain import FrameRecord
 from Pelagia.processing.frame_codec import encode_array_payload
+from Pelagia.processing.roi_codec import ROI_IMAGE_FORMAT, ROI_MASK_FORMAT
 from Pelagia.services.processing_recipe_io import ProcessingRecipeIOError, _stage_products, plan_frame_recipe
 from Pelagia.services.scientific_array_io import ArrayEncoding, ProjectArrayStoragePolicy, read_array
 
@@ -154,6 +155,11 @@ def test_stage_products_batches_new_scientific_products_without_changing_product
     np.testing.assert_array_equal(
         read_array(store, products[0]["descriptor"]), result.preprocessed,
     )
+    legacy_image = products[-2]["descriptor"]
+    legacy_mask = products[-1]["descriptor"]
+    assert legacy_image["payload_ref"] != legacy_mask["payload_ref"]
+    assert legacy_image["format"] == "png"
+    assert legacy_mask["format"] == "zstd_ndarray_c_order"
     assert set(canonical_roi_payloads) == {0}
 
     omitted = {}
@@ -162,3 +168,64 @@ def test_stage_products_batches_new_scientific_products_without_changing_product
         canonical_roi_payload_max_bytes=0,
     )
     assert omitted == {}
+
+
+def test_stage_products_share_one_lossless_packed_roi_object(monkeypatch) -> None:
+    class BatchStore:
+        def __init__(self):
+            self.payloads = {}
+
+        def put_many(self, payloads):
+            result = []
+            for payload in payloads:
+                reference = f"product-{len(self.payloads)}"
+                self.payloads[reference] = bytes(payload)
+                result.append(reference)
+            return result
+
+        def get_store(self, reference):
+            return self.payloads[reference]
+
+    policy = ProjectArrayStoragePolicy(
+        project_id="project-1",
+        frame=ArrayEncoding("png"),
+        small_roi=ArrayEncoding("zstd"),
+        large_roi=ArrayEncoding("zstd"),
+        large_roi_min_pixels=100,
+        mask=ArrayEncoding("zstd"),
+        auxiliary=ArrayEncoding("zstd"),
+        packed_roi=True,
+    )
+    image = np.full((2, 3), 5, dtype=np.uint16)
+    mask = np.array([[0, 255, 0], [255, 255, 0]], dtype=np.uint8)
+    refinement = SimpleNamespace(
+        candidate_detection=SimpleNamespace(id="seed", roi_index=0, frame_id="frame"),
+        method="fixture", metadata={}, roi=image, refined_mask=mask,
+    )
+    monkeypatch.setattr(
+        "Pelagia.services.processing_recipe_io.refinement_measurements", lambda _value: {},
+    )
+    result = SimpleNamespace(
+        effective_preprocessing={"origin_in_source_pixels": [0, 0]},
+        preprocessed=np.full((4, 4), 9, dtype=np.uint8), threshold_mask=None,
+        augmented_mask=None, candidates=[], refinements=[refinement],
+    )
+    store = BatchStore()
+    products = {
+        product["product_key"]: product
+        for product in _stage_products(store, result, policy, checkpoint=None)
+    }
+    image_descriptor = products["refined/0/image"]["descriptor"]
+    mask_descriptor = products["refined/0/mask"]["descriptor"]
+
+    assert image_descriptor["payload_ref"] == mask_descriptor["payload_ref"]
+    assert image_descriptor["sha256"] == mask_descriptor["sha256"]
+    assert image_descriptor["payload_byte_count"] == mask_descriptor["payload_byte_count"]
+    assert image_descriptor["format"] == ROI_IMAGE_FORMAT
+    assert mask_descriptor["format"] == f"{ROI_MASK_FORMAT}:{image.dtype.str}"
+    assert image_descriptor["dtype"] == image.dtype.str
+    assert image_descriptor["shape"] == list(image.shape)
+    assert mask_descriptor["dtype"] == mask.dtype.str
+    assert mask_descriptor["shape"] == list(mask.shape)
+    np.testing.assert_array_equal(read_array(store, image_descriptor), image)
+    np.testing.assert_array_equal(read_array(store, mask_descriptor), mask)

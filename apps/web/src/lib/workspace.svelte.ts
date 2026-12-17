@@ -8,10 +8,7 @@ export type ConnectionState = 'unknown' | 'available' | 'incompatible' | 'unavai
 export type Theme = 'system' | 'light' | 'dark';
 export type TextSize = 'small' | 'medium' | 'large';
 export type WorkspaceUser = { id: string; username: string; display_name: string | null; is_admin: boolean };
-export type StoragePolicyOptions = {
-	frame_encoding?: string; frame_quality?: number; small_roi_encoding?: string;
-	large_roi_encoding?: string; large_roi_min_pixels?: number; roi_quality?: number; mask_encoding?: string;
-};
+export type StoragePolicyOptions = { frame_encoding?: string; frame_quality?: number };
 export type ProjectCreationOptions = { description?: string; metadata?: Record<string, unknown>; storage_settings?: StoragePolicyOptions };
 
 export type Workspace = ReturnType<typeof createWorkspace>;

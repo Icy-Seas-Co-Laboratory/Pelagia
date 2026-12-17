@@ -549,7 +549,12 @@ def test_export_import_reexport_preserves_semantic_graph_and_all_payloads(
             f"""SELECT item.source_observation_id,item.observation_id,
                        item.source_candidate_mask_asset_id,
                        observation.project_id,observation.asset_id,observation.frame_id,
-                       observation.acquisition_run_id,observation.mask_payload_ref
+                           observation.acquisition_run_id,observation.roi_payload_ref,
+                           observation.roi_encoding,observation.roi_format,
+                           observation.roi_dtype,observation.roi_shape,
+                           observation.mask_payload_ref,
+                           observation.mask_encoding,observation.mask_format,
+                           observation.mask_dtype,observation.mask_shape
                 FROM {roi_repository.schema}.roi_interchange_items item
                 JOIN {roi_repository.schema}.versioned_refined_rois observation
                   ON observation.id=item.observation_id AND observation.project_id=item.project_id
@@ -566,11 +571,31 @@ def test_export_import_reexport_preserves_semantic_graph_and_all_payloads(
             for row in restored.values()
         )
         assert restored[external_a_id]["mask_payload_ref"] is None
+        native_roi_ref = restored[native_id]["roi_payload_ref"]
+        assert native_roi_ref is not None
+        from Pelagia.processing.frame_codec import decode_array_payload
+        restored_roi = decode_array_payload(
+            bytes(roi_repository.hot_store.get_store(native_roi_ref)),
+            {
+                "kvstore_encoding": restored[native_id]["roi_encoding"],
+                "kvstore_format": restored[native_id]["roi_format"],
+                "dtype": restored[native_id]["roi_dtype"],
+                "shape": restored[native_id]["roi_shape"],
+            },
+        )
+        np.testing.assert_array_equal(restored_roi, [[3, 5], [7, 9]])
         native_mask_ref = restored[native_id]["mask_payload_ref"]
         assert native_mask_ref is not None
-        assert _sha256(bytes(roi_repository.hot_store.get_store(native_mask_ref))) == _sha256(
-            native_truth_mask
+        restored_mask = decode_array_payload(
+            bytes(roi_repository.hot_store.get_store(native_mask_ref)),
+            {
+                "kvstore_encoding": restored[native_id]["mask_encoding"],
+                "kvstore_format": restored[native_id]["mask_format"],
+                "dtype": restored[native_id]["mask_dtype"],
+                "shape": restored[native_id]["mask_shape"],
+            },
         )
+        np.testing.assert_array_equal(restored_mask, np.full((2, 2), 255, dtype=np.uint8))
         candidate_source_id = restored[native_id]["source_candidate_mask_asset_id"]
         assert candidate_source_id is not None
         cursor.execute(
@@ -706,7 +731,6 @@ def test_export_import_reexport_preserves_semantic_graph_and_all_payloads(
         assert str(sentinel) in semantic_text
 
     expected_payload_hashes = {
-        _sha256(native_roi), _sha256(native_truth_mask),
         _sha256(native_candidate_mask),
         _sha256(native_graph["embedding"]),
         _sha256(external["unknown_blob_payload"]),

@@ -696,6 +696,15 @@ def test_ml_checkpoint_claim_configuration(monkeypatch):
         CoreConfig.load(local_config_path=None)
 
 
+def test_oracle_packed_classification_responses_configuration(monkeypatch, tmp_path):
+    assert CoreConfig.load(local_config_path=None, use_env=False).oracle.packed_classification_responses
+    config_path = tmp_path / "oracle.toml"
+    config_path.write_text("[oracle]\npacked_classification_responses = false\n", encoding="utf-8")
+    assert not CoreConfig.load(local_config_path=config_path, use_env=False).oracle.packed_classification_responses
+    monkeypatch.setenv("PELAGIA_ORACLE_PACKED_CLASSIFICATION_RESPONSES", "true")
+    assert CoreConfig.load(local_config_path=config_path).oracle.packed_classification_responses
+
+
 def test_core_config_reads_dedicated_project_storage(tmp_path):
     project_id = "a1234567-89ab-4cde-8f01-23456789abcd"
     config_path = tmp_path / "pelagia.toml"

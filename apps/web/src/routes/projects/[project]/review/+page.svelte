@@ -59,6 +59,7 @@
 	let pageSize = $state<100 | 250>(100);
 	let matchingCount = $state<number | null>(null);
 	let countStatus = $state('unknown');
+	let resultsStatus = $state<string>('complete');
 	let sortDirection = $state<'asc' | 'desc'>('asc');
 	let randomSeed = $state(0);
 	let plots = $state<PlotDefinition[]>([{ id: 'primary', x: 'area_px2', y: 'perimeter_px', xTransform: 'linear', yTransform: 'linear', bounds: null }]);
@@ -671,14 +672,19 @@
 		selectionAnchor = null;
 		observations = [];
 		nextCursor = null;
+		resultsStatus = 'complete';
 		try {
 			const result = await client.queryObservations(requested, signal);
 			if (signal.aborted) return;
 			observations = result.observations;
 			if (!requested.cursor) methods = result.methods;
 			nextCursor = result.next_cursor;
-			const summary = result as typeof result & { matching_count?: number | null; count_status?: string };
-			matchingCount = summary.matching_count ?? null; countStatus = summary.count_status ?? 'unknown';
+			const summary = result;
+			resultsStatus = summary.results_status ?? 'complete';
+			if (!requested.cursor || summary.matching_count != null) {
+				matchingCount = summary.matching_count ?? null;
+				countStatus = summary.count_status ?? 'unknown';
+			}
 			selectedObservationId = observations.find((item) => item.id === requestedFocus)?.id ?? requestedFocus ?? observations[0]?.id ?? null;
 		} catch (caught) {
 			if (!signal.aborted) error = message(caught);
@@ -1006,7 +1012,7 @@
 
 			<div class="gallery-region" class:plot-view={viewMode === 'plot'} aria-label="Observation results">
 				<div class="gallery-toolbar">
-					<div class="results-summary"><h2>{sourceName ?? (generationId ? 'Generation ROIs' : runId ? 'Run ROIs' : population === 'production' ? 'Production ROIs' : 'ROIs')}</h2><span class:preferred={generationKind === 'Preferred generation'} class="status">{generationKind}</span> <span role="status">· {matchingCount === null ? 'Count pending' : `${matchingCount.toLocaleString()}${countStatus === 'exact' ? '' : '+'} matching ROIs`}</span></div>
+					<div class="results-summary"><h2>{sourceName ?? (generationId ? 'Generation ROIs' : runId ? 'Run ROIs' : population === 'production' ? 'Production ROIs' : 'ROIs')}</h2><span class:preferred={generationKind === 'Preferred generation'} class="status">{generationKind}</span> <span role="status">· {matchingCount === null ? 'Count unavailable' : `${matchingCount.toLocaleString()}${countStatus === 'exact' ? '' : '+'} matching ROIs`}</span></div>
 					<div class="toolbar-group toolbar-layout"><div class="view-toggle" aria-label="Review view">{#each views as [mode, label] (mode)}<button type="button" aria-pressed={viewMode === mode} onclick={() => setViewMode(mode)}>{label}</button>{/each}</div>{#if viewMode !== 'table'}<OrderControl options={orderOptions} sort={sortOrder} direction={sortDirection} onchange={changeSort} />{/if}<button type="button" aria-label="Shuffle matching ROIs" title="Random order across all matching ROIs" onclick={() => { randomSeed = Math.floor(Math.random() * 2147483647); changeSort('random', 'asc'); }}>⤨</button>{#if sortOrder === 'random'}<label class="random-seed">Seed<input aria-label="Random seed" type="number" min="0" max="2147483647" step="1" bind:value={randomSeed} /></label>{/if}</div>
 					<div class="toolbar-group toolbar-actions">
 						<button type="button" disabled={loading || matchingSelectionBusy || Boolean(error) || !querySettled} title="Create an exact server-side selection from every current match." onclick={() => void selectAllMatching()}>{matchingSelectionBusy ? 'Selecting…' : 'Select all matching'}{matchingCount === null ? '' : ` (${matchingCount.toLocaleString()}${countStatus === 'exact' ? '' : '+'})`}</button>
@@ -1022,10 +1028,17 @@
 				{#if plotVisited}
 					<div hidden={viewMode !== 'plot'} class="plot-strip"><PlotFilters {modelSources} {analysisProducts} {analysisProductId} {lifecycleState} {finalizationStatus} onanalysis={chooseAnalysis} bind:clusterFilter client={workspace.client} signal={workspace.signal} {scope} geometry={geometryRanges} active={viewMode === 'plot'} refresh={plotRevision} bind:plots onfocus={focusObservation} /></div>
 				{/if}
+				{#if resultsStatus === 'partial'}
+					<p class="notice" role="status">Showing a limited area search. Narrow the scope or add a filter to get a complete page.</p>
+				{/if}
 				{#if error}
 					<p class="notice error" role="alert">{error}</p>
+				{:else if resultsStatus === 'timed_out'}
+					<p class="notice" role="status">This search exceeded the time limit. Narrow the scope or add a filter.</p>
 				{:else if loading}
 					<p class="notice" role="status">Loading observations…</p>
+				{:else if observations.length === 0 && resultsStatus === 'partial'}
+					<p class="empty">No matches in the area range checked.</p>
 				{:else if observations.length === 0}
 					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' || activeAnalysis || geometryRanges.length || plots.some((plot) => plot.bounds) ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : population === 'production' ? 'No production-preferred observations in this scope. Choose All completed retained results to inspect completed historical generations.' : 'No completed retained observations in this scope.'}</p>
 				{/if}

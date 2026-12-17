@@ -155,12 +155,12 @@ class ProcessingReadinessRepository:
                           OR run.oracle_artifact_fingerprint_sha256=artifact.artifact_fingerprint)
                     WHERE (population.model_ref IS NULL OR artifact.artifact_id=population.model_ref)
                       AND (population.fingerprint IS NULL OR artifact.artifact_fingerprint=population.fingerprint)
-                      AND EXISTS (
+                      AND (evidence.ml_claim_id IS NOT NULL OR EXISTS (
                           SELECT 1 FROM {self.schema}.classification_inference_batch_items item
                           WHERE item.project_id=evidence.project_id
                             AND item.inference_run_id=evidence.inference_run_id
                             AND item.versioned_observation_id=evidence.versioned_observation_id
-                            AND item.status='succeeded' AND item.completed_at IS NOT NULL)
+                            AND item.status='succeeded' AND item.completed_at IS NOT NULL))
                     GROUP BY population.asset_id, artifact.id
                 ) SELECT requested.asset_id, coalesce(totals.observation_count,0) AS observation_count,
                          coalesce(best.completed_observation_count,0) AS completed_observation_count,

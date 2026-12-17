@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from math import prod
 from typing import Literal, Mapping
 from uuid import UUID
 
@@ -16,6 +15,7 @@ else:
     from ...storage.blob_store import project_hot_store
     from ...storage.refinement_generations import RefinementGenerationRepository
     from ...services.scientific_array_io import ScientificArrayIOError, read_array
+    from ...processing.frame_codec import decode_array_payload
     from ..auth import require_project_read
     from ._common import get_repository
     from ._images import preview_image
@@ -31,6 +31,7 @@ else:
 
     def _array_from_output(output: dict, kind: Literal["roi", "mask"], store) -> np.ndarray:
         prefix = "roi" if kind == "roi" else "mask"
+        store = getattr(store, "hot_store", store)
         descriptor = _recipe_product_descriptor(output, kind)
         if descriptor is not None:
             if store is None:
@@ -53,17 +54,18 @@ else:
                 raise HTTPException(status_code=422, detail="Observation image descriptor is invalid for preview.") from exc
             return _previewable_array(value)
 
-        # Older versioned observations retain raw fields instead of a complete
-        # recipe descriptor.  Keep their exact validation behavior for
-        # compatibility, rather than treating their fields as hash-verified.
+        # Older versioned observations retain typed fields instead of a
+        # complete hash-verified recipe descriptor.
         payload_ref = output.get(f"{prefix}_payload_ref")
         payload_bytes = output.get(f"{prefix}_payload_bytes")
         if not isinstance(payload_ref, str) or not payload_ref:
             raise _missing()
         if not isinstance(payload_bytes, int) or payload_bytes < 1 or payload_bytes > _MAX_STORED_BYTES:
             raise HTTPException(status_code=422, detail="Observation payload size is invalid for preview.")
-        if output.get(f"{prefix}_encoding") != "raw" or output.get(f"{prefix}_format") != "raw_ndarray_c_order":
-            raise HTTPException(status_code=422, detail="Observation image is not stored in the versioned raw format.")
+        encoding = output.get(f"{prefix}_encoding")
+        format_name = output.get(f"{prefix}_format")
+        if not isinstance(encoding, str) or not isinstance(format_name, str):
+            raise HTTPException(status_code=422, detail="Observation image codec metadata is invalid.")
         shape = output.get(f"{prefix}_shape")
         dtype_value = output.get(f"{prefix}_dtype")
         if (
@@ -79,18 +81,29 @@ else:
             raise HTTPException(status_code=422, detail="Observation image dtype is invalid.") from exc
         if dtype.hasobject or dtype.itemsize < 1 or dtype.kind not in {"b", "u", "i", "f"}:
             raise HTTPException(status_code=422, detail="Observation image dtype is unsupported.")
-        expected_bytes = prod(shape) * dtype.itemsize
-        if expected_bytes != payload_bytes:
-            raise HTTPException(status_code=422, detail="Observation payload metadata does not match its byte length.")
         if store is None:
             raise HTTPException(status_code=503, detail="Hot object storage is unavailable.")
         try:
             payload = bytes(store.get_store(payload_ref))
         except Exception as exc:
             raise _missing() from exc
-        if len(payload) != expected_bytes:
+        if len(payload) != payload_bytes:
             raise HTTPException(status_code=422, detail="Observation payload bytes do not match frozen metadata.")
-        return np.frombuffer(payload, dtype=dtype).reshape(tuple(shape)).copy(order="C")
+        try:
+            value = decode_array_payload(
+                payload,
+                {
+                    "kvstore_encoding": encoding,
+                    "kvstore_format": format_name,
+                    "dtype": dtype.str,
+                    "shape": shape,
+                },
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="Observation payload codec metadata is invalid.") from exc
+        if value.dtype != dtype or tuple(value.shape) != tuple(shape):
+            raise HTTPException(status_code=422, detail="Observation payload decoding does not match its metadata.")
+        return np.ascontiguousarray(value)
 
     def _recipe_product_descriptor(output: Mapping[str, object], kind: Literal["roi", "mask"]) -> Mapping[str, object] | None:
         metadata = output.get("metadata")

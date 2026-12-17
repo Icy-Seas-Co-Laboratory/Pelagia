@@ -4768,15 +4768,21 @@ export interface components {
              * Count Status
              * @enum {string}
              */
-            count_status: "exact" | "at_least";
+            count_status: "exact" | "at_least" | "unknown";
             /** Matching Count */
-            matching_count: number;
+            matching_count: number | null;
             /** Methods */
             methods: string[];
             /** Next Cursor */
             next_cursor: string | null;
             /** Observations */
             observations: components["schemas"]["ObservationQueryItem"][];
+            /**
+             * Results Status
+             * @default complete
+             * @enum {string}
+             */
+            results_status: "complete" | "partial" | "timed_out";
         };
         /**
          * ObservationScope

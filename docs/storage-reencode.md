@@ -18,11 +18,12 @@ storage figure.
 
 The job snapshots the effective project settings and a creation-time boundary.
 It visits the project's original, preprocessed, and background frame payloads,
-then candidate and refined ROI images and masks. Missing payloads are left
-missing. The ROI tier uses the stored crop's height × width; crops at or above
-`large_roi_min_pixels` use the large codec. Masks use the separate lossless mask
-codec. Newly created resources are governed by the project's current settings
-and are outside the submitted job's snapshot.
+then mutable candidate and refined ROI payloads. It packs matching images and
+masks into one lossless Zstd level 1 object. It leaves missing planes absent and
+skips already packed pairs. Retained recipe checkpoints and versioned
+observations keep their original immutable references. Converting a historical
+JPEG preserves the decoded pixels, including any existing JPEG artifacts.
+Newly created resources are outside the submitted job's snapshot.
 
 The worker reads bounded pages, verifies each re-encoded array's shape and dtype
 (and exact values for lossless codecs), writes new KVStore blobs before updating
@@ -34,12 +35,12 @@ controls, and its current status remains visible after leaving the page.
 
 JPEG/JPEG XL re-encoding is lossy. Previous frame blobs remain in KVStore and
 their keys are recorded in frame metadata history; the job does not delete them.
-Candidate and refined ROI payloads are rewritten in PostgreSQL with prior
-payload hashes and codec metadata recorded in history. Their old TOAST space
-becomes reusable after vacuum but the database file may not shrink. This process
-can generate substantial WAL and transient disk usage; take and test a backup
-and confirm disk headroom before applying it to a large project. Published
-Registry assets and external source files are not rewritten.
+Candidate and refined ROI payloads are written to SkerryKV before PostgreSQL
+updates their references. Prior payload hashes and codecs are recorded in
+history. The job leaves previous objects in storage for the normal retention
+and garbage collection workflow. Packing decoded JPEG imagery can increase
+disk usage, so confirm disk headroom before re-encoding a large project.
+Published Registry assets and external source files retain their original bytes.
 
 Workers must advertise the `storage_reencode` stage. The bundled Docker stack
 provides a dedicated `storage-worker` so a long rewrite does not occupy the

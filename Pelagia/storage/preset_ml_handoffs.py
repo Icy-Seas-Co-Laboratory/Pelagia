@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
 from ..domain import PipelineStage
 from .postgres import PostgresRepository, json_ready
+from .preset_ml_result_spool import checkpoint_evidence_sql
 
 
 _HANDOFF_NAMESPACE = UUID("9e593728-d67a-5b27-8d91-f3bcfbb53f7d")
@@ -208,24 +209,17 @@ class PresetMlHandoffRepository:
         run_id = handoff.get("inference_run_id")
         if run_id is None:
             raise PresetMlHandoffConflict("Completed ML handoff has no inference run.")
+        coverage = checkpoint_evidence_sql(
+            self.schema, project="unit.project_id", checkpoint="unit.checkpoint_id", run="inference.id",
+        )
         cursor.execute(
             f"""SELECT unit.id,unit.checkpoint_id
                 FROM {self.schema}.preset_ml_handoff_units unit
-                LEFT JOIN {self.schema}.classification_inference_batch_items item
-                  ON item.project_id=unit.project_id
-                 AND item.inference_run_id=%s
-                 AND item.recipe_checkpoint_id=unit.checkpoint_id
-                LEFT JOIN {self.schema}.classification_evidence evidence
-                  ON evidence.project_id=unit.project_id
-                 AND evidence.inference_run_id=item.inference_run_id
-                 AND evidence.versioned_observation_id=item.versioned_observation_id
+                CROSS JOIN (SELECT %s::uuid AS id) inference
+                CROSS JOIN LATERAL ({coverage}) results
                 WHERE unit.project_id=%s AND unit.handoff_id=%s
-                GROUP BY unit.id,unit.checkpoint_id,unit.observation_count
-                HAVING count(DISTINCT item.versioned_observation_id)
-                           FILTER (WHERE item.status='succeeded' AND evidence.id IS NOT NULL)
-                       <> unit.observation_count
-                ORDER BY unit.id
-                LIMIT 1""",
+                  AND results.evidence_count <> unit.observation_count
+                ORDER BY unit.id LIMIT 1""",
             (run_id, project, handoff["id"]),
         )
         damaged_rows = list(cursor.fetchall())
@@ -569,12 +563,19 @@ class PresetMlHandoffRepository:
                               AND lease_token<>%s""", (project, handoff, lease),
                     )
                     cursor.execute(
-                        f"""WITH candidates AS (
+                        f"""WITH retry AS (
+                                SELECT claim_group_id FROM {self.schema}.preset_ml_handoff_units
+                                WHERE project_id=%s AND handoff_id=%s AND status='pending'
+                                  AND claim_group_id IS NOT NULL
+                                ORDER BY created_at,id LIMIT 1
+                            ), candidates AS (
                                 SELECT id, created_at, observation_count,
                                        CASE WHEN error_detail=%s THEN 1 ELSE 0 END AS priority
                                 FROM {self.schema}.preset_ml_handoff_units
                                 WHERE project_id=%s AND handoff_id=%s AND status='pending'
-                                ORDER BY priority, created_at, id LIMIT %s
+                                  AND claim_group_id IS NOT DISTINCT FROM (SELECT claim_group_id FROM retry)
+                                ORDER BY priority, created_at, id
+                                LIMIT (CASE WHEN EXISTS (SELECT 1 FROM retry) THEN NULL ELSE %s::bigint END)
                             ), ranked AS (
                                 SELECT id, observation_count, row_number() OVER claim_order AS position,
                                        sum(observation_count) OVER claim_order AS cumulative_rois
@@ -584,20 +585,23 @@ class PresetMlHandoffRepository:
                                 SELECT unit.id, ranked.position FROM ranked
                                 JOIN {self.schema}.preset_ml_handoff_units unit ON unit.id=ranked.id
                                 WHERE unit.status='pending'
-                                  AND (%s::bigint IS NULL OR ranked.cumulative_rois <= %s
+                                  AND (EXISTS (SELECT 1 FROM retry) OR %s::bigint IS NULL OR ranked.cumulative_rois <= %s
                                        OR ranked.cumulative_rois = ranked.observation_count)
                                 ORDER BY ranked.position
                                 FOR UPDATE OF unit SKIP LOCKED
                             ), updated AS (
                                 UPDATE {self.schema}.preset_ml_handoff_units unit
                                 SET status='working',consumer_job_id=%s,lease_token=%s,
+                                    claim_group_id=COALESCE(unit.claim_group_id,%s),
                                     attempt_count=attempt_count+1,leased_at=NOW(),updated_at=NOW(),
                                     error_detail=NULL
                                 FROM ready WHERE unit.id=ready.id RETURNING unit.*
                             )
                             SELECT updated.* FROM updated JOIN ready USING (id)
                             ORDER BY ready.position""",
-                        (ML_ZERO_UNIT_WAIT_DETAIL, project, handoff, limit, roi_limit, roi_limit, consumer, lease),
+                        (project, handoff, ML_ZERO_UNIT_WAIT_DETAIL, project, handoff, limit,
+                         roi_limit, roi_limit, consumer, lease,
+                         uuid4()),
                     )
                     units = list(cursor.fetchall())
                     cursor.execute(
@@ -629,16 +633,18 @@ class PresetMlHandoffRepository:
         self, *, project_id: UUID | str, handoff_id: UUID | str,
         consumer_job_id: UUID | str, worker_id: str, lease_token: UUID | str,
         unit_ids: Sequence[UUID | str], inference_run_id: UUID | str,
+        publish: Callable[[Any], None] | None = None,
     ) -> int:
         return self._transition_units(
             project_id=project_id, handoff_id=handoff_id, consumer_job_id=consumer_job_id,
             worker_id=worker_id, lease_token=lease_token, unit_ids=unit_ids,
-            inference_run_id=inference_run_id, complete=True, error_detail=None,
+            inference_run_id=inference_run_id, complete=True, error_detail=None, publish=publish,
         )
 
     def _transition_units(
         self, *, project_id, handoff_id, consumer_job_id, worker_id, lease_token,
         unit_ids, inference_run_id, complete: bool, error_detail: str | None,
+        publish: Callable[[Any], None] | None = None,
     ) -> int:
         project, handoff, consumer = [
             UUID(str(value)) for value in (project_id, handoff_id, consumer_job_id)
@@ -683,16 +689,20 @@ class PresetMlHandoffRepository:
                         cursor.execute(
                             f"""UPDATE {self.schema}.preset_ml_handoff_units
                                 SET status='pending',consumer_job_id=NULL,lease_token=NULL,
+                                    claim_group_id=CASE WHEN %s THEN NULL ELSE claim_group_id END,
                                     leased_at=NULL,updated_at=NOW(),error_detail=%s
                                 WHERE project_id=%s AND handoff_id=%s AND id=ANY(%s::uuid[])
                                   AND status='working' AND consumer_job_id=%s AND lease_token=%s""",
-                            (None if error_detail is None else str(error_detail)[:4000],
+                            (error_detail == ML_ZERO_UNIT_WAIT_DETAIL,
+                             None if error_detail is None else str(error_detail)[:4000],
                              project, handoff, ids, consumer, lease),
                         )
                     changed = cursor.rowcount
                     if changed != len(ids):
                         raise PresetMlHandoffLeaseLost("ML unit lease changed before publication.")
                     if complete:
+                        if publish is not None:
+                            publish(cursor)
                         self._refresh_counts(cursor, project, handoff)
                 connection.commit()
             except Exception:

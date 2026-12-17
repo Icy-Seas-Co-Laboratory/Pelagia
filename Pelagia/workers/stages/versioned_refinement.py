@@ -13,7 +13,8 @@ import numpy as np
 
 from ...domain import DetectionRecord, PipelineStage
 from ...processing.array_records import ArrayBackedDetectionRecord
-from ...services.scientific_array_io import StoredArray, read_array
+from ...processing.roi_codec import roi_plane_dtype, roi_plane_index
+from ...services.scientific_array_io import StoredArray, read_roi_pair
 from ...processing.detection_refinement import RoiRefinementOptions, identity_refine_detections
 from ...services.context import AppContext
 from ...services.refinement_runs import VERSIONED_REFINEMENT_FROZEN_SETTINGS
@@ -25,8 +26,7 @@ from ...storage.refinement_generations import (
 from ..progress import JobLeaseLost, JobProgressReporter
 
 
-# Generation outputs must not depend on a mutable project storage policy.  The
-# raw adapter preserves the decoded array bytes, shape, and dtype exactly.
+# Generation outputs must not depend on a mutable project storage policy.
 FROZEN_ROI_ENCODING = str(VERSIONED_REFINEMENT_FROZEN_SETTINGS["output"]["roi_encoding"])
 FROZEN_MASK_ENCODING = str(VERSIONED_REFINEMENT_FROZEN_SETTINGS["output"]["mask_encoding"])
 FROZEN_IDENTITY_OPTIONS = RoiRefinementOptions(
@@ -66,7 +66,9 @@ def _expected_array_bytes(record: Mapping[str, Any], *, field: str, candidate_id
     payload_format = record.get(f"{field}_format")
     dtype_value = record.get(f"{field}_dtype")
     shape_value = record.get(f"{field}_shape")
-    if encoding not in _FROZEN_ARRAY_ENCODINGS or payload_format != _FROZEN_ARRAY_ENCODINGS[encoding]:
+    plane = roi_plane_index(payload_format)
+    packed = encoding == "zstd" and plane == (0 if field == "roi" else 1)
+    if not packed and (encoding not in _FROZEN_ARRAY_ENCODINGS or payload_format != _FROZEN_ARRAY_ENCODINGS[encoding]):
         raise ValueError(
             f"Frozen {field} encoding must be typed raw or zstd for candidate {candidate_id}."
         )
@@ -83,7 +85,8 @@ def _expected_array_bytes(record: Mapping[str, Any], *, field: str, candidate_id
     if dtype.kind not in {"b", "u", "i", "f"} or dtype.itemsize < 1:
         raise ValueError(f"Frozen {field} dtype is unsupported for candidate {candidate_id}.")
     expected = prod(shape_value) * dtype.itemsize
-    if expected > MAX_FROZEN_ARRAY_BYTES:
+    physical_bytes = 2 * prod(shape_value) * roi_plane_dtype(payload_format, dtype).itemsize if packed else expected
+    if physical_bytes > MAX_FROZEN_ARRAY_BYTES:
         raise ValueError(f"Frozen {field} exceeds the per-array decode limit for candidate {candidate_id}.")
     return expected, str(encoding)
 
@@ -115,27 +118,25 @@ def _detection_from_input(
     mask_ref = row.get("mask_payload_ref")
     if mask_ref is None:
         raise ValueError(f"Frozen mask reference is missing for candidate {candidate_id}.")
-    arrays = {}
+    descriptors = {}
     for field, reference, expected, encoding in (
         ("roi", str(roi_ref), roi_bytes, roi_encoding),
         ("mask", str(mask_ref), mask_bytes, mask_encoding),
     ):
         if not FROZEN_REFERENCE_PATTERN.fullmatch(reference):
             raise ValueError(f"Frozen {field} reference is not a SHA-256 content address for candidate {candidate_id}.")
-        descriptor = StoredArray(
+        descriptors[field] = StoredArray(
             payload_ref=reference, encoding=encoding, format=record[f"{field}_format"],
             dtype=record[f"{field}_dtype"], shape=tuple(record[f"{field}_shape"]),
             byte_count=expected, sha256=reference,
         )
-        arrays[field] = read_array(
-            store, descriptor, max_decoded_bytes=MAX_FROZEN_ARRAY_BYTES,
-            max_payload_bytes=MAX_FROZEN_ARRAY_BYTES,
-        )
         record[f"{field}_payload"] = None
         record[f"{field}_payload_ref"] = reference
     detection = ArrayBackedDetectionRecord.from_row(record)
-    detection.transient_roi = arrays["roi"]
-    detection.transient_mask = arrays["mask"]
+    detection.transient_roi, detection.transient_mask = read_roi_pair(
+        store, descriptors["roi"], descriptors["mask"],
+        max_decoded_bytes=MAX_FROZEN_ARRAY_BYTES, max_payload_bytes=MAX_FROZEN_ARRAY_BYTES,
+    )
     return candidate_id, detection, roi_bytes + mask_bytes
 
 
@@ -162,6 +163,7 @@ def _prepare_batch(
     generation_repository: RefinementGenerationRepository,
     project_id: str,
     progress: JobProgressReporter,
+    packed_roi: bool,
 ) -> list[PreparedRefinementOutput]:
     """Refine and payload-address one batch without retaining its array bytes."""
     inputs: list[tuple[str, DetectionRecord]] = []
@@ -180,8 +182,9 @@ def _prepare_batch(
         (
             candidate_id,
             result.as_detection_record(
-                encoding=FROZEN_ROI_ENCODING,
-                mask_encoding=FROZEN_MASK_ENCODING,
+                encoding=FROZEN_ROI_ENCODING if packed_roi else "raw",
+                mask_encoding=FROZEN_MASK_ENCODING if packed_roi else "raw",
+                packed_roi=packed_roi,
             ),
         )
         for (candidate_id, _), result in zip(inputs, refined, strict=True)
@@ -204,6 +207,9 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise ValueError("Versioned ROI refinement job payload must be an object.")
     generation_id = _required_identifier(payload.get("generation_id"), field="generation_id")
+    packed_roi = payload.get("packed_roi", False)
+    if not isinstance(packed_roi, bool):
+        raise ValueError("Frozen ROI storage mode must be a boolean.")
     project_id = _required_identifier(job.get("project_id"), field="project_id")
     job_id = _required_identifier(job.get("id"), field="job_id")
     generation_repository = RefinementGenerationRepository(context.repository)
@@ -236,6 +242,7 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
             generation_repository=generation_repository,
             project_id=project_id,
             progress=progress,
+            packed_roi=packed_roi,
         ))
         progress.update(
             len(prepared_outputs),
@@ -278,6 +285,6 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
         "input_count": len(input_rows),
         "refined_count": len(prepared_outputs),
         "committed_ids": [str(value) for value in committed_ids],
-        "roi_encoding": FROZEN_ROI_ENCODING,
-        "mask_encoding": FROZEN_MASK_ENCODING,
+        "roi_encoding": FROZEN_ROI_ENCODING if packed_roi else "raw",
+        "mask_encoding": FROZEN_MASK_ENCODING if packed_roi else "raw",
     }

@@ -88,6 +88,16 @@ def test_ml_claims_take_an_asset_prefix_budgeted_by_rois(
     for expected in claims:
         leased = ledger.claim_units(**options)
         assert [unit["observation_count"] for unit in leased] == expected
+        ledger.release_units(
+            project_id=options["project_id"], handoff_id=options["handoff_id"],
+            consumer_job_id=options["consumer_job_id"], worker_id=options["worker_id"],
+            lease_token=options["lease_token"], unit_ids=[unit["id"] for unit in leased],
+            error_detail="retry the claim",
+        )
+        retry = ledger.claim_units(**(options | {"limit": 1, "roi_limit": 1}))
+        assert [(unit["id"], unit["claim_group_id"]) for unit in retry] == [
+            (unit["id"], unit["claim_group_id"]) for unit in leased
+        ]
         # Simulate durable completion here. Evidence publication is tested separately.
         with postgres_repo.connect() as conn:
             conn.execute(
@@ -389,12 +399,21 @@ def test_checkpoint_status_preserves_item_batch_fallback_and_zero_marker_semanti
              f"legacy-checkpoint-status:{uuid4()}", checkpoint_id, inference_run_id),
         )
         moved = connection.execute(
-            f"""UPDATE {postgres_repo.schema}.classification_inference_batch_items
-                SET batch_id=%s,recipe_checkpoint_id=NULL
-                WHERE project_id=%s AND inference_run_id=%s
-                  AND recipe_checkpoint_id=%s""",
+            f"""INSERT INTO {postgres_repo.schema}.classification_inference_batch_items
+                    (project_id,inference_run_id,batch_id,versioned_observation_id,item_id,input_sha256,status)
+                SELECT evidence.project_id,evidence.inference_run_id,%s,roi.id,roi.id::text,
+                       evidence.oracle_result->>'input_sha256','succeeded'
+                FROM {postgres_repo.schema}.versioned_refined_rois roi
+                JOIN {postgres_repo.schema}.classification_evidence evidence
+                  ON evidence.versioned_observation_id=roi.id AND evidence.project_id=roi.project_id
+                WHERE roi.project_id=%s AND evidence.inference_run_id=%s
+                  AND roi.metadata->>'recipe_checkpoint_id'=%s""",
             (legacy_batch_id, environment.project_id, inference_run_id, checkpoint_id),
         ).rowcount
+        connection.execute(
+            f"""UPDATE {postgres_repo.schema}.preset_ml_handoff_units SET claim_group_id=NULL
+                WHERE handoff_id=%s AND checkpoint_id=%s""", (handoff["id"], checkpoint_id),
+        )
         connection.commit()
     assert moved == direct["expected"]
     legacy = storage.checkpoint_status(

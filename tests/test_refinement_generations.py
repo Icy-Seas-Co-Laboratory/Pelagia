@@ -10,6 +10,7 @@ import Pelagia.services.refinement_runs as refinement_runs
 import Pelagia.workers.stages.versioned_refinement as versioned_refinement
 from Pelagia.domain import DetectionRecord, PipelineStage
 from Pelagia.processing.frame_codec import encode_array_payload
+from Pelagia.processing.roi_codec import ROI_IMAGE_FORMAT, ROI_MASK_FORMAT, encode_roi_pair
 from Pelagia.services.context import AppContext
 from Pelagia.services.refinement_runs import RefinementRunService
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
@@ -23,8 +24,15 @@ from test_postgres import postgres_repo  # noqa: F401 -- shared isolated Postgre
 def _candidate(repository, *, encoding="raw"):
     project, asset = _project_with_frames(repository, count=1)
     [frame] = repository.list_frames(asset)
-    roi, roi_encoding, roi_format = encode_array_payload(np.array([[3, 5], [7, 9]], dtype=np.uint8), encoding=encoding)
-    mask, mask_encoding, mask_format = encode_array_payload(np.ones((2, 2), dtype=np.uint8), encoding=encoding)
+    image = np.array([[3, 5], [7, 9]], dtype=np.uint8)
+    seed = np.ones((2, 2), dtype=np.uint8)
+    if encoding == "packed_roi":
+        roi = mask = encode_roi_pair(image, seed)
+        roi_encoding = mask_encoding = "zstd"
+        roi_format, mask_format = ROI_IMAGE_FORMAT, ROI_MASK_FORMAT
+    else:
+        roi, roi_encoding, roi_format = encode_array_payload(image, encoding=encoding)
+        mask, mask_encoding, mask_format = encode_array_payload(seed, encoding=encoding)
     record = DetectionRecord(
         run_id=str(frame["run_id"]), frame_id=str(frame["id"]), roi_index=0,
         bbox_x=1, bbox_y=1, bbox_w=2, bbox_h=2,
@@ -148,8 +156,11 @@ def test_worker_refines_across_bounded_decoded_batches_then_publishes_once(postg
     assert generation["completed_at"] is not None
     assert generations.count_outputs(generation["id"], project_id=project) == 5
     outputs = generations.list_outputs(generation["id"], project_id=project, limit=10)
-    assert all(output["roi_payload_bytes"] == 4 for output in outputs)
-    assert all(output["mask_payload_bytes"] == 4 for output in outputs)
+    for output in outputs:
+        assert output["roi_payload_ref"] == output["mask_payload_ref"]
+        assert output["roi_format"] == ROI_IMAGE_FORMAT
+        assert output["mask_format"] == ROI_MASK_FORMAT
+        assert output["roi_payload_bytes"] == output["mask_payload_bytes"]
 
 
 def test_staged_batch_failure_leaves_generation_unpublished(postgres_repo, monkeypatch):
@@ -290,8 +301,9 @@ def test_active_or_failed_v2_preparation_blocks_partial_snapshot_without_consumi
     assert ready["targets"][0]["candidate_count"] == 1
 
 
-def test_retained_refinement_reuse_and_promotion_leave_legacy_history_intact(postgres_repo):
-    project, asset, candidate, record = _candidate(postgres_repo, encoding="zstd")
+@pytest.mark.parametrize("encoding", ["zstd", "packed_roi"])
+def test_retained_refinement_reuse_and_promotion_leave_legacy_history_intact(postgres_repo, encoding):
+    project, asset, candidate, record = _candidate(postgres_repo, encoding=encoding)
     [legacy] = postgres_repo.upsert_refined_detections([(str(candidate), record)], project_id=str(project))
     label = postgres_repo.create_curation_label(project_id=str(project), name="known-roi")
     [assertion] = postgres_repo.assign_curation_labels(
@@ -394,18 +406,24 @@ def test_zero_observations_require_completed_segmentation(postgres_repo):
     assert generations.list_outputs(generation["id"], project_id=project) == []
 
 
-def test_worker_retry_after_publication_keeps_output_identity(postgres_repo, monkeypatch):
+@pytest.mark.parametrize("packed", [False, True])
+def test_worker_retry_after_publication_keeps_output_identity(postgres_repo, monkeypatch, packed):
     project, asset, candidate, record = _candidate(postgres_repo)
     run = RefinementRunService(postgres_repo).submit(project_id=project, request_id=uuid4(), asset_ids=[asset])
+    generations = RefinementGenerationRepository(postgres_repo)
+    [generation] = generations.list_for_run(run, project_id=project)
+    if not packed:
+        # Jobs frozen before the new layout did not carry a packed-mode flag.
+        postgres_repo.update_job_payload(str(generation["job_id"]), {"generation_id": str(generation["id"])})
     worker = _worker(postgres_repo)
     stage = PipelineStage.VERSIONED_ROI_REFINEMENT
     with monkeypatch.context() as crash:
         crash.setattr(postgres_repo, "complete_job", lambda *_args, **_kwargs: None)
         assert worker.run_once(stages=[stage]) == 1
 
-    generations = RefinementGenerationRepository(postgres_repo)
     [generation] = generations.list_for_run(run, project_id=project)
     [output] = generations.list_outputs(generation["id"], project_id=project)
+    assert output["roi_format"] == (ROI_IMAGE_FORMAT if packed else "raw_ndarray_c_order")
     assert generation["job_status"] == "leased"
     job = postgres_repo.get_job(str(generation["job_id"]), project_id=str(project))
     with pytest.raises(ValueError, match="differ from the generation publication"):

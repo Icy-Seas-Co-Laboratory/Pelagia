@@ -184,3 +184,31 @@ the restore unverified. Acceptance requires an isolated round trip that checks
 the restored bytes, product IDs and downstream references, including fixtures
 for a stored profile, a support-window profile, a lossy source copy,
 nonmatching replay, and a payload also used by a retained product.
+
+## Permanently delete project records
+
+The operator CLI can permanently remove an inactive project's PostgreSQL
+records. Back up the database, stop Pelagia writers, and drain worker leases
+before running the command. The project must have an open scientific lifecycle,
+with no registered archive or pending payload migration reference.
+
+```bash
+pelagia purge-project PROJECT_UUID --confirm-project-key PROJECT_KEY
+```
+
+Add `--online` to keep other projects running. The selected project stays
+inactive and must have no worker leases or active submission claims. The
+purge holds locks on the selected project's identity and lifecycle until it
+commits.
+
+The purge removes the project identity, scoped scientific and operational
+records, memberships, and project sessions in one transaction. It records known
+content addresses as garbage-collection candidates before deleting their
+references. The exact project key confirms the UUID. Unknown table ownership or
+unexpected foreign-key effects abort the transaction.
+
+Source files, exports on disk, and SkerryKV objects require separate storage
+management. PostgreSQL can reuse deleted row space after vacuuming. Returning
+space to the filesystem may require compacting selected relations, which
+requires additional free space. SkerryKV GC reclaims already-deleted objects.
+Shared objects require a complete reference check before deletion.

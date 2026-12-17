@@ -1015,6 +1015,7 @@ def test_refine_detections_discovers_residual_split_children_without_loading_fra
         child_record.roi_payload,
         {
             "array_encoding": child_record.roi_encoding,
+            "array_format": child_record.roi_format,
             "dtype": child_record.roi_dtype,
             "shape": child_record.roi_shape,
         },
@@ -1064,7 +1065,7 @@ def test_segment_frame_returns_roi_detection_records_with_raw_payload():
     assert detection.area == 12
     assert detection.min_gray_value == 50
     assert detection.mean_gray_value == 50
-    assert detection.roi_encoding == "raw"
+    assert detection.roi_encoding == "zstd"
     assert detection.roi_shape == [3, 4]
     assert detection.mask_encoding == "zstd"
     assert detection.mask_shape == [3, 4]
@@ -1072,6 +1073,7 @@ def test_segment_frame_returns_roi_detection_records_with_raw_payload():
 
     roi_metadata = {
         "array_encoding": detection.roi_encoding,
+        "array_format": detection.roi_format,
         "dtype": detection.roi_dtype,
         "shape": detection.roi_shape,
     }
@@ -1080,6 +1082,7 @@ def test_segment_frame_returns_roi_detection_records_with_raw_payload():
 
     mask_metadata = {
         "array_encoding": detection.mask_encoding,
+        "array_format": detection.mask_format,
         "dtype": detection.mask_dtype,
         "shape": detection.mask_shape,
     }
@@ -1184,7 +1187,7 @@ def test_live_detection_candidate_wrapper_returns_transient_detection_records(mo
     )
 
     assert len(detections) == 1
-    assert detections[0].roi_encoding == "jpg"
+    assert detections[0].roi_encoding == "zstd"
     assert detections[0].mask_encoding == "zstd"
     assert live_segment_wrapper(
         FRAME_ID,
@@ -1197,7 +1200,7 @@ def test_live_detection_candidate_wrapper_returns_transient_detection_records(mo
         store_roi_payload_min_width=0,
         store_roi_payload_min_height=0,
         store_roi_payload_min_width_plus_height=0,
-    )[0].roi_encoding == "jpg"
+    )[0].roi_encoding == "zstd"
 
 
 def test_segment_frame_stores_padded_roi_context_and_mask():
@@ -1246,6 +1249,7 @@ def test_segment_frame_stores_padded_roi_context_and_mask():
 
     roi_metadata = {
         "array_encoding": detection.roi_encoding,
+        "array_format": detection.roi_format,
         "dtype": detection.roi_dtype,
         "shape": detection.roi_shape,
     }
@@ -1256,6 +1260,7 @@ def test_segment_frame_stores_padded_roi_context_and_mask():
 
     mask_metadata = {
         "array_encoding": detection.mask_encoding,
+        "array_format": detection.mask_format,
         "dtype": detection.mask_dtype,
         "shape": detection.mask_shape,
     }
@@ -1288,7 +1293,7 @@ def test_segment_frame_filters_by_bbox_perimeter():
     ) == []
 
 
-def test_candidate_recording_auto_uses_png_for_small_roi_payloads():
+def test_candidate_recording_packs_image_and_mask_regardless_of_legacy_codec_options():
     data = np.full((4, 4), 10, dtype=np.uint8)
     data[1:3, 1:3] = 255
     source = FrameData(
@@ -1314,6 +1319,25 @@ def test_candidate_recording_auto_uses_png_for_small_roi_payloads():
         large_roi_min_pixels=100,
     )
 
-    assert detection.roi_payload.startswith(b"\x89PNG\r\n\x1a\n")
-    assert detection.roi_encoding == "png"
-    assert detection.roi_format == "png"
+    assert detection.roi_payload is detection.mask_payload
+    assert detection.roi_encoding == detection.mask_encoding == "zstd"
+    assert detection.roi_format.startswith("zstd_roi_image_v1")
+    assert detection.mask_format.startswith("zstd_roi_mask_v1")
+    assert np.array_equal(
+        decode_array_payload(detection.roi_payload, {
+            "array_encoding": detection.roi_encoding,
+            "array_format": detection.roi_format,
+            "dtype": detection.roi_dtype,
+            "shape": detection.roi_shape,
+        }),
+        data[1:3, 1:3],
+    )
+    assert np.array_equal(
+        decode_array_payload(detection.mask_payload, {
+            "array_encoding": detection.mask_encoding,
+            "array_format": detection.mask_format,
+            "dtype": detection.mask_dtype,
+            "shape": detection.mask_shape,
+        }),
+        mask[1:3, 1:3],
+    )

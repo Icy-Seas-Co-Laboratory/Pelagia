@@ -17,9 +17,11 @@ from typing import Any, Sequence
 from uuid import UUID
 
 from ..domain import DetectionRecord
+from ..processing.roi_codec import roi_plane_index
 from ..utils.serialization import json_ready
 from .observation_visibility import visible_observation_sql
 from .postgres import PostgresRepository
+from .preset_ml_result_spool import restore_raw_results
 
 
 VERSIONED_REFINEMENT_STAGE = "versioned_roi_refinement"
@@ -304,6 +306,7 @@ class RefinementGenerationRepository:
         joins = self._model_evidence_join(inference_run_id, model_source_id)
         if include_context:
             columns += f", coalesce(asset.filename, rois.metadata->>'source_filename', rois.metadata->>'external_item_id', 'Imported ROI') AS asset_filename, {self._current_annotation_projection()}"
+            columns += ", latest_model_evidence.ml_claim_id, latest_model_evidence.oracle_result AS archived_result"
             joins += f""" LEFT JOIN {schema}.raw_assets AS asset
                 ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
                 {self._current_annotation_joins()}"""
@@ -315,6 +318,21 @@ class RefinementGenerationRepository:
                     [*self._model_evidence_source_params(inference_run_id, model_source_id), output, project],
                 )
                 row = cursor.fetchone()
+                if row is not None and include_context:
+                    reference = row.pop("archived_result")
+                    claim_id = row.pop("ml_claim_id")
+                    if claim_id and row["model_evidence"]:
+                        evidence = row["model_evidence"]
+                        archived = {"oracle_result": reference, "ml_claim_id": claim_id,
+                                    "inference_run_id": evidence["inference_run_id"]}
+                        restore_raw_results(cursor, schema, str(project), [archived])
+                        evidence["probabilities"] = archived["probabilities"]
+                        # Gallery results carry just the prototype summary. The detail
+                        # view can restore the complete vector from the archived output.
+                        summary = (evidence.get("evidence") or {}).get("prototype")
+                        raw = (archived["oracle_result"].get("output") or {}).get("prototype_similarity")
+                        if isinstance(summary, dict) and isinstance(raw, dict) and "similarities" in raw:
+                            summary.setdefault("similarities", raw["similarities"])
         if row is not None:
             row["candidate_detection_id"] = row["input_candidate_id"]
         return row
@@ -387,6 +405,8 @@ class RefinementGenerationRepository:
         analysis_product_id: UUID | str | None = None, analysis_cluster_labels: Sequence[int] = (),
         collection_id: UUID | str | None = None,
         limit: int = 100,
+        statement_timeout_ms: int | None = None,
+        area_window: bool = False,
     ) -> list[dict[str, Any]]:
         """List exact historical, preferred Production, or completed retained results.
 
@@ -505,7 +525,7 @@ class RefinementGenerationRepository:
                            coalesce(latest_model_evidence.prototype_similarity,
                                     NULLIF(latest_model_evidence.evidence_packet #>> '{{evidence,prototype,nearest_similarity}}', '')::double precision) AS model_sort_prototype_similarity,
                            {self._model_evidence_projection()}
-                    FROM {source}
+                    FROM __SOURCE__
                     LEFT JOIN {self.repository.schema}.raw_assets AS asset
                       ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
                     {self._current_annotation_joins()}
@@ -515,6 +535,57 @@ class RefinementGenerationRepository:
                     WHERE __WHERE__
                     ORDER BY __ORDER__ LIMIT %s"""
         with self.repository.connect() as connection, connection.cursor() as cursor:
+            if statement_timeout_ms is not None:
+                cursor.execute("SELECT set_config('statement_timeout', %s, true)", (str(statement_timeout_ms),))
+            if sort == "area":
+                # Resolve the page before loading per-ROI annotations, tags or
+                # inference evidence. Scope filters use their own subqueries.
+                schema = self.repository.schema
+                asset_join = f"""LEFT JOIN {schema}.raw_assets AS asset
+                    ON asset.id = rois.asset_id AND asset.project_id = rois.project_id"""
+                window_sql = ""
+                window_params = []
+                if area_window:
+                    # Keep fallbacks bounded before applying expensive filters.
+                    # An ascending scan reverses the existing project-area index.
+                    project = _uuid(project_id, name="project_id")
+                    if after is not None and after[0] is None:
+                        cursor_condition = "area IS NULL AND id " + (">" if direction == "asc" else "<") + " %s"
+                        window_params = [project, after[1]]
+                    elif after is not None:
+                        cursor_condition = "area " + (">=" if direction == "asc" else "<=") + " %s"
+                        window_params = [project, after[0]]
+                    else:
+                        cursor_condition = "area IS NOT NULL"
+                        window_params = [project]
+                    index_order = "area ASC NULLS FIRST, id DESC" if direction == "asc" else "area DESC NULLS LAST, id ASC"
+                    window_sql = f"""candidate_window AS MATERIALIZED (
+                        SELECT id, area FROM {schema}.versioned_refined_rois
+                        WHERE project_id = %s AND {cursor_condition}
+                        ORDER BY {index_order} LIMIT 2048
+                    ), """
+                    source += " JOIN candidate_window ON candidate_window.id = rois.id"
+                page_sql = f"""WITH {window_sql}page AS MATERIALIZED (
+                    SELECT rois.id, rois.project_id FROM {source} {asset_join}
+                    WHERE {' AND '.join(conditions)}
+                    ORDER BY {order} LIMIT %s
+                )"""
+                hydration_source = f"""{schema}.versioned_refined_rois AS rois
+                    JOIN page ON page.id = rois.id AND page.project_id = rois.project_id"""
+                hydration = select_sql.replace("__SOURCE__", hydration_source)
+                if area_window:
+                    edge = "max" if direction == "asc" else "min"
+                    hydration = hydration.replace(
+                        "SELECT rois.id,",
+                        f"SELECT (SELECT {edge}(area) FROM candidate_window) AS area_window_edge, rois.id,",
+                        1,
+                    )
+                cursor.execute(
+                    page_sql + hydration.replace("__WHERE__", "true").replace("__ORDER__", order),
+                    [*window_params, *params, limit,
+                     *self._model_evidence_source_params(selected_run_id, model_source_id), limit],
+                )
+                return cursor.fetchall()
             if sort == "random":
                 descending = direction == "desc"
                 # For asc, start at pivot and wrap to the low key range. For
@@ -536,7 +607,7 @@ class RefinementGenerationRepository:
                             f"(rois.review_shuffle_key {key_operator} %s OR (rois.review_shuffle_key = %s AND rois.id {key_operator} %s))"
                         )
                         arguments.extend([requested_key, requested_key, requested_id])
-                    sql = select_sql.replace("__WHERE__", " AND ".join(predicates)).replace(
+                    sql = select_sql.replace("__SOURCE__", source).replace("__WHERE__", " AND ".join(predicates)).replace(
                         "__ORDER__", f"rois.review_shuffle_key {scan_direction}, rois.id {scan_direction}",
                     )
                     cursor.execute(
@@ -561,7 +632,7 @@ class RefinementGenerationRepository:
                     requested_phase = saved_phase
                 return rows
             cursor.execute(
-                select_sql.replace("__WHERE__", " AND ".join(conditions)).replace("__ORDER__", order),
+                select_sql.replace("__SOURCE__", source).replace("__WHERE__", " AND ".join(conditions)).replace("__ORDER__", order),
                 self._model_evidence_params(
                     params, inference_run_id=selected_run_id, model_source_id=model_source_id,
                     generation_id=generation_id, run_id=run_id, population=population,
@@ -606,6 +677,7 @@ class RefinementGenerationRepository:
         analysis_product_id: UUID | str | None = None, analysis_cluster_labels: Sequence[int] = (),
         collection_id: UUID | str | None = None,
         cap: int = 10_000,
+        statement_timeout_ms: int | None = None,
     ) -> tuple[int, str]:
         """Return an exact small count or a truthful lower bound without COUNT(*).
 
@@ -631,6 +703,8 @@ class RefinementGenerationRepository:
             conditions.append("rois.refinement_method = %s")
             params.append(method)
         with self.repository.connect() as connection, connection.cursor() as cursor:
+            if statement_timeout_ms is not None:
+                cursor.execute("SELECT set_config('statement_timeout', %s, true)", (str(statement_timeout_ms),))
             cursor.execute(
                 f"""SELECT 1 FROM {source}
                     LEFT JOIN {self.repository.schema}.raw_assets AS asset
@@ -807,12 +881,13 @@ class RefinementGenerationRepository:
                             LEFT JOIN {schema}.model_class_mappings AS class_mapping
                               ON class_mapping.model_artifact_id = source_artifact.id
                              AND class_mapping.class_index = evidence.predicted_class_index
-                            JOIN {schema}.classification_inference_batch_items AS item
+                            LEFT JOIN {schema}.classification_inference_batch_items AS item
                               ON item.inference_run_id = evidence.inference_run_id
                              AND item.project_id = evidence.project_id
                              AND item.versioned_observation_id = evidence.versioned_observation_id
                              AND item.status = 'succeeded'
                             WHERE evidence.project_id = limited.project_id
+                              AND (evidence.ml_claim_id IS NOT NULL OR item.id IS NOT NULL)
                               AND evidence.versioned_observation_id = limited.id
                               {selected_evidence}
                             ORDER BY coalesce(run.completed_at, evidence.created_at) DESC,
@@ -864,6 +939,7 @@ class RefinementGenerationRepository:
         model_source_id: UUID | str | None = None,
         analysis_product_id: UUID | str | None = None, analysis_cluster_labels: Sequence[int] = (),
         collection_id: UUID | str | None = None,
+        statement_timeout_ms: int | None = None,
     ) -> list[str]:
         """Return bounded method suggestions; choosing a method still filters the full scope."""
         selected_run_id = self._resolve_exact_evidence_run(inference_run_id, evidence_source_run_id)
@@ -879,6 +955,8 @@ class RefinementGenerationRepository:
             analysis_product_id=analysis_product_id, analysis_cluster_labels=analysis_cluster_labels, collection_id=collection_id,
         )
         with self.repository.connect() as connection, connection.cursor() as cursor:
+            if statement_timeout_ms is not None:
+                cursor.execute("SELECT set_config('statement_timeout', %s, true)", (str(statement_timeout_ms),))
             cursor.execute(
                 f"""SELECT DISTINCT limited.refinement_method FROM (
                     SELECT rois.refinement_method FROM {source}
@@ -928,12 +1006,13 @@ class RefinementGenerationRepository:
                     JOIN {schema}.classification_inference_runs AS inference
                       ON inference.id = evidence.inference_run_id
                      AND inference.project_id = evidence.project_id
-                    JOIN {schema}.classification_inference_batch_items AS item
+                    LEFT JOIN {schema}.classification_inference_batch_items AS item
                       ON item.inference_run_id = evidence.inference_run_id
                      AND item.project_id = evidence.project_id
                      AND item.versioned_observation_id = evidence.versioned_observation_id
                      AND item.status = 'succeeded'
                     WHERE {' AND '.join(conditions)}
+                      AND (evidence.ml_claim_id IS NOT NULL OR item.id IS NOT NULL)
                     GROUP BY inference.id, inference.model_selector,
                              inference.oracle_artifact_fingerprint_sha256,
                              inference.evidence_kind, inference.status
@@ -995,12 +1074,13 @@ class RefinementGenerationRepository:
                           AND EXISTS (
                               SELECT 1
                               FROM {schema}.classification_evidence AS evidence
-                              JOIN {schema}.classification_inference_batch_items AS item
+                              LEFT JOIN {schema}.classification_inference_batch_items AS item
                                 ON item.inference_run_id = evidence.inference_run_id
                                AND item.project_id = evidence.project_id
                                AND item.versioned_observation_id = evidence.versioned_observation_id
                                AND item.status = 'succeeded'
                               WHERE evidence.project_id = inference.project_id
+                                AND (evidence.ml_claim_id IS NOT NULL OR item.id IS NOT NULL)
                                 AND evidence.inference_run_id = inference.id
                               LIMIT 1
                           )
@@ -1049,12 +1129,13 @@ class RefinementGenerationRepository:
                       ON artifact.id = inference.model_artifact_id
                      AND artifact.project_id = inference.project_id
                      AND artifact.task = inference.evidence_kind
-                    JOIN {schema}.classification_inference_batch_items AS item
+                    LEFT JOIN {schema}.classification_inference_batch_items AS item
                       ON item.inference_run_id = evidence.inference_run_id
                      AND item.project_id = evidence.project_id
                      AND item.versioned_observation_id = evidence.versioned_observation_id
                      AND item.status = 'succeeded'
                     WHERE {' AND '.join(conditions)}
+                      AND (evidence.ml_claim_id IS NOT NULL OR item.id IS NOT NULL)
                     GROUP BY artifact.id, artifact.artifact_id,
                              artifact.artifact_fingerprint, artifact.task,
                              artifact.contract_version
@@ -1210,13 +1291,15 @@ class RefinementGenerationRepository:
     ) -> str:
         schema = self.repository.schema
         return f"""LEFT JOIN LATERAL (
-            SELECT evidence.id, evidence.inference_run_id, evidence.probabilities,
+            SELECT evidence.id, evidence.inference_run_id, evidence.probabilities, evidence.ml_claim_id,
                    evidence.evidence_packet, evidence.oracle_result, evidence.created_at,
-                   evidence.confidence, evidence.prototype_similarity,
+                   coalesce(evidence.ml_confidence_real::double precision, evidence.confidence) AS confidence,
+                   coalesce(evidence.ml_prototype_similarity_real::double precision,
+                            evidence.prototype_similarity) AS prototype_similarity,
                    run.status AS inference_status, run.model_artifact_id, run.model_selector,
                    run.oracle_artifact_fingerprint_sha256, run.evidence_kind,
                    run.parameters AS inference_parameters,
-                   item.input_sha256
+                   coalesce(item.input_sha256,evidence.oracle_result->>'input_sha256') AS input_sha256
             FROM {schema}.classification_evidence evidence
             JOIN {schema}.classification_inference_runs run
               ON run.id = evidence.inference_run_id AND run.project_id = evidence.project_id
@@ -1224,13 +1307,14 @@ class RefinementGenerationRepository:
               ON source_artifact.id = run.model_artifact_id
              AND source_artifact.project_id = run.project_id
              AND source_artifact.task = run.evidence_kind
-            JOIN {schema}.classification_inference_batch_items item
+            LEFT JOIN {schema}.classification_inference_batch_items item
               ON item.inference_run_id = evidence.inference_run_id
              AND item.project_id = evidence.project_id
              AND item.versioned_observation_id = evidence.versioned_observation_id
              AND item.status = 'succeeded'
             WHERE evidence.project_id = rois.project_id
               AND evidence.versioned_observation_id = rois.id
+              AND (evidence.ml_claim_id IS NOT NULL OR item.id IS NOT NULL)
               AND (run.model_artifact_id IS NULL OR source_artifact.id IS NOT NULL)
               AND (%s::uuid IS NULL OR evidence.inference_run_id = %s::uuid)
               AND (%s::uuid IS NULL OR source_artifact.id = %s::uuid)
@@ -1249,7 +1333,8 @@ class RefinementGenerationRepository:
             ), '[]'::jsonb)"""
         evidence = "latest_model_evidence.evidence_packet->'evidence'" if detail else """CASE WHEN latest_model_evidence.evidence_packet->'evidence' IS NULL THEN NULL
                 ELSE jsonb_strip_nulls(jsonb_build_object(
-                    'prototype', latest_model_evidence.evidence_packet #> '{evidence,prototype}',
+                    'prototype', CASE WHEN jsonb_typeof(latest_model_evidence.evidence_packet #> '{evidence,prototype}') = 'object'
+                        THEN (latest_model_evidence.evidence_packet #> '{evidence,prototype}') - 'similarities' END,
                     'knn', CASE WHEN jsonb_typeof(latest_model_evidence.evidence_packet #> '{evidence,knn}') = 'object'
                         THEN (latest_model_evidence.evidence_packet #> '{evidence,knn}') - 'neighbors' END
                 )) END"""
@@ -1384,12 +1469,13 @@ class RefinementGenerationRepository:
         if inference_run_id is not None:
             conditions.append(f"""EXISTS (
                 SELECT 1 FROM {schema}.classification_evidence AS selected_evidence
-                JOIN {schema}.classification_inference_batch_items AS selected_item
+                LEFT JOIN {schema}.classification_inference_batch_items AS selected_item
                   ON selected_item.inference_run_id = selected_evidence.inference_run_id
                  AND selected_item.project_id = selected_evidence.project_id
                  AND selected_item.versioned_observation_id = selected_evidence.versioned_observation_id
                  AND selected_item.status = 'succeeded'
                 WHERE selected_evidence.project_id = rois.project_id
+                  AND (selected_evidence.ml_claim_id IS NOT NULL OR selected_item.id IS NOT NULL)
                   AND selected_evidence.versioned_observation_id = rois.id
                   AND selected_evidence.inference_run_id = %s
             )""")
@@ -1505,6 +1591,7 @@ class RefinementGenerationRepository:
             return
         schema = self.repository.schema
         source_predicates: list[str] = [
+            "(evidence.ml_claim_id IS NOT NULL OR item.id IS NOT NULL)",
             "(run.model_artifact_id IS NULL OR source_artifact.id IS NOT NULL)",
         ]
         source_params: list[Any] = []
@@ -1526,7 +1613,7 @@ class RefinementGenerationRepository:
                   ON source_artifact.id = run.model_artifact_id
                  AND source_artifact.project_id = run.project_id
                  AND source_artifact.task = run.evidence_kind
-                JOIN {schema}.classification_inference_batch_items item
+                LEFT JOIN {schema}.classification_inference_batch_items item
                   ON item.inference_run_id = evidence.inference_run_id
                  AND item.project_id = evidence.project_id
                  AND item.versioned_observation_id = evidence.versioned_observation_id AND item.status = 'succeeded'
@@ -1535,9 +1622,10 @@ class RefinementGenerationRepository:
             return
         predicates: list[str] = []
         params.extend(source_params)
-        if confidence_min is not None: predicates.append("evidence.confidence >= %s"); params.append(confidence_min)
-        if confidence_max is not None: predicates.append("evidence.confidence <= %s"); params.append(confidence_max)
-        prototype_similarity = "coalesce(evidence.prototype_similarity, NULLIF(evidence.evidence_packet #>> '{evidence,prototype,nearest_similarity}', '')::double precision)"
+        confidence = "coalesce(evidence.ml_confidence_real::double precision,evidence.confidence)"
+        if confidence_min is not None: predicates.append(f"{confidence} >= %s"); params.append(confidence_min)
+        if confidence_max is not None: predicates.append(f"{confidence} <= %s"); params.append(confidence_max)
+        prototype_similarity = "coalesce(evidence.ml_prototype_similarity_real::double precision, evidence.prototype_similarity, NULLIF(evidence.evidence_packet #>> '{evidence,prototype,nearest_similarity}', '')::double precision)"
         if prototype_similarity_min is not None: predicates.append(f"{prototype_similarity} >= %s"); params.append(prototype_similarity_min)
         if prototype_similarity_max is not None: predicates.append(f"{prototype_similarity} <= %s"); params.append(prototype_similarity_max)
         if evidence_disagreement:
@@ -1553,7 +1641,7 @@ class RefinementGenerationRepository:
                   ON source_artifact.id = run.model_artifact_id
                  AND source_artifact.project_id = run.project_id
                  AND source_artifact.task = run.evidence_kind
-                JOIN {schema}.classification_inference_batch_items item
+                LEFT JOIN {schema}.classification_inference_batch_items item
                   ON item.inference_run_id = evidence.inference_run_id
                  AND item.project_id = evidence.project_id
                  AND item.versioned_observation_id = evidence.versioned_observation_id AND item.status = 'succeeded'
@@ -1735,11 +1823,25 @@ class RefinementGenerationRepository:
         self, outputs: Sequence[tuple[UUID, DetectionRecord]], store,
     ) -> list[tuple[UUID, DetectionRecord]]:
         payloads: list[bytes] = []
+        indexes: list[tuple[int | None, int | None]] = []
         for _, output in outputs:
+            roi_index = mask_index = None
+            packed = roi_plane_index(output.roi_format) == 0
+            if packed and (
+                roi_plane_index(output.mask_format) != 1
+                or output.roi_payload != output.mask_payload
+                or output.roi_payload_ref != output.mask_payload_ref
+            ):
+                raise ValueError("Versioned packed ROI output must share its image and mask payload.")
             if output.roi_payload is not None:
+                roi_index = len(payloads)
                 payloads.append(bytes(output.roi_payload))
-            if output.mask_payload is not None:
+            if packed:
+                mask_index = roi_index
+            elif output.mask_payload is not None:
+                mask_index = len(payloads)
                 payloads.append(bytes(output.mask_payload))
+            indexes.append((roi_index, mask_index))
         if payloads and store is None:
             raise RuntimeError("Hot object storage is not configured for ROI payloads.")
         put_many = getattr(store, "put_many", None)
@@ -1751,11 +1853,10 @@ class RefinementGenerationRepository:
         for reference, payload in zip(refs, payloads):
             if bytes(store.get_store(str(reference))) != payload:
                 raise RuntimeError("Hot object storage payload verification failed.")
-        iterator = iter(refs)
         stored = []
-        for candidate_id, output in outputs:
-            roi_ref = next(iterator) if output.roi_payload is not None else output.roi_payload_ref
-            mask_ref = next(iterator) if output.mask_payload is not None else output.mask_payload_ref
+        for (candidate_id, output), (roi_index, mask_index) in zip(outputs, indexes, strict=True):
+            roi_ref = refs[roi_index] if roi_index is not None else output.roi_payload_ref
+            mask_ref = refs[mask_index] if mask_index is not None else output.mask_payload_ref
             if roi_ref is None:
                 raise ValueError("Versioned refined output requires an ROI payload reference.")
             stored.append((candidate_id, replace(

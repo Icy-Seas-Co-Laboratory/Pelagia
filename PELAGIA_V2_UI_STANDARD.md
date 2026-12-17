@@ -276,7 +276,8 @@ scope, and missing or stale figures remain explicit.
 Place a Project configuration icon beside the active project name in the shared
 header. Open an accessible, project-scoped modal with Vocabulary, Collections
 and Storage codecs sections. Show current/effective codec policy and where
-values originate; edit only with project-management permission. Vocabulary
+values originate; edit frame codec settings only with project-management permission.
+Show the server-managed packed ROI and mask policy as read-only. Vocabulary
 revision tools use the same permission boundary. The collection catalog supports
 viewing and creating empty project-local collections for authorized editors;
 contextual membership/copy/move tools remain beside Review batch actions.

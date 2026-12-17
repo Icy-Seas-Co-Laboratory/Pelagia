@@ -8,7 +8,7 @@
 	type Collection = { id: string; name: string; asset_count?: number; source_frame_count?: number; roi_count?: number };
 	type StorageSettings = { configured?: Record<string, unknown>; effective?: Record<string, unknown> };
 	type CodecCapabilities = { supported?: { image_encodings?: unknown; image_storage_policy?: { allowed_encodings?: unknown }; image_codec_availability?: unknown } };
-	type Draft = { frame_encoding: string; frame_quality: string; small_roi_encoding: string; large_roi_encoding: string; large_roi_min_pixels: string; roi_quality: string; mask_encoding: string };
+	type Draft = { frame_encoding: string; frame_quality: string };
 	type PostprocessingSettings = { project_id: string; configured: { pca_sample_count?: number; neighbors?: number; seed?: number }; effective: { dimensions: number; pca_sample_count: number; neighbors: number; seed: number } };
 	type PostprocessingDraft = { pca_sample_count: string; neighbors: string; seed: string };
 
@@ -35,32 +35,30 @@
 	let storageError = $state('');
 	let storageStatus = $state('');
 	let encodings = $state<string[]>([]);
-	let draft = $state<Draft>({ frame_encoding: '', frame_quality: '', small_roi_encoding: '', large_roi_encoding: '', large_roi_min_pixels: '', roi_quality: '', mask_encoding: '' });
+	let draft = $state<Draft>({ frame_encoding: '', frame_quality: '' });
 	let postprocessing = $state<PostprocessingSettings | null>(null);
 	let postprocessingLoading = $state(false), postprocessingBusy = $state(false), postprocessingError = $state(''), postprocessingStatus = $state('');
 	let postprocessingDraft = $state<PostprocessingDraft>({ pca_sample_count: '10000', neighbors: '15', seed: '42' });
 	const project = $derived(workspace.project);
 	const mayManage = $derived(workspace.canManageProject || workspace.canAdminSystem);
 	const mayEditCollections = $derived(['editor', 'manager', 'admin'].includes(project?.role ?? '') || workspace.canAdminSystem);
-	const maskEncodings = $derived(encodings.filter((item) => ['zstd', 'png', 'raw'].includes(item)));
+	const roiStorage = $derived(record(storage?.effective?.roi));
 
 	function record(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
 	function str(value: unknown): string { return typeof value === 'string' ? value : ''; }
 	function num(value: unknown): string { return typeof value === 'number' ? String(value) : ''; }
 	function effectiveDraft(value: StorageSettings | null): Draft {
-		const effective = record(value?.effective), frame = record(effective.frame), roi = record(effective.roi);
-		return { frame_encoding: str(frame.encoding), frame_quality: num(frame.quality), small_roi_encoding: str(roi.small_encoding), large_roi_encoding: str(roi.large_encoding), large_roi_min_pixels: num(roi.large_min_pixels), roi_quality: num(roi.quality), mask_encoding: str(roi.mask_encoding) };
+		const frame = record(value?.effective?.frame);
+		return { frame_encoding: str(frame.encoding), frame_quality: num(frame.quality) };
 	}
 	function effectivePostprocessingDraft(value: PostprocessingSettings | null): PostprocessingDraft {
 		const effective = value?.effective;
 		return { pca_sample_count: String(effective?.pca_sample_count ?? 10000), neighbors: String(effective?.neighbors ?? 15), seed: String(effective?.seed ?? 42) };
 	}
-	function codecOptions(current: string, masks = false): string[] {
-		const permitted = masks ? maskEncodings : encodings;
-		return current && !permitted.includes(current) ? [current, ...permitted] : permitted;
+	function codecOptions(current: string): string[] {
+		return current && !encodings.includes(current) ? [current, ...encodings] : encodings;
 	}
 	function unavailable(codec: string): boolean { return !encodings.includes(codec); }
-	function codecDisabled(codec: string, masks = false): boolean { return unavailable(codec) || (masks && !['zstd', 'png', 'raw'].includes(codec)); }
 	function source(field: keyof Draft): string {
 		const origin = str(record(record(storage?.effective).sources)[field]); return origin === 'project' ? 'Project override' : origin === 'legacy-project' ? 'Project override (legacy)' : 'System default';
 	}
@@ -128,13 +126,13 @@
 		if (!client || !activeProject || !mayManage || storageBusy) return;
 		const operation = new AbortController(); storageOperation = operation;
 		const signal = AbortSignal.any([workspace.signal, operation.signal]);
-		const integer = (value: string, label: string, min: number, max = Number.MAX_SAFE_INTEGER): number => { const parsed = Number(value); if (!Number.isInteger(parsed) || parsed < min || parsed > max) throw new Error(`${label} must be a whole number from ${min} to ${max}.`); return parsed; };
+		const integer = (value: string, label: string, min: number, max = Number.MAX_SAFE_INTEGER): number => { const parsed = Number(value); if (!String(value ?? '').trim() || !Number.isInteger(parsed) || parsed < min || parsed > max) throw new Error(`${label} must be a whole number from ${min} to ${max}.`); return parsed; };
 		try {
-			const body = { frame_encoding: draft.frame_encoding, frame_quality: integer(draft.frame_quality, 'Frame quality', 0, 100), small_roi_encoding: draft.small_roi_encoding, large_roi_encoding: draft.large_roi_encoding, large_roi_min_pixels: integer(draft.large_roi_min_pixels, 'Large ROI cutoff', 1), roi_quality: integer(draft.roi_quality, 'ROI quality', 0, 100), mask_encoding: draft.mask_encoding };
+			const body = { frame_encoding: draft.frame_encoding, frame_quality: integer(draft.frame_quality, 'Frame quality', 0, 100) };
 			storageBusy = true; storageError = ''; storageStatus = '';
 			const response = await client.request<StorageSettings>(`/projects/${encodeURIComponent(activeProject.id || activeProject.project_key)}/storage-settings`, { method: 'PATCH', signal, body: JSON.stringify(body) });
 			if (signal.aborted || client !== workspace.client || activeProject.id !== workspace.project?.id) return;
-			storage = response; draft = effectiveDraft(response); storageStatus = 'Storage policy saved for newly created products.'; markDirty();
+			storage = response; draft = effectiveDraft(response); storageStatus = 'Frame storage overrides saved.'; markDirty();
 		} catch (reason) { if (!signal.aborted && client === workspace.client && activeProject.id === workspace.project?.id) storageError = reason instanceof Error ? reason.message : 'Storage policy could not be saved.'; }
 		finally { if (storageOperation === operation) { storageOperation = null; storageBusy = false; } }
 	}
@@ -201,10 +199,9 @@
 				<section class="storage" aria-label="Storage codecs"><div class="topic-title"><h3>Storage codecs</h3><HelpChip topic="storage-codecs" /></div><p>Applies to new results. Existing images keep their recorded codecs.</p>{#if storageError}<p class="error" role="alert">{storageError}</p>{/if}{#if storageStatus}<p role="status">{storageStatus}</p>{/if}
 					{#if storageLoading}<p role="status">Loading storage policy…</p>{:else if storage}<form onsubmit={(event) => { event.preventDefault(); void saveStorage(); }}><div class="storage-grid">
 						<label>Frame codec <small>{source('frame_encoding')}</small><select aria-label="Frame codec" bind:value={draft.frame_encoding} disabled={!mayManage || storageBusy}>{#each codecOptions(draft.frame_encoding) as value}<option value={value} disabled={unavailable(value)}>{value.toUpperCase()}{unavailable(value) ? ' (unavailable)' : ''}</option>{/each}</select></label><label>Frame quality <small>{source('frame_quality')}</small><input aria-label="Frame quality" type="number" min="0" max="100" step="1" bind:value={draft.frame_quality} disabled={!mayManage || storageBusy} /></label>
-						<label>Small ROI codec <small>{source('small_roi_encoding')}</small><select aria-label="Small ROI codec" bind:value={draft.small_roi_encoding} disabled={!mayManage || storageBusy}>{#each codecOptions(draft.small_roi_encoding) as value}<option value={value} disabled={unavailable(value)}>{value.toUpperCase()}{unavailable(value) ? ' (unavailable)' : ''}</option>{/each}</select></label><label>Large ROI codec <small>{source('large_roi_encoding')}</small><select aria-label="Large ROI codec" bind:value={draft.large_roi_encoding} disabled={!mayManage || storageBusy}>{#each codecOptions(draft.large_roi_encoding) as value}<option value={value} disabled={unavailable(value)}>{value.toUpperCase()}{unavailable(value) ? ' (unavailable)' : ''}</option>{/each}</select></label>
-						<label>Large ROI cutoff (px²) <small>{source('large_roi_min_pixels')}</small><input aria-label="Large ROI cutoff" type="number" min="1" step="1" bind:value={draft.large_roi_min_pixels} disabled={!mayManage || storageBusy} /></label><label>ROI quality <small>{source('roi_quality')}</small><input aria-label="ROI quality" type="number" min="0" max="100" step="1" bind:value={draft.roi_quality} disabled={!mayManage || storageBusy} /></label>
-						<label>Mask codec <small>{source('mask_encoding')} · lossless only</small><select aria-label="Mask codec" bind:value={draft.mask_encoding} disabled={!mayManage || storageBusy}>{#each codecOptions(draft.mask_encoding, true) as value}<option value={value} disabled={codecDisabled(value, true)}>{value.toUpperCase()}{codecDisabled(value, true) ? ' (unavailable)' : ''}</option>{/each}</select></label>
-					</div>{#if mayManage}<div class="actions"><button class="primary" disabled={storageBusy || !encodings.length}>{storageBusy ? 'Saving…' : 'Save overrides'}</button><button type="button" class="secondary" disabled={storageBusy} onclick={() => draft = effectiveDraft(storage)}>Discard draft</button></div>{:else}<p class="notice">A project manager can change codec defaults.</p>{/if}
+					</div>
+					<p><strong>ROI storage</strong> {#if roiStorage.storage_layout === 'roi_mask_packed_v1'}Lossless Zstd{typeof roiStorage.zstd_level === 'number' ? ` level ${roiStorage.zstd_level}` : ''}. Each new ROI image and mask share one stored object.{:else}Managed by the server.{/if}</p>
+					{#if mayManage}<div class="actions"><button class="primary" disabled={storageBusy || !encodings.length}>{storageBusy ? 'Saving…' : 'Save overrides'}</button><button type="button" class="secondary" disabled={storageBusy} onclick={() => draft = effectiveDraft(storage)}>Discard draft</button></div>{:else}<p class="notice">A project manager can change frame codec defaults.</p>{/if}
 					</form>{/if}</section>
 			{:else}
 				<section class="postprocessing" aria-label="Postprocessing settings"><div class="topic-title"><h3>Postprocessing</h3><HelpChip topic="project-finalization" /></div>{#if postprocessingError}<p class="error" role="alert">{postprocessingError}</p>{/if}{#if postprocessingStatus}<p role="status">{postprocessingStatus}</p>{/if}

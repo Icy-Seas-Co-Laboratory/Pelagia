@@ -1,6 +1,6 @@
 # Storage codec tradeoffs
 
-Storage codecs are project policy, not preset parameters. A preset defines the scientific processing recipe; the project storage policy determines how newly published image products are encoded. Existing payloads keep their recorded encoding unless a separate, explicitly authorized datastore update is run.
+Projects choose the frame storage codec independently of the processing preset. New candidate and refined ROI images and masks share one lossless Zstandard level 1 object. Existing payloads keep their recorded encoding until an explicitly authorized datastore update rewrites an eligible payload.
 
 ## Codec characteristics
 
@@ -9,11 +9,11 @@ Storage codecs are project policy, not preset parameters. A preset defines the s
 | Zstandard (`zstd`) | Yes | Scientific arrays, masks and compact lossless intermediates | Preserves dtype and shape and is the general lossless choice. |
 | PNG | Yes for supported `uint8`/`uint16` arrays | Lossless image products | Inspectable by common tools, but unsupported array dtypes should use Zstandard. |
 | Raw | Yes | Uncompressed arrays and compatibility workflows | Simple and fast to decode, usually with the largest storage footprint. |
-| JPEG (`jpg`) | No | Frames and ROI imagery when a project accepts lossy storage | Quality affects size and pixel values. Pelagia does not claim byte- or pixel-equivalence after encoding. |
+| JPEG (`jpg`) | No | Frames and historical ROI imagery | Quality affects size and pixel values. Pelagia does not claim byte- or pixel-equivalence after encoding. |
 | JPEG XL (`jxl`) | Depends on configured encoding path | Image products when the deployment codec is available | Requires `imagecodecs`; safe admission of untrusted descriptors is more restricted than PNG/JPEG. |
 | JPEG XS (`jxs`) | Depends on configured encoding path | Low-latency image storage where a compatible deployment provides it | Requires an `imagecodecs` build with JPEG XS support, which public wheels may not provide. |
 
-Binary masks must use a lossless codec (`zstd`, PNG or raw). Project policy can choose separate codecs for small and large ROI images, using the stored crop pixel count as the cutoff, and a separate quality for lossy ROI imagery.
+The stored ROI array has shape height × width × 2, with intensity in channel 0 and mask in channel 1. Both logical products retain their own shape and dtype. Pelagia still provides separate image and mask previews and interoperable exports. Interchange imports retain their source payload encodings for provenance. Small/large ROI codec tiers, ROI quality, and separate mask codec settings are deprecated and accepted for compatibility.
 
 ## Before changing policy
 

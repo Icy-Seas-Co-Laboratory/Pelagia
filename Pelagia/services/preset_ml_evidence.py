@@ -737,15 +737,49 @@ class PresetMlEvidenceService:
             raise PresetMlEvidenceError("Prepared ML model does not match this immutable recipe job.")
 
     @staticmethod
+    def _packed_evidence(
+        row: dict[str, Any], catalog: list[dict[str, Any]], **identity: Any,
+    ) -> dict[str, Any] | None:
+        """Project a typed reply without expanding its full vectors into JSON."""
+        packed = row["output"]["packed_classification"]
+        output = dict(packed["fields"])
+        scores = packed["class_probabilities"]
+        prototype = packed.get("prototype_similarity_meta") or output.get("prototype_similarity")
+        selected = {candidate for candidate in (
+            (output.get("primary_decision") or {}).get("class_index"),
+            (prototype or {}).get("predicted_class"),
+        ) if isinstance(candidate, int) and 0 <= candidate < len(scores)}
+        order = np.argsort(-scores, kind="stable").tolist()
+        selected.update(order[:5])
+        embedding = packed.get("embedding_meta")
+        if embedding is not None:
+            embedding = {**embedding, "values": packed["embedding_values"]}
+        output.update(
+            class_probabilities={
+                **packed["class_probabilities_meta"],
+                "classes": [{**catalog[index], "probability": float(scores[index])}
+                            for index in order if index in selected],
+            },
+            prototype_similarity=prototype,
+            embedding=embedding,
+        )
+        return PresetMlEvidenceService._evidence({**row, "output": output}, include_raw_output=False, **identity)
+
+    @staticmethod
+    def _normalize_packed_catalog(catalog: list[dict[str, Any]], label_catalog: Any) -> list[dict[str, Any]]:
+        return [_readable_class_row(value, label_catalog) for value in catalog]
+
+    @staticmethod
     def _evidence(
-        row: Any, *, observation_id: str, item_id: str, input_sha256: str,
+        row: Any, *, observation_id: str, item_id: str, input_sha256: str | None,
         model: Mapping[str, Any], label_catalog: Any, descriptor: Mapping[str, Any],
         batch_parameters: Mapping[str, Any] | None = None,
         input_metadata: Mapping[str, Any] | None = None,
+        include_raw_output: bool = True,
     ) -> dict[str, Any] | None:
         if not isinstance(row, dict) or row.get("item_id") != item_id:
             raise PresetMlEvidenceError("Oracle returned evidence for a different observation.")
-        if row.get("input_sha256") != input_sha256:
+        if input_sha256 is not None and row.get("input_sha256") != input_sha256:
             raise PresetMlEvidenceError("Oracle returned evidence for different ROI pixels.")
         returned_model = dict(row.get("model") or {})
         if (
@@ -773,7 +807,9 @@ class PresetMlEvidenceService:
             decision = _readable_class_row(decision, label_catalog)
         duration = row.get("duration_ms", (row.get("execution") or {}).get("duration_ms"))
         duration_ms = float(duration) if isinstance(duration, (int, float)) and math.isfinite(duration) else None
-        oracle_result = json_image_output(row)
+        oracle_result = json_image_output(row if include_raw_output else {
+            key: value for key, value in row.items() if key != "output"
+        })
         if input_metadata is not None:
             oracle_result["pelagia_classification_input"] = json_image_output(input_metadata)
         diagnostics = dict((batch_parameters or {}).get("batch_diagnostics") or {})

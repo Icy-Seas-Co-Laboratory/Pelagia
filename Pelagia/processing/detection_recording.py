@@ -11,10 +11,10 @@ import numpy as np
 
 from ..domain import DetectionRecord, normalize_collections
 from .defaults import default_processing_config
-from .frame_codec import encode_array_payload
 from .frame_model import FrameData
 from .mask_augmentation import as_binary_mask
 from .roi_assembly import CandidateRoi
+from .roi_codec import ROI_IMAGE_FORMAT, ROI_MASK_FORMAT, encode_packed_roi, pack_roi, roi_plane_format
 from .timing import measure_phase, record_phase_duration
 
 
@@ -104,7 +104,7 @@ def build_candidate_detection_record(
             crop_x1=crop_x1,
             crop_y1=crop_y1,
         )
-        if store_roi_payload and always_store_mask
+        if store_roi_payload
         else None
     )
 
@@ -120,65 +120,31 @@ def build_candidate_detection_record(
     )
 
     encoding_reference = roi_array if roi_array is not None else object_array
-    # Candidate generation passes fully resolved recording options, so loading
-    # defaults here would repeat configuration work once for every ROI. Keep
-    # standalone callers backward compatible by resolving all absent values
-    # from one snapshot before selecting the codec.
-    defaults = None
-    if (
-        not small_roi_encoding
-        or not large_roi_encoding
-        or large_roi_min_pixels is None
-        or roi_quality is None
-        or not mask_encoding
-    ):
-        with measure_phase("segmentation.recording_configuration_load"):
-            defaults = default_processing_config().roi_recording
-    resolved_small_roi_encoding = small_roi_encoding or defaults.small_roi_encoding
-    resolved_large_roi_encoding = large_roi_encoding or defaults.large_roi_encoding
-    resolved_large_roi_min_pixels = (
-        defaults.large_roi_min_pixels
-        if large_roi_min_pixels is None
-        else int(large_roi_min_pixels)
-    )
-    selected_quality = defaults.roi_quality if roi_quality is None else int(roi_quality)
-    selected_mask_encoding = str(mask_encoding or defaults.mask_encoding)
-    selected_encoding = choose_roi_encoding(
-        encoding_reference,
-        encoding,
-        small_roi_encoding=resolved_small_roi_encoding,
-        large_roi_encoding=resolved_large_roi_encoding,
-        large_roi_min_pixels=resolved_large_roi_min_pixels,
-    )
+    # The codec options remain accepted for request compatibility, but newly
+    # written candidate data is always a packed zstd ROI/mask pair.
+    resolved_large_roi_min_pixels = int(large_roi_min_pixels or 0)
     if store_roi_payload:
         if roi_array is None:
             raise RuntimeError("ROI payload was requested but no ROI array was prepared.")
-        with measure_phase("segmentation.roi_encode"):
-            payload, array_encoding, array_format = encode_array_payload(
-                roi_array,
-                selected_encoding,
-                quality=selected_quality,
-            )
+        if mask_crop is None:
+            raise RuntimeError("Mask payload was requested but no mask crop was prepared.")
+        packed = pack_roi(roi_array, mask_crop)
+        with measure_phase("segmentation.roi_mask_encode"):
+            payload = encode_packed_roi(packed)
+        mask_payload = payload
+        array_encoding = mask_encoding = "zstd"
+        array_format = roi_plane_format(ROI_IMAGE_FORMAT, packed.dtype, roi_array.dtype)
+        mask_format = roi_plane_format(ROI_MASK_FORMAT, packed.dtype, mask_crop.dtype)
         roi_dtype = str(roi_array.dtype)
         roi_shape = list(roi_array.shape)
+        mask_dtype = str(mask_crop.dtype)
+        mask_shape = list(mask_crop.shape)
     else:
         payload = None
         array_encoding = None
         array_format = None
         roi_dtype = None
         roi_shape = []
-
-    if store_roi_payload and always_store_mask:
-        if mask_crop is None:
-            raise RuntimeError("Mask payload was requested but no mask crop was prepared.")
-        with measure_phase("segmentation.mask_encode"):
-            mask_payload, mask_encoding, mask_format = encode_array_payload(
-                mask_crop,
-                selected_mask_encoding,
-            )
-        mask_dtype = str(mask_crop.dtype)
-        mask_shape = list(mask_crop.shape)
-    else:
         mask_payload = None
         mask_encoding = None
         mask_format = None
@@ -249,13 +215,14 @@ def build_candidate_detection_record(
             "roi_payload_stored": bool(store_roi_payload),
             "mask_payload_stored": bool(mask_payload is not None),
             "roi_storage_policy": {
-                "selected_encoding": selected_encoding,
+                "selected_encoding": "zstd" if store_roi_payload else None,
                 "pixel_count": int(encoding_reference.shape[0] * encoding_reference.shape[1]),
                 "large_min_pixels": int(
                     resolved_large_roi_min_pixels
                 ),
-                "quality": selected_quality,
-                "mask_encoding": selected_mask_encoding,
+                "quality": None,
+                "mask_encoding": "zstd" if mask_payload is not None else None,
+                "layout": "roi_mask_packed_v1" if mask_payload is not None else None,
             },
         }
     )

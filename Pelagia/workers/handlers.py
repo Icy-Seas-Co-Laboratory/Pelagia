@@ -21,7 +21,6 @@ from ..processing.classification import (
     refined_bbox_classification_crop,
 )
 from ..processing.detection_candidate import segment_frame
-from ..processing.detection_recording import choose_roi_encoding
 from ..processing.detection_refinement import (
     RoiRefinementOptions,
     identity_refine_detections,
@@ -1089,19 +1088,10 @@ def roi_detection_handler(job: dict[str, Any], context: AppContext) -> dict[str,
     candidate_intermediate_policy = payload.get("candidate_intermediate_policy")
     if candidate_intermediate_policy is not None and not isinstance(candidate_intermediate_policy, Mapping):
         raise ValueError("candidate_intermediate_policy must be an object when supplied.")
-    validate_allowed_storage_encodings(
-        context,
-        *[
-            value
-            for value in (
-                recording_options.get("roi_encoding"),
-                recording_options["small_roi_encoding"],
-                recording_options["large_roi_encoding"],
-                recording_options["mask_encoding"],
-            )
-            if value is not None
-        ],
-    )
+    # Candidate ROI writes are packed zstd regardless of deprecated codec
+    # request fields.  Keep the deployment allowlist check at the actual
+    # persistence boundary.
+    validate_allowed_storage_encodings(context, "zstd")
     frame_payload_kind = resolved_options["source"]["frame_payload_kind"]
     frame_kwargs = segment_frame_kwargs(resolved_options)
     progress = JobProgressReporter(
@@ -1398,8 +1388,7 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
     with measure_phase("refinement.options_resolution"):
         options = _roi_refinement_options_from_payload(payload, context)
         storage = resolve_project_storage_settings(context, project_id)
-        if options.encoding is not None:
-            validate_allowed_storage_encodings(context, options.encoding)
+        validate_allowed_storage_encodings(context, "zstd")
     allow_frame_expansion = bool(payload.get("allow_frame_expansion", True))
     expansion_payload_kind = str(payload.get("expansion_frame_payload_kind", "preprocessed"))
     if requested_method in {HEURISTIC_V2_METHOD_NAME, HEURISTIC_V2B_METHOD_NAME, HEURISTIC_V3_METHOD_NAME} and expansion_payload_kind != "preprocessed":
@@ -1444,17 +1433,7 @@ def roi_refinement_handler(job: dict[str, Any], context: AppContext) -> dict[str
         )
     )
     refined_records = [
-        result.as_detection_record(
-            encoding=choose_roi_encoding(
-                result.roi,
-                encoding=options.encoding,
-                small_roi_encoding=storage.small_roi_encoding,
-                large_roi_encoding=storage.large_roi_encoding,
-                large_roi_min_pixels=storage.large_roi_min_pixels,
-            ),
-            quality=storage.roi_quality,
-            mask_encoding=storage.mask_encoding,
-        )
+        result.as_detection_record()
         for result in results
     ]
     # Refinement may be a single model batch; pause/cancel again immediately

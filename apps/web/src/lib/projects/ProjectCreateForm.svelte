@@ -1,22 +1,12 @@
 <script lang="ts">
-	export type ProjectStorageOverrides = {
-		frame_encoding?: string;
-		frame_quality?: number;
-		small_roi_encoding?: string;
-		large_roi_encoding?: string;
-		large_roi_min_pixels?: number;
-		roi_quality?: number;
-		mask_encoding?: string;
-	};
-
-type StorageEncodingKey = 'frame_encoding' | 'small_roi_encoding' | 'large_roi_encoding';
+	import type { StoragePolicyOptions } from '#lib/workspace.svelte';
 
 	export type ProjectCreationRequest = {
 		project_key: string;
 		project_name?: string;
 		description?: string;
 		metadata: Record<string, unknown>;
-		storage_settings?: ProjectStorageOverrides;
+		storage_settings?: StoragePolicyOptions;
 	};
 
 	let {
@@ -40,15 +30,9 @@ type StorageEncodingKey = 'frame_encoding' | 'small_roi_encoding' | 'large_roi_e
 	let metadataText = $state('');
 	let frameEncoding = $state('');
 	let frameQuality = $state('');
-	let smallRoiEncoding = $state('');
-	let largeRoiEncoding = $state('');
-	let largeRoiMinPixels = $state('');
-	let roiQuality = $state('');
-	let maskEncoding = $state('');
 	let validationError = $state('');
 	let submitting = $state(false);
 
-	const maskEncodings = $derived(storageEncodings.filter((encoding) => ['zstd', 'png', 'raw'].includes(encoding)));
 	const disabled = $derived(busy || submitting);
 
 	function optionalText(value: string): string | undefined {
@@ -79,20 +63,10 @@ type StorageEncodingKey = 'frame_encoding' | 'small_roi_encoding' | 'large_roi_e
 			metadata = parsed as Record<string, unknown>;
 		}
 
-		const storage_settings: ProjectStorageOverrides = {};
-		const put = (key: StorageEncodingKey, value: string) => {
-			if (value && storageEncodings.includes(value)) storage_settings[key] = value;
-		};
-		put('frame_encoding', frameEncoding);
-		put('small_roi_encoding', smallRoiEncoding);
-		put('large_roi_encoding', largeRoiEncoding);
-		if (maskEncoding && maskEncodings.includes(maskEncoding)) storage_settings.mask_encoding = maskEncoding;
+		const storage_settings: StoragePolicyOptions = {};
+		if (frameEncoding && storageEncodings.includes(frameEncoding)) storage_settings.frame_encoding = frameEncoding;
 		const frameQualityValue = optionalInteger(frameQuality, 'Frame quality', 0, 100);
-		const roiQualityValue = optionalInteger(roiQuality, 'ROI quality', 0, 100);
-		const cutoffValue = optionalInteger(largeRoiMinPixels, 'Large ROI cutoff', 1);
 		if (frameQualityValue !== undefined) storage_settings.frame_quality = frameQualityValue;
-		if (roiQualityValue !== undefined) storage_settings.roi_quality = roiQualityValue;
-		if (cutoffValue !== undefined) storage_settings.large_roi_min_pixels = cutoffValue;
 
 		return {
 			project_key: projectKey.trim(),
@@ -125,16 +99,11 @@ type StorageEncodingKey = 'frame_encoding' | 'small_roi_encoding' | 'large_roi_e
 			<label>Scientific metadata <span class="optional">JSON object</span><textarea bind:value={metadataText} rows="5" spellcheck="false" placeholder={'{"instrument": "..."}'} disabled={disabled}></textarea></label>
 			{#if storageEncodings.length}
 				<fieldset>
-					<legend>Storage policy overrides <span class="optional">optional</span></legend>
-					<p class="hint">Only applies to products created after the project is created. Leave blank to inherit the server policy.</p>
+					<legend>Frame storage overrides <span class="optional">optional</span></legend>
+					<p class="hint">Leave blank to inherit the server’s frame storage policy. ROI storage is managed by the server.</p>
 					<div class="storage-grid">
 						<label>Frame encoding <select aria-label="Frame encoding" bind:value={frameEncoding} disabled={disabled}><option value="">Inherit server policy</option>{#each storageEncodings as encoding}<option value={encoding}>{encoding.toUpperCase()}</option>{/each}</select></label>
 						<label>Frame quality <input bind:value={frameQuality} type="number" min="0" max="100" step="1" placeholder="Server default" disabled={disabled} /></label>
-						<label>Small ROI encoding <select aria-label="Small ROI encoding" bind:value={smallRoiEncoding} disabled={disabled}><option value="">Inherit server policy</option>{#each storageEncodings as encoding}<option value={encoding}>{encoding.toUpperCase()}</option>{/each}</select></label>
-						<label>Large ROI encoding <select aria-label="Large ROI encoding" bind:value={largeRoiEncoding} disabled={disabled}><option value="">Inherit server policy</option>{#each storageEncodings as encoding}<option value={encoding}>{encoding.toUpperCase()}</option>{/each}</select></label>
-						<label>Large ROI cutoff (px²) <input bind:value={largeRoiMinPixels} type="number" min="1" step="1" placeholder="Server default" disabled={disabled} /></label>
-						<label>ROI quality <input bind:value={roiQuality} type="number" min="0" max="100" step="1" placeholder="Server default" disabled={disabled} /></label>
-						<label>Mask encoding <select aria-label="Mask encoding" bind:value={maskEncoding} disabled={disabled}><option value="">Inherit server policy</option>{#each maskEncodings as encoding}<option value={encoding}>{encoding.toUpperCase()}</option>{/each}</select></label>
 					</div>
 				</fieldset>
 			{:else}

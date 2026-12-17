@@ -1,20 +1,19 @@
 """Durable Oracle evidence for immutable recipe Review observations.
 
-This adapter deliberately reuses the existing inference run and batch ledger.
-The legacy ledger originally named only ``detections_refined`` rows; migration
-0058 adds an exclusive versioned-observation target without weakening either
-project boundary.
+Queued recipe claims publish atomically. Direct and historical recipe runs
+continue to use the request ledger for their exact checkpoint completion proof.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
 from ..utils.serialization import json_ready
 from .model_labels import register_model_label_catalog
+from .preset_ml_result_spool import PresetMlResultSpool, checkpoint_evidence_sql
 from .processing_recipe_products import RECIPE_JOB_STAGE
 
 
@@ -559,6 +558,31 @@ class PresetMlEvidenceRepository:
         normalized = [dict(row) for row in results]
         if not normalized:
             raise ValueError("Inference batch outcomes must not be empty.")
+        # These values are derived only from the immutable Oracle replies.  Do
+        # this CPU and allocation-heavy work before opening the serialized
+        # ledger transaction; reservation membership and identity validation
+        # remain below while the batch row is locked.
+        for outcome in normalized:
+            status = str(outcome["status"])
+            evidence = outcome.get("evidence")
+            if status not in {"succeeded", "failed"} or (
+                (status == "succeeded") != (evidence is not None)
+            ):
+                raise ValueError("Inference outcome status and evidence disagree.")
+        outcomes = {str(row["observation_id"]): row for row in normalized}
+        item_updates = [{
+            "observation_id": observation_id,
+            "item_id": str(outcome["item_id"]),
+            "input_sha256": str(outcome["input_sha256"]),
+            "status": str(outcome["status"]),
+            "detail": json_ready(outcome.get("detail") or {}),
+        } for observation_id, outcome in outcomes.items()]
+        evidence_rows = [
+            self._evidence_row(observation_id, outcome["evidence"])
+            for observation_id, outcome in outcomes.items()
+            if outcome.get("evidence") is not None
+        ]
+        failed = sum(str(row["status"]) == "failed" for row in normalized)
         with self.repository.connect() as connection:
             try:
                 with connection.cursor() as cursor:
@@ -583,29 +607,15 @@ class PresetMlEvidenceRepository:
                             WHERE batch_id=%s""", (batch["id"],),
                     )
                     reserved = {row["observation_id"]: row for row in cursor.fetchall()}
-                    outcomes = {str(row["observation_id"]): row for row in normalized}
                     if len(outcomes) != len(normalized) or set(outcomes) != set(reserved):
                         raise ValueError("Inference outcomes differ from their reserved batch.")
                     for observation_id, outcome in outcomes.items():
                         expected = reserved[observation_id]
-                        status = str(outcome["status"])
-                        evidence = outcome.get("evidence")
-                        if status not in {"succeeded", "failed"} or (
-                            (status == "succeeded") != (evidence is not None)
-                        ):
-                            raise ValueError("Inference outcome status and evidence disagree.")
                         if (
                             str(outcome["item_id"]) != str(expected["item_id"])
                             or str(outcome["input_sha256"]) != str(expected["input_sha256"])
                         ):
                             raise ValueError("Inference outcome identity differs from its reservation.")
-                    item_updates = [{
-                        "observation_id": observation_id,
-                        "item_id": str(outcome["item_id"]),
-                        "input_sha256": str(outcome["input_sha256"]),
-                        "status": str(outcome["status"]),
-                        "detail": json_ready(outcome.get("detail") or {}),
-                    } for observation_id, outcome in outcomes.items()]
                     cursor.execute(
                         f"""UPDATE {self.schema}.classification_inference_batch_items item
                             SET status=outcome.status, detail=outcome.detail, completed_at=NOW()
@@ -620,17 +630,11 @@ class PresetMlEvidenceRepository:
                               AND item.status <> 'succeeded'""",
                         (json.dumps(item_updates), batch["id"]),
                     )
-                    evidence_rows = [
-                        self._evidence_row(str(observation_id), outcome["evidence"])
-                        for observation_id, outcome in outcomes.items()
-                        if outcome.get("evidence") is not None
-                    ]
                     if evidence_rows:
                         self._insert_evidence_batch(
                             cursor, project_id=project_id,
                             inference_run_id=inference_run_id, rows=evidence_rows,
                         )
-                    failed = sum(str(row["status"]) == "failed" for row in normalized)
                     cursor.execute(
                         f"""UPDATE {self.schema}.classification_inference_batches
                             SET status=%s, error_detail=%s, completed_at=NOW()
@@ -787,6 +791,27 @@ class PresetMlEvidenceRepository:
                  inference_run_id, inference_run_id, project_id, list(checkpoint_ids)),
             )
             rows = {str(row["checkpoint_id"]): row for row in cursor}
+            coverage = checkpoint_evidence_sql(
+                self.schema, project="unit.project_id", checkpoint="unit.checkpoint_id",
+                run="unit.inference_run_id",
+            )
+            cursor.execute(
+                f"""SELECT DISTINCT ON (unit.checkpoint_id) unit.checkpoint_id, unit.observation_count,
+                           unit.inference_run_id, results.evidence_count
+                    FROM {self.schema}.preset_ml_handoff_units unit
+                    CROSS JOIN LATERAL ({coverage}) results
+                    WHERE unit.project_id=%s AND unit.checkpoint_id=ANY(%s::uuid[])
+                      AND unit.status='complete' AND unit.claim_group_id IS NOT NULL
+                      AND (%s::uuid IS NULL OR unit.inference_run_id=%s)
+                    ORDER BY unit.checkpoint_id, unit.completed_at DESC, unit.id""",
+                (project_id, list(checkpoint_ids), inference_run_id, inference_run_id),
+            )
+            for row in cursor:
+                rows[str(row["checkpoint_id"])].update(
+                    inference_run_id=str(row["inference_run_id"]), succeeded=row["evidence_count"],
+                    evidence_count=row["evidence_count"], failed=0, reserved=0,
+                    zero_markers=int(row["observation_count"] == 0),
+                )
         statuses = {}
         for checkpoint_id in checkpoint_ids:
             counts = rows[checkpoint_id]
@@ -921,27 +946,26 @@ class PresetMlEvidenceRepository:
             return {"enabled": True, "complete": True, "completed_zero_job": True,
                     "inference_run_id": str(run["id"]), "checkpoint_count": 0,
                     "observation_count": 0}
+        coverage = checkpoint_evidence_sql(
+            self.schema, project="checkpoint.project_id", checkpoint="checkpoint.id", run="inference.id",
+        )
         cursor.execute(
-            f"""SELECT checkpoint.id,
-                       marker.observation_count,
-                       count(DISTINCT item.versioned_observation_id)
-                           FILTER (WHERE item.status='succeeded') AS succeeded,
-                       count(DISTINCT evidence.versioned_observation_id) AS evidence_count,
-                       count(DISTINCT batch.id)
-                           FILTER (WHERE batch.status='complete' AND item.id IS NULL) AS zero_markers
+            f"""SELECT checkpoint.id, marker.observation_count, results.evidence_count,
+                       EXISTS (SELECT 1 FROM {self.schema}.preset_ml_handoff_units unit
+                           WHERE unit.project_id=checkpoint.project_id AND unit.checkpoint_id=checkpoint.id
+                             AND unit.inference_run_id=inference.id AND unit.status='complete'
+                             AND unit.observation_count=0)
+                       OR EXISTS (SELECT 1 FROM {self.schema}.classification_inference_batches batch
+                           WHERE batch.project_id=checkpoint.project_id AND batch.recipe_checkpoint_id=checkpoint.id
+                             AND batch.inference_run_id=inference.id AND batch.status='complete'
+                             AND NOT EXISTS (SELECT 1 FROM {self.schema}.classification_inference_batch_items item
+                                             WHERE item.batch_id=batch.id)) AS completed_zero
                 FROM {self.schema}.processing_recipe_checkpoints checkpoint
+                CROSS JOIN (SELECT %s::uuid AS id) inference
                 LEFT JOIN {self.schema}.recipe_observation_projection_checkpoints marker
                   ON marker.checkpoint_id=checkpoint.id AND marker.project_id=checkpoint.project_id
-                LEFT JOIN {self.schema}.classification_inference_batches batch
-                  ON batch.project_id=checkpoint.project_id AND batch.inference_run_id=%s
-                LEFT JOIN {self.schema}.classification_inference_batch_items item
-                  ON item.batch_id=batch.id
-                 AND COALESCE(item.recipe_checkpoint_id,batch.recipe_checkpoint_id)=checkpoint.id
-                LEFT JOIN {self.schema}.classification_evidence evidence
-                  ON evidence.inference_run_id=item.inference_run_id
-                 AND evidence.versioned_observation_id=item.versioned_observation_id
+                CROSS JOIN LATERAL ({coverage}) results
                 WHERE checkpoint.project_id=%s AND checkpoint.job_id=%s
-                GROUP BY checkpoint.id, marker.observation_count
                 ORDER BY checkpoint.id""",
             (run["id"], project_id, checkpoint_job_id),
         )
@@ -954,12 +978,9 @@ class PresetMlEvidenceRepository:
                 raise ValueError("ML evidence requires every recipe checkpoint in Review.")
             expected = int(expected)
             if expected == 0:
-                if int(row.get("zero_markers") or 0) != 1:
+                if not row["completed_zero"]:
                     raise ValueError("Zero-ROI checkpoint has no durable ML completion marker.")
-            elif (
-                int(row.get("succeeded") or 0) != expected
-                or int(row.get("evidence_count") or 0) != expected
-            ):
+            elif int(row["evidence_count"]) != expected:
                 raise ValueError("ML evidence does not cover the exact checkpoint observation population.")
         return {"enabled": True, "complete": True, "completed_zero_job": False,
                 "inference_run_id": str(run["id"]), "checkpoint_count": checkpoint_count,
@@ -986,6 +1007,11 @@ class PresetMlEvidenceRepository:
         prototype_similarity = prototype.get("nearest_similarity")
         if prototype_similarity is None and prototype_class is not None:
             prototype_similarity = dict(prototype.get("similarities") or {}).get(str(prototype_class))
+        knn = dict((evidence.get("evidence") or {}).get("knn") or {})
+        knn_class = knn.get("strongest_label", knn.get("predicted_class", knn.get("class_index")))
+        weighted_support = knn.get("weighted_support")
+        if weighted_support is None and isinstance(knn.get("weighted_label_support"), Mapping):
+            weighted_support = knn["weighted_label_support"].get(str(knn_class))
         return json_ready({
             "observation_id": observation_id,
             "predicted_class": decision.get("class_index"),
@@ -995,6 +1021,10 @@ class PresetMlEvidenceRepository:
             "prototype_class": prototype_class,
             "prototype_similarity": prototype_similarity,
             "prototype_margin": prototype.get("similarity_margin"),
+            "knn_class": knn_class,
+            "knn_agreement": knn.get("label_agreement", knn.get("agreement")),
+            "knn_weighted_support": weighted_support,
+            "knn_margin": knn.get("label_support_margin", knn.get("margin")),
             "probabilities": probabilities,
             "evidence_packet": {
                 "decision": evidence.get("decision"),
@@ -1006,21 +1036,93 @@ class PresetMlEvidenceRepository:
             "oracle_result": evidence.get("oracle_result") or {},
         })
 
+    def publish_claim_results(
+        self, cursor, *, project_id: str, inference_run_id: str, claim_id: str,
+        spool: PresetMlResultSpool, expected_count: int,
+    ) -> None:
+        """Publish the claim results inside the fenced handoff transaction."""
+        with cursor.copy(
+            f"""COPY {self.schema}.preset_ml_result_chunks
+                (id,project_id,inference_run_id,claim_id,raw_bytes,payload_zstd) FROM STDIN (FORMAT BINARY)"""
+        ) as copy:
+            copy.set_types(["uuid", "uuid", "uuid", "uuid", "int4", "bytea"])
+            project, run, claim = UUID(project_id), UUID(inference_run_id), UUID(claim_id)
+            for chunk, size, payload in spool.archives():
+                copy.write_row((UUID(chunk), project, run, claim, size, payload))
+        self._insert_evidence_batch(
+            cursor, project_id=project_id, inference_run_id=inference_run_id,
+            rows=spool.rows(), claim_id=claim_id, expected_count=expected_count,
+        )
+
     def _insert_evidence_batch(
         self, cursor, *, project_id: str, inference_run_id: str,
-        rows: Sequence[Mapping[str, Any]],
+        rows: Iterable[Mapping[str, Any]], claim_id: str | None = None,
+        expected_count: int | None = None,
     ) -> None:
-        """Insert a request's evidence using one mapping lookup and one insert."""
+        """Insert a request's evidence using a transaction-local COPY stage.
+
+        A classification packet can contain one probability record per model
+        class, so passing a whole request as one JSONB value causes PostgreSQL
+        to parse a large JSON document before it can insert the individual
+        rows.  COPY keeps the durable per-field JSONB representation unchanged
+        while avoiding that enclosing JSONB document and its recordset walk.
+        The temporary relation is scoped to the pooled connection and cleared
+        on every commit, so it cannot expose one transaction's evidence to the
+        next borrower of that connection.
+        """
+        stage = "pg_temp._pelagia_classification_evidence_input"
         cursor.execute(
-            f"""WITH input AS (
-                    SELECT * FROM jsonb_to_recordset(%s::jsonb) AS value(
-                        observation_id uuid, predicted_class integer, predicted_label_name text,
-                        confidence double precision, probability_margin double precision,
-                        prototype_class integer, prototype_similarity double precision,
-                        prototype_margin double precision, probabilities jsonb,
-                        evidence_packet jsonb, oracle_result jsonb
-                    )
-                ), artifact AS (
+            f"""CREATE TEMPORARY TABLE IF NOT EXISTS {stage} (
+                    observation_id uuid PRIMARY KEY,
+                    predicted_class integer,
+                    predicted_label_name text,
+                    confidence double precision,
+                    probability_margin double precision,
+                    prototype_class integer,
+                    prototype_similarity double precision,
+                    prototype_margin double precision,
+                    knn_class integer,
+                    knn_agreement double precision,
+                    knn_weighted_support double precision,
+                    knn_margin double precision,
+                    probabilities jsonb NOT NULL,
+                    evidence_packet jsonb NOT NULL,
+                    oracle_result jsonb NOT NULL
+                ) ON COMMIT DELETE ROWS"""
+        )
+        with cursor.copy(
+            f"""COPY {stage} (
+                    observation_id,predicted_class,predicted_label_name,
+                    confidence,probability_margin,prototype_class,
+                    prototype_similarity,prototype_margin,probabilities,
+                    knn_class,knn_agreement,knn_weighted_support,knn_margin,
+                    evidence_packet,oracle_result
+                ) FROM STDIN"""
+        ) as copy:
+            for row in rows:
+                copy.write_row((
+                    row["observation_id"],
+                    row.get("predicted_class"),
+                    row.get("predicted_label_name"),
+                    row.get("confidence"),
+                    row.get("probability_margin"),
+                    row.get("prototype_class"),
+                    row.get("prototype_similarity"),
+                    row.get("prototype_margin"),
+                    json.dumps(row["probabilities"]),
+                    row.get("knn_class"),
+                    row.get("knn_agreement"),
+                    row.get("knn_weighted_support"),
+                    row.get("knn_margin"),
+                    json.dumps(row["evidence_packet"]),
+                    json.dumps(row["oracle_result"]),
+                ))
+        if expected_count is not None:
+            cursor.execute(f"SELECT count(*) AS count FROM {stage}")
+            if cursor.fetchone()["count"] != expected_count:
+                raise ValueError("A complete ML claim requires one result per claimed observation.")
+        cursor.execute(
+            f"""WITH artifact AS (
                     SELECT model_artifact_id FROM {self.schema}.classification_inference_runs
                     WHERE id=%s AND project_id=%s
                 )
@@ -1028,19 +1130,26 @@ class PresetMlEvidenceRepository:
                     (project_id, refined_detection_id, versioned_observation_id, inference_run_id,
                      predicted_label_id, predicted_class_index, predicted_label_name, confidence,
                      probability_margin, prototype_class_index, prototype_similarity, prototype_margin,
-                     probabilities, evidence_packet, oracle_result)
+                     knn_class_index, knn_agreement, knn_weighted_support, knn_margin,
+                     ml_confidence_real, ml_probability_margin_real, ml_prototype_similarity_real,
+                     ml_prototype_margin_real, ml_knn_agreement_real, ml_knn_weighted_support_real,
+                     ml_knn_margin_real, probabilities, evidence_packet, oracle_result, ml_claim_id)
                 SELECT %s,NULL,input.observation_id,%s,mapping.project_label_id,
                        input.predicted_class,input.predicted_label_name,input.confidence,
                        input.probability_margin,input.prototype_class,input.prototype_similarity,
-                       input.prototype_margin,input.probabilities,input.evidence_packet,input.oracle_result
-                FROM input
+                       input.prototype_margin,input.knn_class,input.knn_agreement,input.knn_weighted_support,
+                       input.knn_margin,input.confidence::real,input.probability_margin::real,
+                       input.prototype_similarity::real,input.prototype_margin::real,input.knn_agreement::real,
+                       input.knn_weighted_support::real,input.knn_margin::real,input.probabilities,
+                       input.evidence_packet,input.oracle_result,%s
+                FROM {stage} input
                 LEFT JOIN artifact ON true
                 LEFT JOIN {self.schema}.model_class_mappings mapping
                   ON mapping.model_artifact_id=artifact.model_artifact_id
                  AND mapping.class_index=input.predicted_class
                 ON CONFLICT (inference_run_id, versioned_observation_id)
                     WHERE versioned_observation_id IS NOT NULL DO NOTHING""",
-            (json.dumps(list(rows)), inference_run_id, project_id, project_id, inference_run_id),
+            (inference_run_id, project_id, project_id, inference_run_id, claim_id),
         )
 
     def _insert_evidence(

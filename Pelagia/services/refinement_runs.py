@@ -18,6 +18,7 @@ from uuid import UUID
 
 import numpy as np
 
+from ..processing.roi_codec import ROI_ZSTD_LEVEL, roi_plane_dtype, roi_plane_index
 from ..storage.postgres import PostgresRepository
 from ..storage.processing_runs import ProcessingRunRepository, _uuid
 from .asset_preparation import AssetPreparationService
@@ -41,7 +42,9 @@ VERSIONED_REFINEMENT_FROZEN_SETTINGS = MappingProxyType({
         "overlap_reconciliation_enabled": False,
         "residual_discovery_enabled": False,
     }),
-    "output": MappingProxyType({"roi_encoding": "raw", "mask_encoding": "raw"}),
+    "output": MappingProxyType({
+        "roi_encoding": "zstd", "mask_encoding": "zstd", "packed_roi": True, "level": ROI_ZSTD_LEVEL,
+    }),
 })
 
 
@@ -172,6 +175,20 @@ class RefinementRunService:
                 # legacy replacement changes a not-yet-visited page, PostgreSQL
                 # aborts this transaction instead of freezing a mixed snapshot.
                 connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        f"""SELECT resolved_config FROM {self.repository.schema}.processing_runs
+                            WHERE project_id=%s AND request_id=%s""",
+                        (project, request),
+                    )
+                    previous = cursor.fetchone()
+                # Preserve the request identity of submissions made before
+                # the packed format was introduced. freeze still checks the
+                # request's remaining intent, including selected assets.
+                if previous and previous["resolved_config"].get("frozen_settings", {}).get("output") == {
+                    "roi_encoding": "raw", "mask_encoding": "raw",
+                }:
+                    config["frozen_settings"]["output"] = {"roi_encoding": "raw", "mask_encoding": "raw"}
                 run_id, created = self.processing_runs.freeze(
                     project_id=project,
                     request_id=request,
@@ -186,6 +203,8 @@ class RefinementRunService:
                     # request.  Do not inspect current candidates or assets.
                     connection.commit()
                     return run_id
+                if "zstd" not in self.repository.config.image_data_storage.allowed_encodings:
+                    raise ValueError("Storage codec zstd is disabled by image_data_storage.allowed_encodings.")
 
                 with connection.cursor() as cursor:
                     planned_targets: list[tuple[RefinementTargetPlan, dict[str, Any]]] = []
@@ -230,7 +249,7 @@ class RefinementRunService:
                             project_id=str(project),
                             asset_id=str(asset),
                             run_id=str(target["acquisition_run_id"]),
-                            payload={"generation_id": str(generation_id)},
+                            payload={"generation_id": str(generation_id), "packed_roi": True},
                             submitted_by_user_id=submitted_by_user_id,
                             submitted_by_username=submitted_by_username,
                         )
@@ -459,10 +478,14 @@ class RefinementRunService:
                 ):
                     raise ValueError(f"Candidate {row['candidate_id']} has incomplete payload provenance.")
                 candidate_decoded_bytes = 0
+                packed_dtypes = []
                 for prefix in ("roi", "mask"):
                     encoding = record.get(f"{prefix}_encoding")
                     payload_format = record.get(f"{prefix}_format")
-                    if _LOSSLESS_ARRAY_ENCODINGS.get(encoding) != payload_format:
+                    plane = roi_plane_index(payload_format)
+                    packed = encoding == "zstd" and plane == (0 if prefix == "roi" else 1)
+                    if not packed and (encoding not in _LOSSLESS_ARRAY_ENCODINGS
+                                       or _LOSSLESS_ARRAY_ENCODINGS[encoding] != payload_format):
                         raise ValueError(
                             f"Candidate {row['candidate_id']} {prefix} input must use raw or zstd array encoding."
                         )
@@ -479,9 +502,17 @@ class RefinementRunService:
                         raise ValueError(
                             f"Candidate {row['candidate_id']} {prefix} input needs a positive two-dimensional shape."
                         )
-                    candidate_decoded_bytes += int(np.prod(shape, dtype=object)) * np.dtype(
-                        record[f"{prefix}_dtype"]
-                    ).itemsize
+                    dtype = np.dtype(record[f"{prefix}_dtype"])
+                    physical = roi_plane_dtype(payload_format, dtype) if packed else dtype
+                    if packed:
+                        packed_dtypes.append(physical)
+                    candidate_decoded_bytes += int(np.prod(shape, dtype=object)) * physical.itemsize
+                if packed_dtypes:
+                    if (len(packed_dtypes) != 2 or packed_dtypes[0] != packed_dtypes[1]
+                            or row["roi_payload_ref"] != row["mask_payload_ref"]
+                            or record["roi_shape"] != record["mask_shape"] or roi_bytes != mask_bytes):
+                        raise ValueError(f"Candidate {row['candidate_id']} has inconsistent packed ROI provenance.")
+                    mask_bytes = 0
                 crop = tuple(record.get(field) for field in (
                     "crop_bbox_x", "crop_bbox_y", "crop_bbox_w", "crop_bbox_h"
                 ))

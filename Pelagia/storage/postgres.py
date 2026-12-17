@@ -15,12 +15,25 @@ from typing import Any, Iterable, Literal, Mapping, Sequence
 
 from ..config import CoreConfig
 from ..domain import AssetKind, ClassificationResultRecord, DetectionRecord, FrameRecord, JobStatus, ModelRecord, PipelineStage, PlannedRun, normalize_collections
+from ..processing.roi_codec import roi_plane_index
 from ..utils.serialization import json_ready
 from ..utils.validation import validate_schema_name
 from .blob_store import ProjectPayloadStoreUnavailable, create_skerrykv_store
 from .skerrykv import SkerryKVError
 from .count_sampling import count_sample
 from .output import OutputStore
+
+
+def _has_packed_roi_pair(detection: DetectionRecord) -> bool:
+    """Whether two logical ROI planes share one packed payload object."""
+    return bool(
+        detection.roi_payload is not None
+        and detection.mask_payload is not None
+        and bytes(detection.roi_payload) == bytes(detection.mask_payload)
+        and roi_plane_index(detection.roi_format) == 0
+        and roi_plane_index(detection.mask_format) == 1
+    )
+
 
 try:
     import psycopg
@@ -62,6 +75,7 @@ REQUIRED_SCHEMA_TABLES = (
     "preset_ml_handoffs",
     "preset_ml_handoff_requests",
     "preset_ml_handoff_units",
+    "preset_ml_result_chunks",
     "classification_evidence",
     "clustering_evidence",
     "embedding_evidence",
@@ -578,20 +592,40 @@ class PostgresRepository:
         }
 
     @staticmethod
-    def _hydrate_detection_row(row: dict[str, Any], store, *, include_roi: bool = True) -> dict[str, Any]:
+    def _hydrate_detection_row(
+        row: dict[str, Any], store, *, include_roi: bool = True,
+        payload_cache: dict[str, bytes] | None = None,
+    ) -> dict[str, Any]:
         if store is not None:
             for field in ("roi_payload", "mask_payload") if include_roi else ("mask_payload",):
                 if row.get(field) is None and row.get(f"{field}_ref"):
-                    row[field] = store.get_store(str(row[f"{field}_ref"]))
+                    reference = str(row[f"{field}_ref"])
+                    if payload_cache is not None and reference in payload_cache:
+                        row[field] = payload_cache[reference]
+                    else:
+                        payload = store.get_store(reference)
+                        row[field] = payload
+                        if payload_cache is not None:
+                            payload_cache[reference] = payload
         return row
 
     def _hydrate_detection_rows(self, rows, *, cursor=None, include_roi: bool = True):
         frame_ids = {str(row["frame_id"]) for row in rows if row.get("roi_payload_ref") or row.get("mask_payload_ref")}
         stores = self._hot_stores_for_frames(frame_ids, cursor=cursor)
-        return [
-            self._hydrate_detection_row(row, stores.get(str(row.get("frame_id"))), include_roi=include_roi)
-            for row in rows
-        ]
+        payload_caches: dict[int, dict[str, bytes]] = {}
+        hydrated = []
+        for row in rows:
+            store = stores.get(str(row.get("frame_id")))
+            if store is None:
+                hydrated.append(row)
+                continue
+            # Stores can share digest keys across project rows while resolving
+            # through different endpoints. Scope the cache by store identity.
+            scoped_cache = payload_caches.setdefault(id(store), {})
+            hydrated.append(self._hydrate_detection_row(
+                row, store, include_roi=include_roi, payload_cache=scoped_cache,
+            ))
+        return hydrated
 
     @contextmanager
     def connect(self):
@@ -1222,17 +1256,26 @@ class PostgresRepository:
                         SELECT coalesce(sum(roi_bytes), 0)::bigint AS roi_bytes,
                                coalesce(sum(mask_bytes), 0)::bigint AS mask_bytes
                         FROM (
-                            SELECT roi_payload_bytes AS roi_bytes, mask_payload_bytes AS mask_bytes
+                            SELECT roi_payload_bytes AS roi_bytes,
+                                   CASE WHEN roi_payload_ref IS NOT NULL
+                                          AND roi_payload_ref = mask_payload_ref
+                                        THEN 0 ELSE mask_payload_bytes END AS mask_bytes
                             FROM {self.schema}.detection_candidate roi
                             JOIN {self.schema}.frames frame ON frame.id = roi.frame_id
                             JOIN project_assets asset ON asset.id = frame.asset_id
                             UNION ALL
-                            SELECT roi_payload_bytes, mask_payload_bytes
+                            SELECT roi_payload_bytes,
+                                   CASE WHEN roi_payload_ref IS NOT NULL
+                                          AND roi_payload_ref = mask_payload_ref
+                                        THEN 0 ELSE mask_payload_bytes END
                             FROM {self.schema}.detections_refined roi
                             JOIN {self.schema}.frames frame ON frame.id = roi.frame_id
                             JOIN project_assets asset ON asset.id = frame.asset_id
                             UNION ALL
-                            SELECT roi_payload_bytes, mask_payload_bytes
+                            SELECT roi_payload_bytes,
+                                   CASE WHEN roi_payload_ref IS NOT NULL
+                                          AND roi_payload_ref = mask_payload_ref
+                                        THEN 0 ELSE mask_payload_bytes END
                             FROM {self.schema}.versioned_refined_rois WHERE project_id = %s
                         ) payloads
                     ), queue AS (
@@ -3618,11 +3661,14 @@ class PostgresRepository:
             if not pending:
                 return
             payloads: list[bytes] = []
+            paired_payloads: dict[int, bool] = {}
             for detection in pending:
                 if detection.roi_payload is not None:
                     payloads.append(bytes(detection.roi_payload))
+                paired_payloads[id(detection)] = _has_packed_roi_pair(detection)
                 if detection.mask_payload is not None:
-                    payloads.append(bytes(detection.mask_payload))
+                    if not paired_payloads[id(detection)]:
+                        payloads.append(bytes(detection.mask_payload))
             if payloads and store is None:
                 raise RuntimeError("Hot object storage is not configured for ROI payloads.")
             put_many = getattr(store, "put_many", None)
@@ -3635,8 +3681,14 @@ class PostgresRepository:
             ref_iter = iter(refs)
             parameter_rows = []
             for detection in pending:
-                roi_ref = next(ref_iter) if detection.roi_payload is not None else detection.roi_payload_ref
-                mask_ref = next(ref_iter) if detection.mask_payload is not None else detection.mask_payload_ref
+                roi_ref = (
+                    next(ref_iter)
+                    if detection.roi_payload is not None else detection.roi_payload_ref
+                )
+                mask_ref = (
+                    roi_ref if paired_payloads[id(detection)] else next(ref_iter)
+                    if detection.mask_payload is not None else detection.mask_payload_ref
+                )
                 stored = replace(detection, roi_payload=None, mask_payload=None,
                                  roi_payload_ref=roi_ref, mask_payload_ref=mask_ref)
                 parameter_rows.append(parameters(detection, stored))
@@ -3728,11 +3780,14 @@ class PostgresRepository:
                         return
                     store = frame_stores[str(pending[0][2].frame_id)]
                     payloads: list[bytes] = []
+                    paired_payloads: dict[int, bool] = {}
                     for _, _, detection, _, _ in pending:
                         if detection.roi_payload is not None:
                             payloads.append(bytes(detection.roi_payload))
+                        paired_payloads[id(detection)] = _has_packed_roi_pair(detection)
                         if detection.mask_payload is not None:
-                            payloads.append(bytes(detection.mask_payload))
+                            if not paired_payloads[id(detection)]:
+                                payloads.append(bytes(detection.mask_payload))
                     if payloads and store is None:
                         raise RuntimeError("Hot object storage is not configured for ROI payloads.")
                     put_many = getattr(store, "put_many", None)
@@ -3750,7 +3805,7 @@ class PostgresRepository:
                             else detection.roi_payload_ref
                         )
                         mask_ref = (
-                            next(ref_iter)
+                            roi_ref if paired_payloads[id(detection)] else next(ref_iter)
                             if detection.mask_payload is not None
                             else detection.mask_payload_ref
                         )
@@ -9018,8 +9073,20 @@ class PostgresRepository:
         store = self.hot_store_for_project(project_id)
         if store is None:
             raise RuntimeError("Hot object storage is not configured for ROI payloads.")
-        roi_ref = None if roi_payload is None else store.put_store(roi_payload)
-        mask_ref = None if mask_payload is None else store.put_store(mask_payload)
+        payloads = []
+        for payload in (roi_payload, mask_payload):
+            if payload is not None and payload not in payloads:
+                payloads.append(payload)
+        if payloads:
+            put_many = getattr(store, "put_many", None)
+            refs = list(put_many(payloads)) if callable(put_many) else [store.put_store(payload) for payload in payloads]
+            if len(refs) != len(payloads):
+                raise RuntimeError("Hot object storage returned an incorrect number of references.")
+            refs_by_payload = dict(zip(payloads, refs, strict=True))
+        else:
+            refs_by_payload = {}
+        roi_ref = None if roi_payload is None else refs_by_payload[roi_payload]
+        mask_ref = None if mask_payload is None else refs_by_payload[mask_payload]
         with self.connect() as connection:
             with connection.cursor() as cursor:
                 # Locate the frame before changing payload eligibility, then

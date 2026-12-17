@@ -98,7 +98,8 @@ while Oracle runs the current request. Requests and evidence commits keep their
 original order. Concurrent stage timings are elapsed durations per stage and
 can overlap within the same claim.
 Identical scientific targets share one child and retain each requesting job's
-provenance. Partial evidence survives retries; stale leases cannot publish.
+provenance. Completed claims survive retries. A failed claim retries the same
+checkpoints and stale leases cannot publish results.
 Cancellation removes only the requesting workflow's interest in a shared target;
 the consumer is cancelled after its last request is cancelled. Existing inline
 inference ledgers are adopted when their exact scientific identity matches.
@@ -135,14 +136,24 @@ Within a claim, Pelagia keeps up to eight batches in flight when the warmed
 Oracle runtime advertises that capacity. Each completed response frees room
 to send another batch while the claim still has prepared ROIs. Oracle's fleet
 assigns those requests to available workers. Warm responses without a capacity
-field use one batch at a time. Pelagia serializes evidence writes and keeps
-each batch tied to its original checkpoint and ROI IDs.
+field use one batch at a time. Oracle requests keep stable correlation IDs and
+use the existing V2 transport integrity checks. The queue path has one durable
+checkpoint lease per claim and no separate request or item status ledger.
 
-The ML consumer reads checkpoint observations, checks saved inference items,
-and verifies checkpoint completion in bounded groups. Dedicated classification
-workers use their own round-robin claim state so recipe polling does not hold
-their scheduling lock. Workers that accept multiple stages retain the shared
-rotation.
+The worker temporarily spools successful replies in bounded chunks. Once the
+entire claim succeeds, it publishes per-ROI Review fields, zstd-compressed raw
+Oracle results and full probabilities, and checkpoint completion in one fenced
+PostgreSQL transaction. Failed or interrupted attempts leave no new visible
+results. Archived chunks are project-scoped and retained for frozen exports.
+New chunks use a binary float32 vector layout with shared class metadata.
+The Review projection keeps top probabilities and typed `REAL` scores. It
+resolves full scores and prototype vectors from the archive for ROI detail and
+lossless interchange. Older JSON chunks and request-ledger evidence remain
+readable.
+
+Dedicated classification workers use their own round-robin claim state so
+recipe polling does not hold their scheduling lock. Workers that accept
+multiple stages retain the shared rotation.
 
 ## Independent-dispatch acceptance — December 5, 2026
 
