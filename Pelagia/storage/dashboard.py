@@ -77,6 +77,17 @@ class DashboardRepository:
     def __init__(self, repository: PostgresRepository) -> None:
         self.repository = repository
 
+    def source_frame_total(self, *, project_id: str) -> int:
+        with self.repository.connect() as connection:
+            row = connection.execute(
+                f"""SELECT coalesce(sum(media_count), 0) AS total
+                    FROM {self.repository.schema}.raw_assets
+                    WHERE project_id = %s AND kind IN ('image', 'video', 'image_sequence')
+                      AND NOT (metadata ? 'asset_archive')""",
+                (project_id,),
+            ).fetchone()
+        return int(row["total"])
+
     def list_activities(
         self,
         *,

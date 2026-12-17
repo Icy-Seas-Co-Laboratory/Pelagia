@@ -1,6 +1,7 @@
 """Shared project and observation scope for Review browse and analysis."""
 
 import math
+import sys
 from typing import Literal
 from uuid import UUID
 
@@ -22,7 +23,8 @@ class ObservationPlotFilter(BaseModel):
     axis: Literal[
         "area_px2", "perimeter_px", "major_axis_px", "minor_axis_px",
         "bbox_width_px", "bbox_height_px", "crop_width_px", "crop_height_px",
-        "aspect_ratio", "centroid_x_px", "centroid_y_px", "mean_gray_value",
+        "bbox_area_px2", "contour_area_px2", "aspect_ratio",
+        "centroid_x_px", "centroid_y_px", "mean_gray_value",
         "analysis_component_1", "analysis_component_2", "analysis_component_3",
     ]
     transform: Literal["linear", "log10", "sqrt", "reciprocal"] = "linear"
@@ -34,6 +36,8 @@ class ObservationPlotFilter(BaseModel):
         for value in (self.minimum, self.maximum):
             if value is not None and not math.isfinite(value):
                 raise ValueError("Plot bounds must be finite.")
+            if value is not None and self.transform == "sqrt" and abs(value) > math.sqrt(sys.float_info.max):
+                raise ValueError("Sqrt plot bounds are too large.")
         if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
             raise ValueError("Plot minimum cannot exceed its maximum.")
         # Bounds live in the displayed (transformed) coordinate system.  For
@@ -65,7 +69,9 @@ class ObservationScope(BaseModel):
     method: str | None = Field(default=None, max_length=256)
     label_id: UUID | None = None
     annotation_state: Literal["any", "annotated", "unannotated"] = "any"
-    plot_filters: list[ObservationPlotFilter] = Field(default_factory=list, max_length=16)
+    # Review reserves three filters for the geometry controls while retaining
+    # the prior sixteen plot-brush ranges.
+    plot_filters: list[ObservationPlotFilter] = Field(default_factory=list, max_length=19)
     review_state: Literal["any", "verified", "rejected", "needs_review", "unreviewed"] = "any"
     tag_ids_any: list[UUID] = Field(default_factory=list, max_length=100)
     tag_ids_all: list[UUID] = Field(default_factory=list, max_length=100)

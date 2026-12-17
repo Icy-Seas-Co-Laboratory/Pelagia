@@ -42,12 +42,16 @@ test('Processing steps summarizes complete project and collection populations', 
 	const completedRequests = summaryRequests;
 	await view.selectOption('project');
 	const summary = page.getByRole('region', { name: 'Project processing summary', exact: true });
+	await expect(summary.getByText('Registered source frames', { exact: true }).locator('..').locator('dd')).toHaveText('2');
+	await expect(summary.getByText('Production ROIs', { exact: true }).locator('..').locator('dd')).toHaveText('240');
 	await expect(summary.getByText('Registered assets', { exact: true }).locator('..')).toHaveText('Registered assets2');
 	await expect(summary.getByText('Refine ROIs', { exact: true }).locator('..')).toHaveText('Refine ROIs2 / 2');
 	expect(summaryRequests).toBe(completedRequests);
 	await summary.getByRole('button', { name: 'Refresh totals', exact: true }).click();
 	await expect(summary.getByText('Registered assets', { exact: true })).toBeVisible();
+	await expect(summary.getByText('Production ROIs', { exact: true })).toBeVisible();
 	expect(summaryRequests).toBeGreaterThan(completedRequests);
+	if (captures) await page.screenshot({ path: join(captures, 'processing-project-summary-light-1440.png') });
 
 	await page.getByRole('button', { name: 'User menu', exact: true }).click();
 	await page.getByRole('button', { name: 'Preferences', exact: true }).click();

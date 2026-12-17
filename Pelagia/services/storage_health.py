@@ -101,3 +101,12 @@ def storage_health(context: AppContext, *, include_metrics: bool) -> dict[str, A
         "total_disk_used_bytes": total,
         "instances": instances + unsupported,
     }
+
+
+def dedicated_storage_usage(store: SkerryKVStore) -> dict[str, Any]:
+    """Expose disk accounting for a store proven to belong to one project."""
+    probe = _probe([store], include_metrics=True)
+    return {
+        "used_bytes": (probe.get("disk") or {}).get("used_bytes"),
+        "stats_stale": probe.get("stats_stale", False),
+    }

@@ -69,6 +69,7 @@
 		<p class="signed-in-as">Signed in as <strong>{userLabel}</strong></p>
 		<button type="button" class="menu-item" onclick={openPreferences}>Preferences</button>
 		<button type="button" class="menu-item" onclick={() => { closeMenu(); openHelp('getting-started', menuButton); }}>Help &amp; guides</button>
+		<a class="menu-item" href={appPath('/search')} onclick={closeMenu}>Find by UUID</a>
 		{#if canAdministrate}<a class="menu-item" href={appPath('/administration')} onclick={closeMenu}>Administration</a>{/if}
 		<a class="menu-item" href={appPath('/?projects=choose')} onclick={closeMenu}>Projects</a>
 		{#if workspace.canCreateProject}<a class="menu-item" href={appPath('/?create=project')} onclick={closeMenu}>New project</a>{/if}

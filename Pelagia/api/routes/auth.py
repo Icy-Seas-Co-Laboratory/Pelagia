@@ -44,6 +44,7 @@ if APIRouter is not None:
     class SwitchProjectRequest(BaseModel):
         project_id: str | None = None
         project_key: str | None = None
+        project_selection: bool = False
         ttl_seconds: int | None = None
         metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -373,11 +374,14 @@ if APIRouter is not None:
         user = repository.get_user(auth.user_id)
         if user is None:
             raise HTTPException(status_code=401, detail="Session user was not found.")
-        project = _resolve_login_project(repository, user, body)
+        if body.project_selection and (body.project_id is not None or body.project_key is not None):
+            raise HTTPException(status_code=422, detail="Choose a project or return to project selection.")
+        project = None if body.project_selection else _resolve_login_project(repository, user, body)
         try:
             result = repository.create_session(
                 auth.user_id,
-                str(project["id"]),
+                None if project is None else str(project["id"]),
+                allow_projectless=body.project_selection,
                 ttl_seconds=_session_ttl_seconds(request, body.ttl_seconds),
                 user_agent=request.headers.get("user-agent"),
                 remote_addr=None if request.client is None else request.client.host,
@@ -385,6 +389,8 @@ if APIRouter is not None:
             )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return as_response(_session_response(repository, result["token"]))
 
     @projects_router.get("")
@@ -455,7 +461,7 @@ if APIRouter is not None:
         )
 
     @projects_router.get("/{project_id}/storage-usage")
-    def get_project_storage_usage(request: Request, project_id: str) -> dict:
+    def get_project_storage_usage(request: Request, project_id: str, estimate: bool = False) -> dict:
         auth = require_auth(request)
         repository = get_repository(request)
         project = _project_by_id_or_key(repository, project_id)
@@ -463,7 +469,32 @@ if APIRouter is not None:
             raise HTTPException(status_code=404, detail=f"Project {project_id!r} was not found.")
         resolved_project_id = str(project["id"])
         _require_project_management(auth, repository, resolved_project_id)
-        store = get_context(request).kvstore_for_project(resolved_project_id, initialize=False)
+        context = get_context(request)
+        if estimate:
+            from ...storage.blob_store import ProjectPayloadStoreUnavailable
+            from ...storage.skerrykv import SkerryKVStore
+            from ...services.storage_health import dedicated_storage_usage
+            from psycopg.errors import QueryCanceled
+
+            try:
+                usage = repository.estimate_project_storage(resolved_project_id)
+            except QueryCanceled as exc:
+                raise HTTPException(status_code=503, detail="Storage estimate exceeded its query time limit.") from exc
+            try:
+                store = context.kvstore_for_project(resolved_project_id, initialize=False)
+            except ProjectPayloadStoreUnavailable as exc:
+                return {"project_id": resolved_project_id, "kvstore_file_bytes": None,
+                        "storage_status": str(exc), **usage}
+            dedicated = context.dedicated_storage_for_project(resolved_project_id) if isinstance(store, SkerryKVStore) else None
+            if dedicated is not None:
+                return {"project_id": resolved_project_id, "kvstore_file_bytes": None,
+                        "dedicated_storage": dedicated_storage_usage(dedicated), **usage}
+            # SkerryKV status covers the service, which may be shared by all projects.
+            local_bytes = None
+            if store is not None and not isinstance(store, SkerryKVStore):
+                local_bytes = kvstore_status(store, deep=False).get("total_file_bytes")
+            return {"project_id": resolved_project_id, "kvstore_file_bytes": local_bytes, **usage}
+        store = context.kvstore_for_project(resolved_project_id, initialize=False)
         if store is None:
             return {"project_id": resolved_project_id, "kvstore_file_bytes": None}
         status = kvstore_status(store, deep=False)

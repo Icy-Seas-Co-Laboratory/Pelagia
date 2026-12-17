@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..storage.blob_store import project_hot_store
+
 import hashlib
 import json
 import os
@@ -172,7 +174,7 @@ def load_sqlite_workspace(
                     ),
                 )
                 workspace_id = cursor.fetchone()["id"]
-                _load_assets(repository, cursor, schema, workspace_id, source_connection)
+                _load_assets(repository, cursor, schema, workspace_id, source_connection, project_id)
                 if progress_callback: progress_callback(1, "Loaded assets")
                 _load_items(cursor, schema, workspace_id, source_connection, info["dataset_type"])
                 if progress_callback: progress_callback(2, "Loaded dataset items")
@@ -201,8 +203,8 @@ def load_sqlite_workspace(
         temporary_path.unlink(missing_ok=True)
 
 
-def _load_assets(repository, cursor, schema: str, workspace_id: Any, source: sqlite3.Connection) -> None:
-    hot_store = getattr(repository, "hot_store", None)
+def _load_assets(repository, cursor, schema: str, workspace_id: Any, source: sqlite3.Connection, project_id: str) -> None:
+    hot_store = project_hot_store(repository, project_id, cursor=cursor)
     if hot_store is None:
         raise RegistryTransferError("Hot object storage is not configured for Registry assets")
 
@@ -593,7 +595,7 @@ def preview_sqlite_import(repository, source_path: str | Path, *, project_id: st
 
 
 def _put_import_assets(repository, cursor, schema: str, workspace_id: Any,
-                       source: sqlite3.Connection, source_sha256: str) -> dict[str, str]:
+                       source: sqlite3.Connection, source_sha256: str, project_id: str) -> dict[str, str]:
     cursor.execute(
         f"SELECT asset_id,content_sha256,encoding,shape,dtype,media_type FROM {schema}.registry_assets WHERE workspace_id=%s",
         (workspace_id,),
@@ -602,7 +604,7 @@ def _put_import_assets(repository, cursor, schema: str, workspace_id: Any,
     by_content = {(str(row["content_sha256"]), str(row["encoding"])): row for row in existing_rows}
     existing_ids = {str(row["asset_id"]) for row in existing_rows}
     result: dict[str, str] = {}
-    hot_store = getattr(repository, "hot_store", None)
+    hot_store = project_hot_store(repository, project_id, cursor=cursor)
     if hot_store is None:
         raise RegistryTransferError("Hot object storage is not configured for Registry assets")
     for row in _rows(source, "assets"):
@@ -936,7 +938,7 @@ def import_sqlite_into_workspace(
                     else:
                         skipped += 1
 
-                asset_map = _put_import_assets(repository, cursor, schema, workspace["id"], source, source_sha256)
+                asset_map = _put_import_assets(repository, cursor, schema, workspace["id"], source, source_sha256, project_id)
                 cursor.execute(f"SELECT coalesce(max(ordinal),-1) value FROM {schema}.registry_items WHERE workspace_id=%s", (workspace["id"],))
                 ordinal = int(cursor.fetchone()["value"]) + 1
                 cursor.execute(f"SELECT source_key FROM {schema}.registry_items WHERE workspace_id=%s AND source_key IS NOT NULL", (workspace["id"],))
@@ -1322,6 +1324,7 @@ def _write_workspace(repository, cursor, schema: str, workspace_id: str, output:
         cursor.execute(f"SELECT * FROM {schema}.{table} WHERE workspace_id=%s ORDER BY {order}", (workspace_id,))
         return list(cursor.fetchall())
 
+    project_id = str(workspace["project_id"])
     contract_rows = pg_rows("registry_contract_records", "relation,ordinal")
 
     def write_contract_row(row: dict[str, Any]) -> None:
@@ -1342,7 +1345,7 @@ def _write_workspace(repository, cursor, schema: str, workspace_id: str, output:
             if row["relation"] == relation:
                 write_contract_row(row)
 
-    hot_store = getattr(repository, "hot_store", None)
+    hot_store = project_hot_store(repository, project_id, cursor=cursor)
     if hot_store is None:
         raise RegistryTransferError("Hot object storage is not configured for Registry assets")
     for row in pg_rows("registry_assets", "asset_id"):

@@ -20,6 +20,18 @@ def create_skerrykv_store(config: SkerryKVConfig) -> SkerryKVStore:
     )
 
 
+class ProjectPayloadStoreUnavailable(RuntimeError):
+    """A project's payload store is unbound, migrating, or misconfigured."""
+
+
+def project_hot_store(repository: Any, project_id: str, *, cursor=None) -> Any:
+    """Resolve a project's ROI datastore, including injected repository doubles."""
+    resolve = getattr(repository, "hot_store_for_project", None)
+    if resolve is None:
+        return getattr(repository, "hot_store", None)
+    return resolve(str(project_id), cursor=cursor)
+
+
 def create_kvstore(root_path: str | Path, config: KVStoreConfig) -> BlobStore:
     """Create the configured blob store implementation without initializing it."""
     if config.backend == "kvstore2":

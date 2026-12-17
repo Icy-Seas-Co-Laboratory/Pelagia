@@ -8,7 +8,7 @@
 	import AdminSettings from '../../lib/administration/AdminSettings.svelte';
 	import '../../lib/administration/administration.css';
 	const workspace = getWorkspace();
-	let tab = $state<'overview' | 'projects' | 'people' | 'workers' | 'settings'>('overview');
+	let tab = $state<'overview' | 'projects' | 'people' | 'workers' | 'settings'>('projects');
 	type StoreStatus = { configured?: boolean; initialized?: boolean; healthy?: boolean; error?: string };
 	type Overview = { postgres: { healthy: boolean; schema?: string; error?: string }; database?: { schema?: string; ready?: boolean; migrations?: { pending_count?: number } }; storage: { cold: StoreStatus; hot: StoreStatus }; queue: Record<string, number>; workers: Record<string, number> };
 	let overview = $state<Overview | null>(null);
@@ -38,7 +38,16 @@
 	{#if !workspace.client}<main class="access-state"><h1>Sign in required</h1><p>Sign in to manage authorized projects and system settings.</p><a href={appPath('/')}>Sign in</a></main>
 	{:else if !allowed}<main class="access-state"><h1>Administration unavailable</h1><p>Your account does not have administration permission for this project or server.</p><a href={back}>Return to workspace</a></main>
 	{:else}
-		<nav class="administration-nav" aria-label="Administration sections">{#if workspace.canAdminSystem}<button class:active={tab === 'overview'} aria-current={tab === 'overview' ? 'page' : undefined} onclick={() => tab = 'overview'}>Overview</button>{/if}<button class:active={tab === 'projects' || !workspace.canAdminSystem && tab === 'overview'} aria-current={tab === 'projects' ? 'page' : undefined} onclick={() => tab = 'projects'}>Projects</button><button class:active={tab === 'people'} aria-current={tab === 'people' ? 'page' : undefined} onclick={() => tab = 'people'}>People</button>{#if workspace.canAdminSystem}<button class:active={tab === 'workers'} aria-current={tab === 'workers' ? 'page' : undefined} onclick={() => tab = 'workers'}>Workers</button><button class:active={tab === 'settings'} aria-current={tab === 'settings' ? 'page' : undefined} onclick={() => tab = 'settings'}>Settings</button>{/if}<a href={back}>Return to workbench</a></nav>
+		<nav class="administration-nav" aria-label="Administration sections">
+			<button class:active={tab === 'projects'} aria-current={tab === 'projects' ? 'page' : undefined} onclick={() => tab = 'projects'}>Projects</button>
+			<button class:active={tab === 'people'} aria-current={tab === 'people' ? 'page' : undefined} onclick={() => tab = 'people'}>People</button>
+			{#if workspace.canAdminSystem}
+				<button class:active={tab === 'overview'} aria-current={tab === 'overview' ? 'page' : undefined} onclick={() => tab = 'overview'}>Overview</button>
+				<button class:active={tab === 'workers'} aria-current={tab === 'workers' ? 'page' : undefined} onclick={() => tab = 'workers'}>Workers</button>
+				<button class:active={tab === 'settings'} aria-current={tab === 'settings' ? 'page' : undefined} onclick={() => tab = 'settings'}>Settings</button>
+			{/if}
+			<a href={back}>Return to workbench</a>
+		</nav>
 		<main class="administration-main"><div class="section-title"><div><p class="eyebrow">{workspace.canAdminSystem ? 'Server management' : workspace.project?.project_name}</p><h1>{tab === 'overview' && workspace.canAdminSystem ? 'System overview' : tab === 'people' ? 'People and access' : tab === 'workers' ? 'Workers' : tab === 'settings' ? 'Settings' : 'Projects'}</h1></div>{#if tab === 'overview' && workspace.canAdminSystem}<button class="quiet" disabled={loading} onclick={() => refresh++}>Refresh status</button>{/if}</div>
 		{#if tab === 'overview' && workspace.canAdminSystem}
 			{#if error}<p class="form-error" role="alert">{error}</p>{/if}{#if loading}<p role="status">Checking system status…</p>{/if}

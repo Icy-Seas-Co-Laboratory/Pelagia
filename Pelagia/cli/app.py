@@ -641,6 +641,143 @@ if typer is not None:
             project_id=project_id, batch_size=batch_size,
         ))
 
+    @app.command("preview-project-archive")
+    def preview_project_archive_command(project_id: uuid.UUID, dependency_samples: int = typer.Option(20, min=0, max=100)) -> None:
+        """Inventory a project's archive scope and declared external dependencies."""
+        from ..storage.project_archive_inventory import build_project_archive_inventory
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            _echo_json(build_project_archive_inventory(
+                context.repository, project_id, dependency_sample_limit=dependency_samples,
+            ))
+        finally:
+            context.close()
+
+    @app.command("export-project-snapshot")
+    def export_project_snapshot_command(
+        project_id: uuid.UUID,
+        archive_id: Optional[uuid.UUID] = typer.Option(None, help="Assign a UUID to the new snapshot."),
+        metadata_only: bool = typer.Option(False, help="Write the metadata and catalog without stored payloads."),
+    ) -> None:
+        """Write a project snapshot and register its verified UUID catalog."""
+        from ..services.project_archive_locations import register_project_snapshot
+        from ..services.project_archive_snapshot import write_project_archive_snapshot
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            result = write_project_archive_snapshot(
+                context, project_id, archive_id=archive_id, include_payloads=not metadata_only,
+            )
+            directory = Path(result["path"])
+            try:
+                registered = register_project_snapshot(context.repository, directory)
+            except Exception:
+                typer.echo(f"Snapshot published at {directory}. Its search registration failed.", err=True)
+                raise
+            manifest = result["manifest"]
+            _echo_json({
+                "archive_id": str(registered),
+                "path": str(directory),
+                "payload_count": manifest["payloads"]["object_count"],
+                "unavailable_payload_count": manifest["payloads"]["unavailable_count"],
+                "external_dependency_count": manifest["external_dependencies"]["reference_count"],
+                "detach_eligible": manifest["detach_eligible"],
+            })
+        finally:
+            context.close()
+
+    @app.command("write-archive-catalog")
+    def write_archive_catalog_command(archive_id: uuid.UUID, inventory: Path, destination: Path) -> None:
+        """Build a UUID sidecar from an archive's JSON Lines record inventory."""
+        from ..storage.archive_catalog import write_sidecar
+
+        if destination.exists():
+            raise typer.BadParameter("Choose a new filename for the archive catalog.", param_hint="destination")
+
+        def entries():
+            with inventory.open(encoding="utf-8") as file:
+                for number, line in enumerate(file, start=1):
+                    try:
+                        row = json.loads(line)
+                        if not isinstance(row, dict) or set(row) != {"id", "kind"}:
+                            raise ValueError("expected id and kind")
+                        yield uuid.UUID(row["id"]), row["kind"]
+                    except (ValueError, TypeError, AttributeError) as exc:
+                        raise ValueError(f"Invalid archived record on inventory line {number}.") from exc
+
+        path = write_sidecar(destination, archive_id, entries())
+        _echo_json({"archive_id": str(archive_id), "catalog": str(path), "catalog_sha256": _sha256_file(path)})
+
+    @app.command("register-project-archive")
+    def register_project_archive_command(manifest: Path) -> None:
+        """Verify a project archive location manifest and index its UUID catalog."""
+        from ..services.project_archive_locations import register_archive_location
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            archive_id = register_archive_location(context.repository, manifest)
+            _echo_json({"archive_id": str(archive_id)})
+        finally:
+            context.close()
+
+    @app.command("register-project-snapshot")
+    def register_project_snapshot_command(directory: Path) -> None:
+        """Verify a native directory snapshot and index its archive catalog."""
+        from ..services.project_archive_locations import register_project_snapshot
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            archive_id = register_project_snapshot(context.repository, directory)
+            _echo_json({"archive_id": str(archive_id)})
+        finally:
+            context.close()
+
+    @app.command("check-project-archive")
+    def check_project_archive_command(archive_id: uuid.UUID) -> None:
+        """Refresh the last known availability of registered archive copies."""
+        from ..services.project_archive_locations import check_archive_locations
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            _echo_json({"copies": check_archive_locations(context.repository, archive_id)})
+        finally:
+            context.close()
+
+    @app.command("rebuild-archive-search")
+    def rebuild_archive_search_command() -> None:
+        """Rebuild instance-wide UUID search from retained archive catalogs."""
+        from ..services.project_archive_locations import rebuild_archive_search
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            rebuild_archive_search(context.repository)
+        finally:
+            context.close()
+
+    @app.command("migrate-project-storage")
+    def migrate_project_storage_command(
+        offline: bool = typer.Option(False, help="Confirm that Pelagia and other writers to these stores are stopped."),
+        release_source: bool = typer.Option(False, help="After verification, delete migrated objects from Pelagia-exclusive shared stores and run SkerryKV GC."),
+        source_root: Optional[list[Path]] = typer.Option(None, exists=True, file_okay=False, help="Shared local SkerryKV root whose sealed segments should be migrated together. Repeat for separate hot and cold stores."),
+        batch_objects: int = typer.Option(256, min=1),
+        batch_mib: int = typer.Option(64, min=1),
+    ) -> None:
+        """Move shared payloads into configured project stores with restartable batches."""
+        from ..services.project_storage_migration import migrate_project_storage
+
+        if not offline:
+            raise typer.BadParameter("Stop Pelagia API, workers and other writers before passing --offline.")
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            migrate_project_storage(
+                context.repository, release_source=release_source,
+                batch_objects=batch_objects, batch_bytes=batch_mib * 1024 * 1024, report=_echo_json,
+                source_roots=source_root,
+            )
+        finally:
+            context.close()
+
     @app.command("migrate-registry-assets")
     def migrate_registry_assets(
         project_id: Optional[str] = typer.Option(None, help="Limit migration to one project UUID."),
@@ -656,6 +793,18 @@ if typer is not None:
             _echo_json(migrate_registry_assets_to_hot_storage(
                 context.repository, project_id=project_id, batch_size=batch_size,
             ))
+        finally:
+            context.close()
+
+    @app.command("bind-project-storage")
+    def bind_project_storage_command(project_id: str) -> None:
+        """Bind an empty project to its configured dedicated SkerryKV endpoint."""
+        from ..services.project_storage_migration import bind_new_project_store
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            bind_new_project_store(context.repository, project_id)
+            _echo_json({"project_id": project_id, "status": "ready"})
         finally:
             context.close()
 
@@ -681,23 +830,22 @@ if typer is not None:
         source = (KVStore2 if legacy_backend == "kvstore2" else KVStore)(legacy_root)
         if not source.initialized:
             raise RuntimeError(f"Legacy {legacy_backend} is not initialized: {legacy_root}")
-        destination = SkerryKVStore(
-            config.cold_storage.endpoint,
-            token=config.cold_storage.token,
-            timeout_seconds=config.cold_storage.timeout_seconds,
-        )
+        context = AppContext.from_config(config)
         try:
+            destination = context.kvstore_for_project(project_id)
+            if not isinstance(destination, SkerryKVStore):
+                raise RuntimeError("The project must have a configured SkerryKV destination.")
             with psycopg.connect(config.database.dsn) as connection:
                 result = migrate_project(
                     connection, config.database.schema_name, project_id, source, destination,
-                    config.cold_storage.endpoint,
+                    destination.endpoint,
                 )
             _echo_json(result)
         finally:
             close_source = getattr(source, "close", None)
             if close_source is not None:
                 close_source()
-            destination.close()
+            context.close()
 
     @app.command("create-user")
     def create_user(

@@ -127,7 +127,7 @@ function createWorkspace(directory: ServerEntry[]) {
 		}
 	}
 
-	const switchProject = async (projectKey: string) => {
+	const switchProject = async (projectKey: string | null) => {
 		const active = client;
 		if (!active) throw new Error('Sign in before switching projects.');
 		const previousToken = token;
@@ -135,7 +135,8 @@ function createWorkspace(directory: ServerEntry[]) {
 		const scope = aborter;
 		const expectedServer = server;
 		const response = await active.request<{ token: string }>('/auth/switch-project', {
-			method: 'POST', signal: scope.signal, redirect: 'error', body: JSON.stringify({ project_key: projectKey })
+			method: 'POST', signal: scope.signal, redirect: 'error',
+			body: JSON.stringify(projectKey === null ? { project_selection: true } : { project_key: projectKey })
 		});
 		if (!isCurrent(scope, expectedServer, previousToken)) return;
 		const identity = await loadIdentity(scope.signal, expectedServer, response.token);
@@ -276,6 +277,12 @@ function createWorkspace(directory: ServerEntry[]) {
 			commitIdentity(body.token, identity);
 		},
 		switchProject,
+		updateProjectAvailability(updated: Schema['Project'] & { is_active: boolean }) {
+			const index = projects.findIndex((item) => item.id === updated.id);
+			if (!updated.is_active) projects = projects.filter((item) => item.id !== updated.id);
+			else if (index < 0) projects = [...projects, updated].sort((left, right) => left.project_key.localeCompare(right.project_key));
+			else projects = projects.map((item) => item.id === updated.id ? updated : item);
+		},
 		createProject,
 		async logout() {
 			const active = client;

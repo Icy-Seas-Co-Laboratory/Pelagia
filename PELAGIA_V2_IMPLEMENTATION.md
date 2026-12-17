@@ -630,7 +630,18 @@ project.pelagia/
 
 Choose the physical metadata format after testing exact round-trip fidelity: UUIDs, timestamps, binary/array/numeric values, nullable fields, relationships, schema versions and constraints must be preserved. Parquet is a candidate, not a reason to introduce a heavy dependency without need; a typed SQLite/sharded representation or another robust format is acceptable with an ADR. Archive must preserve all project-owned source metadata and accessible source/product payloads required by its declared completeness policy, historical and incomplete committed generations, run history, annotations/reviews, evidence, dataset revisions, profiles, presets, lineage, relevant telemetry/context and export metadata. Record immutable software/model artifact identities; bundle artifacts when practical/authorized or explicitly report external requirements. Do not imply full computational reproducibility if dependencies or original sources are unavailable. Do not include password hashes, bearer tokens, connection secrets or unrelated projects; define how user/actor IDs and access policies map on restore without losing historical attribution.
 
-Make the archive inspectable by independent tooling. Maintain an indexed UUID catalog with entity type, project, generation/run and locator sufficient for discovery. Consider a small online mounted-archive registry plus catalog lookups, rather than retaining all ROI UUIDs in PostgreSQL; if offline global lookup is required, it needs an online index. Document lookup guarantees when an archive is unmounted. No claim of global offline UUID search without a retained index. Preserve authorization on archive lookup, mounts and catalog reads.
+Make the archive inspectable by independent tooling. Publish a verified SQLite
+UUID catalog with every archive and retain a server-local, rebuildable lookup
+index so exact UUID search works with the archive volume offline. PostgreSQL
+owns project state, permissions, and archive registrations. Register and verify
+the lookup coverage before detachment. Apply current project authorization to
+every archive result. See [project lifecycle and UUID search](docs/v2/storage-and-archives.md#project-lifecycle-and-uuid-search).
+
+The proposed [compact archive option](docs/v2/storage-and-archives.md#proposed-compact-detached-archives)
+can substitute a verified reconstruction recipe for an eligible intermediate
+payload. The archive retains its product identity and provenance. The initial
+candidate is the flat-field-corrected frame. Compaction depends on the verified
+archive and restore workflow below.
 
 ### 9.3 Archive state machine and safety
 

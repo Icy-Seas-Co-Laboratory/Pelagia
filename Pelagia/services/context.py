@@ -81,6 +81,15 @@ class AppContext:
         if project_id is None:
             return self.kvstore
         resolved_project_id = str(project_id)
+        return self.dedicated_storage_for_project(resolved_project_id) or self._shared_kvstore_for_project(
+            resolved_project_id, initialize=initialize,
+        )
+
+    def dedicated_storage_for_project(self, project_id: str) -> SkerryKVStore | None:
+        resolve = getattr(self.repository, "dedicated_store_for_project", None)
+        return resolve(str(project_id)) if resolve is not None else None
+
+    def _shared_kvstore_for_project(self, resolved_project_id: str, *, initialize: bool) -> BlobStore | None:
         cached = self._project_kvstores.get(resolved_project_id)
         if cached is not None:
             return cached
@@ -109,12 +118,17 @@ class AppContext:
         self._project_kvstores[resolved_project_id] = store
         return store
 
+    def hot_storage_for_project(self, project_id: str) -> BlobStore | None:
+        return self.dedicated_storage_for_project(project_id) or self.hot_storage
+
     def for_project(self, project_id: str | None) -> "AppContext":
         if project_id is None or project_id == self.active_project_id:
             return self
+        dedicated = self.dedicated_storage_for_project(project_id)
         return replace(
             self,
-            kvstore=self.kvstore_for_project(project_id),
+            kvstore=dedicated or self._shared_kvstore_for_project(str(project_id), initialize=True),
+            hot_storage=dedicated or self.hot_storage,
             active_project_id=str(project_id),
             logger=None if self.logger is None else self.logger.for_project(str(project_id)),
         )

@@ -3,11 +3,11 @@
 	import HelpChip from '../help/HelpChip.svelte';
 
 	type Label = Schema['Label'] & { searchText?: string };
-	const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
+	const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 	const visibleOptionLimit = 12;
 
 	let { labels, target, targetLabel, preferenceScope, ready, busy, error, status, canPrevious, canNext,
-		stagedLabel = $bindable(''), embedded = false, autoAdvance = $bindable(true), shortcutsEnabled, onassign, onprevious, onnext, onclose }: {
+		stagedLabel = $bindable(''), autoAdvance = $bindable(true), shortcutsEnabled, onassign, onprevious, onnext }: {
 		labels: Label[];
 		target: string | null;
 		targetLabel: string | null;
@@ -19,13 +19,11 @@
 		canPrevious: boolean;
 		canNext: boolean;
 		stagedLabel?: string;
-		embedded?: boolean;
 		autoAdvance?: boolean;
 		shortcutsEnabled: boolean;
 		onassign: (labelId: string, advance: boolean) => void;
 		onprevious: () => void;
 		onnext: () => void;
-		onclose: () => void;
 	} = $props();
 
 	let hotkeys = $state<Record<string, string>>({});
@@ -40,10 +38,10 @@
 	});
 	const shownOptions = $derived(options.slice(0, visibleOptionLimit));
 	const selected = $derived(labels.find((label) => label.id === stagedLabel));
-	const shortcuts = $derived(digits.flatMap((digit) => {
-		const label = labels.find((item) => item.id === hotkeys[digit]);
-		return label ? [{ digit, label }] : [];
-	}));
+	const shortcuts = $derived(digits.map((digit) => ({
+		digit,
+		label: labels.find((item) => item.id === hotkeys[digit]) ?? null,
+	})));
 
 	$effect(() => {
 		const key = `pelagia.review.classification.${preferenceScope}`;
@@ -75,6 +73,12 @@
 		onassign(label.id, autoAdvance);
 	}
 
+	function editShortcut(digit: string): void {
+		expanded = false;
+		settings?.showModal();
+		queueMicrotask(() => document.getElementById(`classification-shortcut-${digit}`)?.focus());
+	}
+
 	function searchKey(event: KeyboardEvent): void {
 		if (event.key === 'Escape') {
 			if (expanded) { event.preventDefault(); expanded = false; }
@@ -97,23 +101,22 @@
 	function classifyByNumber(event: KeyboardEvent): void {
 		if (!shortcutsEnabled || !ready || busy || event.defaultPrevented || event.repeat || event.isComposing || settings?.open || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
 		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable], dialog')) return;
-		const match = shortcuts.find((shortcut) => shortcut.digit === event.key);
+		const match = shortcuts.find((shortcut) => shortcut.digit === event.key)?.label;
 		if (!match) return;
 		event.preventDefault();
-		assign(match.label);
+		assign(match);
 	}
 </script>
 
 <svelte:window onkeydown={classifyByNumber} />
 
-<section class:embedded class="classification" aria-label="Classification tools">
+<section class="classification" aria-label="Classification tools">
 	<header>
 		<h3>Assign human label</h3><HelpChip topic="keyboard-shortcuts" label="Classification keyboard shortcuts" />
 		<span class="target">{#if target}<span title={target}>{target}</span><strong>{targetLabel ?? 'Unlabeled'}</strong>{:else}No focused ROI{/if}</span>
 		<div class="navigation">
 			<button type="button" class="square" aria-label="Previous ROI to classify" disabled={!canPrevious || busy} onclick={onprevious}>‹</button>
 			<button type="button" class="square" aria-label="Next ROI to classify" disabled={!canNext || busy} onclick={onnext}>›</button>
-			{#if !embedded}<button type="button" class="square" aria-label="Collapse classification tools" onclick={onclose}>×</button>{/if}
 		</div>
 	</header>
 	<div class="controls">
@@ -137,11 +140,14 @@
 			</div>
 			{#if options.length > shownOptions.length}<p class="note">{options.length} matches. Refine the search to narrow the list.</p>{/if}
 		{:else}<p class="note" id="classification-options">{labels.length ? 'No labels match.' : 'No project labels.'}</p>{/if}
-	{:else if shortcuts.length}
-		<div class="shortcuts" aria-label="Classification shortcuts">
-			{#each shortcuts as { digit, label } (digit)}<button type="button" aria-keyshortcuts={digit} disabled={!ready || busy} onclick={() => assign(label)}><kbd>{digit}</kbd> {label.display_name ?? label.name}</button>{/each}
-		</div>
 	{/if}
+	<div class="shortcuts" aria-label="Classification shortcuts">
+		{#each shortcuts as { digit, label } (digit)}
+			<button type="button" class:unassigned-shortcut={!label} aria-keyshortcuts={label ? digit : undefined}
+				aria-label={`Configure shortcut ${digit}`} title={label ? label.display_name ?? label.name : 'Unassigned'}
+				onclick={() => editShortcut(digit)}><kbd>{digit}</kbd></button>
+		{/each}
+	</div>
 	{#if error}<p class="note error" role="alert">{error}</p>{:else if status}<p class="note" role="status">{status}</p>{/if}
 </section>
 
@@ -149,7 +155,7 @@
 	<div class="dialog-head"><h3 id="classification-shortcuts-title">Classification shortcuts</h3><button type="button" aria-label="Close classification shortcuts" onclick={() => settings?.close()}>×</button></div>
 	<div class="shortcut-grid">
 		{#each digits as digit (digit)}
-			<label><kbd>{digit}</kbd><select aria-label={`Assign shortcut ${digit}`} value={hotkeys[digit] ?? ''} onchange={(event) => { hotkeys = { ...hotkeys, [digit]: event.currentTarget.value }; persist(); }}>
+			<label><kbd>{digit}</kbd><select id={`classification-shortcut-${digit}`} aria-label={`Assign shortcut ${digit}`} value={hotkeys[digit] ?? ''} onchange={(event) => { hotkeys = { ...hotkeys, [digit]: event.currentTarget.value }; persist(); }}>
 				<option value="">Unassigned</option>
 				{#each labels as label (label.id)}<option value={label.id}>{label.display_name ?? label.name}</option>{/each}
 			</select></label>
@@ -158,16 +164,15 @@
 </dialog>
 
 <style>
-	.classification.embedded { padding: .6rem 0; margin-top: .5rem; border-top: 1px solid var(--wb-divider); }.embedded header { flex-wrap: wrap; }.embedded .controls { display: flex; flex-wrap: wrap; }.embedded .controls > input { flex: 1 1 100%; min-width: 0; width: 100%; }
-	.classification { container-type: inline-size; display: grid; gap: .35rem; padding: .45rem .7rem; color: var(--wb-text); }
+	.classification { container-type: inline-size; display: grid; gap: .35rem; padding: .35rem .65rem; color: var(--wb-text); }
 	header, .dialog-head, .controls, .navigation, .shortcuts { display: flex; align-items: center; gap: .35rem .55rem; }
-	header { min-width: 0; }
+	header { min-width: 0; flex-wrap: wrap; }
 	h3, p { margin: 0; }
 	h3 { font-size: var(--wb-font-heading); }
 	.target { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--wb-font-caption); color: var(--wb-text-secondary); }
-	.target strong { color: var(--wb-text); }
+	.target strong { padding-inline-start: .3rem; color: var(--wb-text); }
 	.controls, .shortcuts { flex-wrap: wrap; }
-	.controls input[type='search'] { min-width: 10rem; flex: 0 1 25rem; }
+	.controls input[type='search'] { flex: 1 1 10rem; min-width: 0; width: auto; }
 	button { color: var(--wb-text); background: var(--wb-surface-raised); border-color: var(--wb-divider-strong); padding: .2rem .55rem; }
 	button, select, input[type='search'] { min-height: var(--wb-control-compact); }
 	button.record { color: var(--wb-accent-strong); background: var(--wb-accent-soft); border-color: var(--wb-accent); }
@@ -178,8 +183,10 @@
 	.options button { min-width: max-content; }
 	.options button[aria-selected='true'] { background: var(--wb-accent-soft); border-color: var(--wb-accent); }
 	.options small { margin-left: .35rem; color: var(--wb-text-secondary); }
-	.shortcuts { min-width: 0; }
-	kbd { font-size: var(--wb-font-caption); margin-right: .15rem; }
+	.shortcuts { display: grid; grid-template-columns: repeat(10, minmax(0, 1.8rem)); min-width: 0; gap: .25rem; }
+	.shortcuts button { min-width: 0; min-height: 1.55rem; padding: 0; color: var(--wb-accent-strong); border-color: var(--wb-accent); }
+	.shortcuts .unassigned-shortcut { color: var(--wb-text-secondary); border-color: var(--wb-divider-strong); border-style: dashed; }
+	kbd { font-size: var(--wb-font-caption); }
 	.note { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }
 	.error { color: var(--wb-bad); }
 	dialog { max-width: min(34rem, calc(100% - 2rem)); width: 100%; padding: .75rem; border: 1px solid var(--wb-divider-strong); border-radius: var(--wb-radius-overlay); color: var(--wb-text); background: var(--wb-surface); }

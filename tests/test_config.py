@@ -677,3 +677,15 @@ def test_optional_ml_backlog_capacity_configuration(monkeypatch, tmp_path):
     monkeypatch.setenv('PELAGIA_ORACLE_MAX_PENDING_OBSERVATIONS', '-1')
     with pytest.raises(ValueError, match='max_pending_observations'):
         CoreConfig.load(local_config_path=None)
+
+
+def test_core_config_reads_dedicated_project_storage(tmp_path):
+    project_id = "a1234567-89ab-4cde-8f01-23456789abcd"
+    config_path = tmp_path / "pelagia.toml"
+    content = f'[project_storage."{project_id}"]\nendpoint = "http://127.0.0.1:7791"\n'
+    config_path.write_text(content, encoding="utf-8")
+    config = CoreConfig.load(config_path=config_path, use_env=False)
+    assert config.project_storage[project_id].endpoint == "http://127.0.0.1:7791"
+    config_path.write_text(content.replace(":7791", ":7788"), encoding="utf-8")
+    with pytest.raises(ValueError, match="distinct"):
+        CoreConfig.load(config_path=config_path, use_env=False)

@@ -73,6 +73,38 @@ def _checkpoint(repository, *, project_id, run_id, asset_id, frame_id, job_id, s
         connection.commit()
 
 
+def test_dashboard_project_totals_count_registered_frames_for_active_project_assets(postgres_repo):
+    project = postgres_repo.create_project(f"dashboard-totals-{uuid4()}")
+    other = postgres_repo.create_project(f"dashboard-totals-other-{uuid4()}")
+    _, active, _ = _asset(postgres_repo, project["id"])
+    _, archived, _ = _asset(postgres_repo, project["id"])
+    _, foreign, _ = _asset(postgres_repo, other["id"])
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.raw_assets SET media_count=250 WHERE id=%s",
+            (active,),
+        )
+        connection.execute(
+            f"""UPDATE {postgres_repo.schema}.raw_assets
+                SET media_count=57, metadata='{{"asset_archive":{{}}}}'::jsonb WHERE id=%s""",
+            (archived,),
+        )
+        connection.execute(
+            f"UPDATE {postgres_repo.schema}.raw_assets SET media_count=720 WHERE id=%s",
+            (foreign,),
+        )
+        connection.commit()
+    client = _client(postgres_repo)
+    url = "/v2/dashboard/project-totals"
+    assert client.get(url).status_code == 401
+    response = client.get(url, headers=_authorization(postgres_repo, project["id"], role="viewer"))
+    assert response.status_code == 200, response.text
+    assert response.json() == {"source_frame_count": 250, "production_roi_count": 0}
+    assert client.get(url, headers=_authorization(postgres_repo, other["id"])).json() == {
+        "source_frame_count": 720, "production_roi_count": 0,
+    }
+
+
 def test_dashboard_asset_metadata_bulk_update_is_atomic_scoped_and_descriptive(postgres_repo):
     project = postgres_repo.create_project(f"dashboard-metadata-{uuid4()}")
     other = postgres_repo.create_project(f"dashboard-metadata-other-{uuid4()}")

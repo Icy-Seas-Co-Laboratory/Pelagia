@@ -281,6 +281,60 @@
         "title": "AnalysisProductList",
         "type": "object"
       },
+      "ArchiveLocation": {
+        "properties": {
+          "archive_id": {
+            "format": "uuid",
+            "title": "Archive Id",
+            "type": "string"
+          },
+          "availability": {
+            "enum": [
+              "available",
+              "offline",
+              "unknown"
+            ],
+            "title": "Availability",
+            "type": "string"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "copy_id": {
+            "format": "uuid",
+            "title": "Copy Id",
+            "type": "string"
+          },
+          "exported_at": {
+            "format": "date-time",
+            "title": "Exported At",
+            "type": "string"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive_id",
+          "copy_id",
+          "locator",
+          "exported_at",
+          "availability",
+          "checked_at"
+        ],
+        "title": "ArchiveLocation",
+        "type": "object"
+      },
       "ArchiveRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1202,6 +1256,8 @@
               "bbox_height_px",
               "crop_width_px",
               "crop_height_px",
+              "bbox_area_px2",
+              "contour_area_px2",
               "aspect_ratio",
               "centroid_x_px",
               "centroid_y_px",
@@ -2094,6 +2150,26 @@
           "stage_catalog"
         ],
         "title": "DashboardProgressPage",
+        "type": "object"
+      },
+      "DashboardProjectTotals": {
+        "properties": {
+          "production_roi_count": {
+            "minimum": 0.0,
+            "title": "Production Roi Count",
+            "type": "integer"
+          },
+          "source_frame_count": {
+            "minimum": 0.0,
+            "title": "Source Frame Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_frame_count",
+          "production_roi_count"
+        ],
+        "title": "DashboardProjectTotals",
         "type": "object"
       },
       "DashboardQueueAttentionJob": {
@@ -5197,7 +5273,7 @@
             "items": {
               "$ref": "#/components/schemas/ObservationPlotFilter"
             },
-            "maxItems": 16,
+            "maxItems": 19,
             "title": "Plot Filters",
             "type": "array"
           },
@@ -5683,6 +5759,26 @@
         "title": "Generation",
         "type": "object"
       },
+      "GeometryBounds": {
+        "properties": {
+          "aspect_ratio": {
+            "$ref": "#/components/schemas/GeometryRange"
+          },
+          "bbox_area": {
+            "$ref": "#/components/schemas/GeometryRange"
+          },
+          "contour_area": {
+            "$ref": "#/components/schemas/GeometryRange"
+          }
+        },
+        "required": [
+          "bbox_area",
+          "aspect_ratio",
+          "contour_area"
+        ],
+        "title": "GeometryBounds",
+        "type": "object"
+      },
       "GeometryCount": {
         "properties": {
           "observation_count": {
@@ -5694,6 +5790,34 @@
           "observation_count"
         ],
         "title": "GeometryCount",
+        "type": "object"
+      },
+      "GeometryRange": {
+        "properties": {
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum"
+          }
+        },
+        "title": "GeometryRange",
         "type": "object"
       },
       "GeometrySelection": {
@@ -6462,6 +6586,8 @@
               "bbox_height_px",
               "crop_width_px",
               "crop_height_px",
+              "bbox_area_px2",
+              "contour_area_px2",
               "aspect_ratio",
               "centroid_x_px",
               "centroid_y_px",
@@ -6717,7 +6843,7 @@
             "items": {
               "$ref": "#/components/schemas/ObservationPlotFilter"
             },
-            "maxItems": 16,
+            "maxItems": 19,
             "title": "Plot Filters",
             "type": "array"
           },
@@ -7293,7 +7419,7 @@
             "items": {
               "$ref": "#/components/schemas/ObservationPlotFilter"
             },
-            "maxItems": 16,
+            "maxItems": 19,
             "title": "Plot Filters",
             "type": "array"
           },
@@ -8491,6 +8617,64 @@
         "title": "Project",
         "type": "object"
       },
+      "ProjectArchiveMatch": {
+        "properties": {
+          "artifact_name": {
+            "title": "Artifact Name",
+            "type": "string"
+          },
+          "availability": {
+            "default": "unknown",
+            "enum": [
+              "available",
+              "offline",
+              "unknown"
+            ],
+            "title": "Availability",
+            "type": "string"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "copy_id": {
+            "format": "uuid",
+            "title": "Copy Id",
+            "type": "string"
+          },
+          "exported_at": {
+            "format": "date-time",
+            "title": "Exported At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "copy_id",
+          "artifact_name",
+          "locator",
+          "exported_at"
+        ],
+        "title": "ProjectArchiveMatch",
+        "type": "object"
+      },
       "ProjectPostprocessingConfiguration": {
         "properties": {
           "configured": {
@@ -8519,6 +8703,97 @@
           "effective"
         ],
         "title": "ProjectPostprocessingConfiguration",
+        "type": "object"
+      },
+      "ProjectSearchMatch": {
+        "properties": {
+          "archive": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectArchiveMatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_key": {
+            "title": "Project Key",
+            "type": "string"
+          },
+          "project_name": {
+            "title": "Project Name",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "online",
+              "inactive",
+              "archived"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "project_id",
+          "project_key",
+          "project_name",
+          "state"
+        ],
+        "title": "ProjectSearchMatch",
+        "type": "object"
+      },
+      "ProjectSearchResults": {
+        "properties": {
+          "archive_index": {
+            "enum": [
+              "ready",
+              "unavailable"
+            ],
+            "title": "Archive Index",
+            "type": "string"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectSearchMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "matches",
+          "archive_index"
+        ],
+        "title": "ProjectSearchResults",
         "type": "object"
       },
       "ProjectStorageConfiguration": {
@@ -9711,6 +9986,8 @@
               "bbox_height_px",
               "crop_width_px",
               "crop_height_px",
+              "bbox_area_px2",
+              "contour_area_px2",
               "aspect_ratio",
               "centroid_x_px",
               "centroid_y_px",
@@ -9733,6 +10010,8 @@
               "bbox_height_px",
               "crop_width_px",
               "crop_height_px",
+              "bbox_area_px2",
+              "contour_area_px2",
               "aspect_ratio",
               "centroid_x_px",
               "centroid_y_px",
@@ -12105,6 +12384,112 @@
         ]
       }
     },
+    "/v2/administration/projects/{project_id}/archive-locations": {
+      "get": {
+        "operationId": "project_archive_locations_v2_administration_projects__project_id__archive_locations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ArchiveLocation"
+                  },
+                  "title": "Response Project Archive Locations V2 Administration Projects  Project Id  Archive Locations Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Project Archive Locations",
+        "tags": [
+          "v2",
+          "v2-administration"
+        ]
+      }
+    },
+    "/v2/administration/projects/{project_id}/archive-preview": {
+      "get": {
+        "operationId": "project_archive_preview_v2_administration_projects__project_id__archive_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dependency_sample_limit",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 100,
+              "minimum": 0,
+              "title": "Dependency Sample Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Project Archive Preview V2 Administration Projects  Project Id  Archive Preview Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Project Archive Preview",
+        "tags": [
+          "v2",
+          "v2-administration"
+        ]
+      }
+    },
     "/v2/administration/workers": {
       "get": {
         "operationId": "workers_v2_administration_workers_get",
@@ -14007,6 +14392,29 @@
         ]
       }
     },
+    "/v2/dashboard/project-totals": {
+      "get": {
+        "description": "Exact registered source frame and Production ROI totals for one project.",
+        "operationId": "project_totals_v2_dashboard_project_totals_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardProjectTotals"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Project Totals",
+        "tags": [
+          "v2",
+          "v2-dashboard"
+        ]
+      }
+    },
     "/v2/dashboard/storage-health": {
       "get": {
         "operationId": "dashboard_storage_health_v2_dashboard_storage_health_get",
@@ -15297,6 +15705,48 @@
         "tags": [
           "v2",
           "v2-media-browser"
+        ]
+      }
+    },
+    "/v2/observations/geometry-bounds": {
+      "post": {
+        "description": "Exact raw geometry domains for the current Review scope.",
+        "operationId": "observation_geometry_bounds_v2_observations_geometry_bounds_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationScope"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeometryBounds"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Observation Geometry Bounds",
+        "tags": [
+          "v2"
         ]
       }
     },
@@ -18354,6 +18804,51 @@
         "tags": [
           "v2",
           "v2 ROI interchange"
+        ]
+      }
+    },
+    "/v2/search/uuid/{record_id}": {
+      "get": {
+        "description": "Find an exact record UUID without changing the selected project.",
+        "operationId": "search_uuid_v2_search_uuid__record_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Record Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectSearchResults"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Uuid",
+        "tags": [
+          "v2",
+          "v2-search"
         ]
       }
     },

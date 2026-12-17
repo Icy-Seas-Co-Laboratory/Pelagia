@@ -7,6 +7,8 @@ products are never replaced by applying another preset.
 
 from __future__ import annotations
 
+from ..storage.blob_store import project_hot_store
+
 import hashlib
 import json
 import subprocess
@@ -890,7 +892,7 @@ def execute_registered_recipe(
                     )
                 } if reuse else {}
                 products = _stage_products(
-                    repository.hot_store or context.hot_storage,
+                    project_hot_store(repository, project_id) or context.hot_storage,
                     result,
                     policy,
                     lambda _: producer_checkpoint(),

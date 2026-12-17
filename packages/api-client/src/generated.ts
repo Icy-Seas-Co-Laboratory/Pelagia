@@ -79,6 +79,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/administration/projects/{project_id}/archive-locations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Project Archive Locations */
+        get: operations["project_archive_locations_v2_administration_projects__project_id__archive_locations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/administration/projects/{project_id}/archive-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Project Archive Preview */
+        get: operations["project_archive_preview_v2_administration_projects__project_id__archive_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/administration/workers": {
         parameters: {
             query?: never;
@@ -569,6 +603,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/dashboard/project-totals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Project Totals
+         * @description Exact registered source frame and Production ROI totals for one project.
+         */
+        get: operations["project_totals_v2_dashboard_project_totals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/dashboard/storage-health": {
         parameters: {
             query?: never;
@@ -997,6 +1051,26 @@ export interface paths {
         get: operations["collection_source_frames_v2_media_browser_collections__collection_id__frames_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/observations/geometry-bounds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Observation Geometry Bounds
+         * @description Exact raw geometry domains for the current Review scope.
+         */
+        post: operations["observation_geometry_bounds_v2_observations_geometry_bounds_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1884,6 +1958,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/search/uuid/{record_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Uuid
+         * @description Find an exact record UUID without changing the selected project.
+         */
+        get: operations["search_uuid_v2_search_uuid__record_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/selection-operations": {
         parameters: {
             query?: never;
@@ -2355,6 +2449,33 @@ export interface components {
             /** Products */
             products: components["schemas"]["AnalysisProduct"][];
         };
+        /** ArchiveLocation */
+        ArchiveLocation: {
+            /**
+             * Archive Id
+             * Format: uuid
+             */
+            archive_id: string;
+            /**
+             * Availability
+             * @enum {string}
+             */
+            availability: "available" | "offline" | "unknown";
+            /** Checked At */
+            checked_at: string | null;
+            /**
+             * Copy Id
+             * Format: uuid
+             */
+            copy_id: string;
+            /**
+             * Exported At
+             * Format: date-time
+             */
+            exported_at: string;
+            /** Locator */
+            locator: string;
+        };
         /** ArchiveRequest */
         ArchiveRequest: {
             /** Reason */
@@ -2640,7 +2761,7 @@ export interface components {
              * Key
              * @enum {string}
              */
-            key: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value" | "analysis_component_1" | "analysis_component_2" | "analysis_component_3";
+            key: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "bbox_area_px2" | "contour_area_px2" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value" | "analysis_component_1" | "analysis_component_2" | "analysis_component_3";
             /** Label */
             label: string;
             /** Unit */
@@ -2977,6 +3098,13 @@ export interface components {
             stage_catalog: string[];
             /** Target Assessment Scope */
             target_assessment_scope?: ("loaded_assets" | "asset_pages_only") | null;
+        };
+        /** DashboardProjectTotals */
+        DashboardProjectTotals: {
+            /** Production Roi Count */
+            production_roi_count: number;
+            /** Source Frame Count */
+            source_frame_count: number;
         };
         /**
          * DashboardQueueAttentionJob
@@ -4182,10 +4310,23 @@ export interface components {
             /** Processing Run Id */
             processing_run_id: string | null;
         };
+        /** GeometryBounds */
+        GeometryBounds: {
+            aspect_ratio: components["schemas"]["GeometryRange"];
+            bbox_area: components["schemas"]["GeometryRange"];
+            contour_area: components["schemas"]["GeometryRange"];
+        };
         /** GeometryCount */
         GeometryCount: {
             /** Observation Count */
             observation_count: number;
+        };
+        /** GeometryRange */
+        GeometryRange: {
+            /** Maximum */
+            maximum?: number | null;
+            /** Minimum */
+            minimum?: number | null;
         };
         /** GeometrySelection */
         GeometrySelection: {
@@ -4457,7 +4598,7 @@ export interface components {
              * Axis
              * @enum {string}
              */
-            axis: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value" | "analysis_component_1" | "analysis_component_2" | "analysis_component_3";
+            axis: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "bbox_area_px2" | "contour_area_px2" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value" | "analysis_component_1" | "analysis_component_2" | "analysis_component_3";
             /** Maximum */
             maximum?: number | null;
             /** Minimum */
@@ -5101,6 +5242,36 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** ProjectArchiveMatch */
+        ProjectArchiveMatch: {
+            /** Artifact Name */
+            artifact_name: string;
+            /**
+             * Availability
+             * @default unknown
+             * @enum {string}
+             */
+            availability: "available" | "offline" | "unknown";
+            /** Checked At */
+            checked_at?: string | null;
+            /**
+             * Copy Id
+             * Format: uuid
+             */
+            copy_id: string;
+            /**
+             * Exported At
+             * Format: date-time
+             */
+            exported_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Locator */
+            locator: string;
+        };
         /** ProjectPostprocessingConfiguration */
         ProjectPostprocessingConfiguration: {
             /** Configured */
@@ -5116,6 +5287,43 @@ export interface components {
              * Format: uuid
              */
             project_id: string;
+        };
+        /** ProjectSearchMatch */
+        ProjectSearchMatch: {
+            archive?: components["schemas"]["ProjectArchiveMatch"] | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Path */
+            path?: string | null;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Project Key */
+            project_key: string;
+            /** Project Name */
+            project_name: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "online" | "inactive" | "archived";
+        };
+        /** ProjectSearchResults */
+        ProjectSearchResults: {
+            /**
+             * Archive Index
+             * @enum {string}
+             */
+            archive_index: "ready" | "unavailable";
+            /** Matches */
+            matches: components["schemas"]["ProjectSearchMatch"][];
         };
         /** ProjectStorageConfiguration */
         ProjectStorageConfiguration: {
@@ -5601,13 +5809,13 @@ export interface components {
              * @default area_px2
              * @enum {string}
              */
-            x: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value" | "analysis_component_1" | "analysis_component_2" | "analysis_component_3";
+            x: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "bbox_area_px2" | "contour_area_px2" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value" | "analysis_component_1" | "analysis_component_2" | "analysis_component_3";
             /**
              * Y
              * @default aspect_ratio
              * @enum {string}
              */
-            y: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value" | "analysis_component_1" | "analysis_component_2" | "analysis_component_3";
+            y: "area_px2" | "perimeter_px" | "major_axis_px" | "minor_axis_px" | "bbox_width_px" | "bbox_height_px" | "crop_width_px" | "crop_height_px" | "bbox_area_px2" | "contour_area_px2" | "aspect_ratio" | "centroid_x_px" | "centroid_y_px" | "mean_gray_value" | "analysis_component_1" | "analysis_component_2" | "analysis_component_3";
         };
         /** SelectionGeometryExportRequest */
         SelectionGeometryExportRequest: {
@@ -6474,6 +6682,72 @@ export interface operations {
             };
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_archive_locations_v2_administration_projects__project_id__archive_locations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveLocation"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_archive_preview_v2_administration_projects__project_id__archive_preview_get: {
+        parameters: {
+            query?: {
+                dependency_sample_limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -7567,6 +7841,26 @@ export interface operations {
             };
         };
     };
+    project_totals_v2_dashboard_project_totals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardProjectTotals"];
+                };
+            };
+        };
+    };
     dashboard_storage_health_v2_dashboard_storage_health_get: {
         parameters: {
             query?: never;
@@ -8452,6 +8746,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CollectionSourceFramePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    observation_geometry_bounds_v2_observations_geometry_bounds_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObservationScope"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeometryBounds"];
                 };
             };
             /** @description Validation Error */
@@ -10389,6 +10716,37 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_uuid_v2_search_uuid__record_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                record_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSearchResults"];
                 };
             };
             /** @description Validation Error */

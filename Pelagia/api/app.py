@@ -130,11 +130,17 @@ def create_app(config: CoreConfig | None = None):
         lifespan=lifespan,
         root_path=resolved_config.api.root_path,
     )
+    from ..storage.blob_store import ProjectPayloadStoreUnavailable
     from ..storage.postgres import ProjectAssetsFinalized
 
     @app.exception_handler(ProjectAssetsFinalized)
     async def project_assets_finalized(_request: Request, exc: ProjectAssetsFinalized):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(ProjectPayloadStoreUnavailable)
+    async def project_payload_store_unavailable(_request: Request, exc: ProjectPayloadStoreUnavailable):
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
     exposed_headers = [
         "X-Pelagia-Frame-Id",
         "X-Pelagia-Payload-Kind",

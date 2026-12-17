@@ -17,7 +17,8 @@ from ..config import CoreConfig
 from ..domain import AssetKind, ClassificationResultRecord, DetectionRecord, FrameRecord, JobStatus, ModelRecord, PipelineStage, PlannedRun, normalize_collections
 from ..utils.serialization import json_ready
 from ..utils.validation import validate_schema_name
-from .blob_store import create_skerrykv_store
+from .blob_store import ProjectPayloadStoreUnavailable, create_skerrykv_store
+from .skerrykv import SkerryKVError
 from .count_sampling import count_sample
 from .output import OutputStore
 
@@ -508,38 +509,87 @@ class PostgresRepository:
         # Configured by AppContext.  Keeping this injectable lets repository
         # tests use a small in-memory object-store double.
         self.hot_store: Any | None = create_skerrykv_store(config.hot_storage)
+        self._configured_project_stores = {
+            project_id: create_skerrykv_store(storage)
+            for project_id, storage in config.project_storage.items()
+        }
+        self._verified_project_store_markers: set[tuple[str, str]] = set()
 
-    def _store_detection_payloads(self, detection: DetectionRecord) -> DetectionRecord:
-        """Publish ROI and mask bytes to hot storage before their DB reference."""
-        roi_payload = detection.roi_payload
-        mask_payload = detection.mask_payload
-        if roi_payload is None and mask_payload is None:
-            return detection
-        if getattr(self, "hot_store", None) is None:
-            raise RuntimeError("Hot object storage is not configured for ROI payloads.")
-        roi_ref = detection.roi_payload_ref
-        mask_ref = detection.mask_payload_ref
-        if roi_payload is not None:
-            roi_ref = self.hot_store.put_store(bytes(roi_payload))
-        if mask_payload is not None:
-            mask_ref = self.hot_store.put_store(bytes(mask_payload))
-        return replace(
-            detection,
-            roi_payload=None,
-            mask_payload=None,
-            roi_payload_ref=roi_ref,
-            mask_payload_ref=mask_ref,
+    def dedicated_store_for_project(self, project_id: str, *, cursor=None):
+        """Consult the committed routing record before using any dedicated endpoint."""
+        if cursor is None:
+            with self.connect() as connection, connection.cursor() as current:
+                return self.dedicated_store_for_project(project_id, cursor=current)
+        cursor.execute(
+            f"""SELECT store.endpoint, store.ready, store.marker_key, migration.singleton AS partitioning
+                FROM (VALUES (%s::uuid)) AS target(project_id)
+                LEFT JOIN {self.schema}.project_payload_stores store USING (project_id)
+                LEFT JOIN {self.schema}.project_payload_migration migration ON migration.singleton""",
+            (project_id,),
         )
+        binding = cursor.fetchone()
+        return self._bound_project_store(project_id, binding)
 
-    def _hydrate_detection_row(self, row: dict[str, Any] | None) -> dict[str, Any] | None:
-        if row is None:
+    def _bound_project_store(self, project_id: str, binding: Mapping[str, Any]):
+        if binding["endpoint"] is None:
+            if binding["partitioning"]:
+                raise ProjectPayloadStoreUnavailable("Provision a dedicated payload store for this project before using its payloads.")
             return None
-        if getattr(self, "hot_store", None) is None:
-            return row
-        for payload, ref in (("roi_payload", "roi_payload_ref"), ("mask_payload", "mask_payload_ref")):
-            if row.get(payload) is None and row.get(ref):
-                row[payload] = self.hot_store.get_store(str(row[ref]))
+        store = self._configured_project_stores.get(str(project_id))
+        if not binding["ready"]:
+            raise ProjectPayloadStoreUnavailable("Project payload migration is incomplete.")
+        if store is None or store.endpoint != binding["endpoint"]:
+            raise ProjectPayloadStoreUnavailable("Project payload store configuration does not match its committed endpoint.")
+        marker = (str(project_id), binding["marker_key"])
+        if marker not in self._verified_project_store_markers:
+            try:
+                present = store.key_exists(marker[1])
+            except SkerryKVError as exc:
+                raise ProjectPayloadStoreUnavailable("Project payload endpoint could not be reached.") from exc
+            if not present:
+                raise ProjectPayloadStoreUnavailable("Project payload endpoint does not serve its recorded namespace.")
+            self._verified_project_store_markers.add(marker)
+        return store
+
+    def hot_store_for_project(self, project_id: str, *, cursor=None):
+        return self.dedicated_store_for_project(project_id, cursor=cursor) or self.hot_store
+
+    def _hot_stores_for_frames(self, frame_ids, *, cursor=None):
+        if not frame_ids:
+            return {}
+        if cursor is None:
+            with self.connect() as connection, connection.cursor() as current:
+                return self._hot_stores_for_frames(frame_ids, cursor=current)
+        cursor.execute(
+            f"""SELECT frame.id, asset.project_id, store.endpoint, store.ready, store.marker_key,
+                       migration.singleton AS partitioning
+                FROM {self.schema}.frames frame
+                JOIN {self.schema}.raw_assets asset ON asset.id = frame.asset_id
+                LEFT JOIN {self.schema}.project_payload_stores store ON store.project_id = asset.project_id
+                LEFT JOIN {self.schema}.project_payload_migration migration ON migration.singleton
+                WHERE frame.id = ANY(%s::uuid[])""",
+            (list(frame_ids),),
+        )
+        return {
+            str(row["id"]): self._bound_project_store(row["project_id"], row) or self.hot_store
+            for row in cursor.fetchall()
+        }
+
+    @staticmethod
+    def _hydrate_detection_row(row: dict[str, Any], store, *, include_roi: bool = True) -> dict[str, Any]:
+        if store is not None:
+            for field in ("roi_payload", "mask_payload") if include_roi else ("mask_payload",):
+                if row.get(field) is None and row.get(f"{field}_ref"):
+                    row[field] = store.get_store(str(row[f"{field}_ref"]))
         return row
+
+    def _hydrate_detection_rows(self, rows, *, cursor=None, include_roi: bool = True):
+        frame_ids = {str(row["frame_id"]) for row in rows if row.get("roi_payload_ref") or row.get("mask_payload_ref")}
+        stores = self._hot_stores_for_frames(frame_ids, cursor=cursor)
+        return [
+            self._hydrate_detection_row(row, stores.get(str(row.get("frame_id"))), include_roi=include_roi)
+            for row in rows
+        ]
 
     @contextmanager
     def connect(self):
@@ -1150,6 +1200,48 @@ class PostgresRepository:
                 cursor.execute(
                     f"SELECT * FROM {self.schema}.projects WHERE project_key = %s",
                     (self._normalize_project_key(project_key),),
+                )
+                return cursor.fetchone()
+
+    def estimate_project_storage(self, project_id: str) -> dict[str, Any]:
+        """Report recorded logical bytes. Shared objects can appear in multiple rows."""
+        with self.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = '5s'")
+                cursor.execute(
+                    f"""
+                    WITH project_assets AS (
+                        SELECT id, size_bytes FROM {self.schema}.raw_assets WHERE project_id = %s
+                    ), source AS (
+                        SELECT count(*) AS source_count,
+                               coalesce(sum(size_bytes), 0)::bigint AS source_bytes
+                        FROM project_assets
+                    ), roi AS (
+                        SELECT coalesce(sum(roi_bytes), 0)::bigint AS roi_bytes,
+                               coalesce(sum(mask_bytes), 0)::bigint AS mask_bytes
+                        FROM (
+                            SELECT roi_payload_bytes AS roi_bytes, mask_payload_bytes AS mask_bytes
+                            FROM {self.schema}.detection_candidate roi
+                            JOIN {self.schema}.frames frame ON frame.id = roi.frame_id
+                            JOIN project_assets asset ON asset.id = frame.asset_id
+                            UNION ALL
+                            SELECT roi_payload_bytes, mask_payload_bytes
+                            FROM {self.schema}.detections_refined roi
+                            JOIN {self.schema}.frames frame ON frame.id = roi.frame_id
+                            JOIN project_assets asset ON asset.id = frame.asset_id
+                            UNION ALL
+                            SELECT roi_payload_bytes, mask_payload_bytes
+                            FROM {self.schema}.versioned_refined_rois WHERE project_id = %s
+                        ) payloads
+                    ), queue AS (
+                        SELECT count(*) FILTER (WHERE status = 'queued') AS queued_jobs,
+                               count(*) FILTER (WHERE status IN ('leased', 'working')) AS in_flight_jobs
+                        FROM {self.schema}.processing_jobs
+                        WHERE project_id = %s AND status IN ('queued', 'leased', 'working')
+                    )
+                    SELECT * FROM source CROSS JOIN roi CROSS JOIN queue
+                    """,
+                    (project_id, project_id, project_id),
                 )
                 return cursor.fetchone()
 
@@ -2835,7 +2927,7 @@ class PostgresRepository:
                     """,
                     tuple(params),
                 )
-                return [self._hydrate_detection_row(row) for row in cursor.fetchall()]
+                return cursor.fetchall()
 
     def get_frame(self, frame_id: str, *, project_id: str | None = None) -> dict[str, Any] | None:
         with self.connect() as connection:
@@ -3456,6 +3548,12 @@ class PostgresRepository:
         if batch_bytes < 1:
             raise ValueError("batch_bytes must be at least 1")
 
+        frame_stores = self._hot_stores_for_frames({str(row.frame_id) for row in detections}, cursor=cursor)
+        stores = {id(store): store for store in frame_stores.values()}
+        if len(stores) > 1:
+            raise ValueError("Candidate publication spans multiple project payload stores.")
+        store = next(iter(stores.values()), None)
+
         def parameters(detection: DetectionRecord, stored: DetectionRecord) -> tuple[Any, ...]:
             roi_size = None if detection.roi_payload is None else len(detection.roi_payload)
             mask_size = None if detection.mask_payload is None else len(detection.mask_payload)
@@ -3523,13 +3621,13 @@ class PostgresRepository:
                     payloads.append(bytes(detection.roi_payload))
                 if detection.mask_payload is not None:
                     payloads.append(bytes(detection.mask_payload))
-            if payloads and self.hot_store is None:
+            if payloads and store is None:
                 raise RuntimeError("Hot object storage is not configured for ROI payloads.")
-            put_many = getattr(self.hot_store, "put_many", None)
+            put_many = getattr(store, "put_many", None)
             if payloads and callable(put_many):
                 refs = list(put_many(payloads))
             else:
-                refs = [self.hot_store.put_store(payload) for payload in payloads]
+                refs = [store.put_store(payload) for payload in payloads]
             if len(refs) != len(payloads):
                 raise RuntimeError("Hot object storage returned an incorrect number of references.")
             ref_iter = iter(refs)
@@ -3582,7 +3680,7 @@ class PostgresRepository:
             pending.append(detection)
             pending_bytes += row_bytes
         flush()
-        return [self._hydrate_detection_row(row) for row in inserted]
+        return [self._hydrate_detection_row(row, store) for row in inserted]
 
     def upsert_refined_detections(
         self,
@@ -3616,6 +3714,7 @@ class PostgresRepository:
                     ([candidate_id for candidate_id, _ in refined_detections],),
                 )
                 queue_frame_ids = [str(row["frame_id"]) for row in cursor.fetchall()]
+                frame_stores = self._hot_stores_for_frames({str(row.frame_id) for _, row in refined_detections}, cursor=cursor)
                 self._lock_refinement_queue_frames(cursor, queue_frame_ids)
                 pending: list[tuple[int, str, DetectionRecord, int | None, int | None]] = []
                 pending_payloads = 0
@@ -3625,19 +3724,20 @@ class PostgresRepository:
                     nonlocal pending, pending_payloads, pending_bytes
                     if not pending:
                         return
+                    store = frame_stores[str(pending[0][2].frame_id)]
                     payloads: list[bytes] = []
                     for _, _, detection, _, _ in pending:
                         if detection.roi_payload is not None:
                             payloads.append(bytes(detection.roi_payload))
                         if detection.mask_payload is not None:
                             payloads.append(bytes(detection.mask_payload))
-                    if payloads and self.hot_store is None:
+                    if payloads and store is None:
                         raise RuntimeError("Hot object storage is not configured for ROI payloads.")
-                    put_many = getattr(self.hot_store, "put_many", None)
+                    put_many = getattr(store, "put_many", None)
                     if payloads and callable(put_many):
                         refs = list(put_many(payloads))
                     else:
-                        refs = [self.hot_store.put_store(payload) for payload in payloads]
+                        refs = [store.put_store(payload) for payload in payloads]
                     if len(refs) != len(payloads):
                         raise RuntimeError("Hot object storage returned an incorrect number of references.")
                     ref_iter = iter(refs)
@@ -3749,6 +3849,7 @@ class PostgresRepository:
                     payload_bytes = (roi_size or 0) + (mask_size or 0)
                     if pending and (
                         len(pending) >= HOT_STORAGE_BATCH_ITEMS
+                        or frame_stores[str(pending[0][2].frame_id)] is not frame_stores[str(detection.frame_id)]
                         or pending_payloads + payload_count > HOT_STORAGE_BATCH_ITEMS
                         or pending_bytes + payload_bytes > HOT_STORAGE_BATCH_BYTES
                     ):
@@ -3769,7 +3870,10 @@ class PostgresRepository:
                         lease_token=lease_token,
                     )
             connection.commit()
-        return [self._hydrate_detection_row(row) for row in inserted if row is not None]
+        return [
+            self._hydrate_detection_row(row, frame_stores[str(detection.frame_id)])
+            for row, (_, detection) in zip(inserted, refined_detections, strict=True) if row is not None
+        ]
 
     def _assert_refinement_publication_claim(
         self,
@@ -4111,7 +4215,7 @@ class PostgresRepository:
                     tuple(params),
                 )
                 rows = cursor.fetchall()
-        return [self._hydrate_detection_row(row) for row in rows] if include_payload else rows
+        return self._hydrate_detection_rows(rows) if include_payload else rows
 
     def _telemetry_filter_clauses(
         self,
@@ -4275,7 +4379,7 @@ class PostgresRepository:
                     tuple(params),
                 )
                 rows_by_id = {str(row["id"]): row for row in cursor.fetchall()}
-        return [self._hydrate_detection_row(rows_by_id[detection_id]) for detection_id in resolved_ids if detection_id in rows_by_id]
+        return self._hydrate_detection_rows([rows_by_id[detection_id] for detection_id in resolved_ids if detection_id in rows_by_id])
 
     def get_frame_candidate_seed_records(
         self,
@@ -4320,8 +4424,7 @@ class PostgresRepository:
                     tuple(params),
                 )
                 rows = cursor.fetchall()
-        for row in rows:
-            self._hydrate_detection_row(row)
+        for row in self._hydrate_detection_rows(rows):
             if row.get("mask_payload") is not None:
                 row["roi_payload"] = None
         return rows
@@ -4361,7 +4464,8 @@ class PostgresRepository:
                     """,
                     tuple(params),
                 )
-                return self._hydrate_detection_row(cursor.fetchone())
+                row = cursor.fetchone()
+                return self._hydrate_detection_rows([row], cursor=cursor)[0] if row else None
 
     def get_refined_detection(
         self,
@@ -4392,7 +4496,8 @@ class PostgresRepository:
                     """,
                     tuple(params),
                 )
-                return self._hydrate_detection_row(cursor.fetchone())
+                row = cursor.fetchone()
+                return self._hydrate_detection_rows([row], cursor=cursor)[0] if row else None
 
     def list_refined_detections(
         self, frame_id: str, *, project_id: str | None = None,
@@ -4430,11 +4535,9 @@ class PostgresRepository:
                     LIMIT %s OFFSET %s
                 """, tuple(params))
                 rows = cursor.fetchall()
-        if include_payload and getattr(self, "hot_store", None) is not None:
-            for row in rows:
-                row["mask_payload"] = None
-                if row.get("mask_payload_ref"):
-                    row["mask_payload"] = self.hot_store.get_store(str(row["mask_payload_ref"]))
+        if include_payload:
+            for row in self._hydrate_detection_rows(rows, include_roi=False):
+                row.setdefault("mask_payload", None)
         return rows
 
     def list_detection_records(self, asset_id: str) -> list[DetectionRecord]:
@@ -6153,7 +6256,7 @@ class PostgresRepository:
                     """,
                     (project_id, include_deprecated),
                 )
-                return [self._hydrate_detection_row(row) for row in cursor.fetchall()]
+                return cursor.fetchall()
 
     def create_curation_label(
         self,
@@ -7400,7 +7503,7 @@ class PostgresRepository:
                     """,
                     (*params, limit, offset),
                 )
-                return [self._hydrate_detection_row(row) for row in cursor.fetchall()]
+                return self._hydrate_detection_rows(cursor.fetchall(), cursor=cursor)
 
     def count_classification_targets(
         self,
@@ -8862,7 +8965,7 @@ class PostgresRepository:
                     (resource_id, project_id),
                 )
                 row = cursor.fetchone()
-        return self._hydrate_detection_row(row) if resource != "frames" else row
+        return self._hydrate_detection_rows([row])[0] if row is not None and resource != "frames" else row
 
     def update_storage_reencode_frame(
         self, *, project_id: str, frame_id: str, row_version: str,
@@ -8910,10 +9013,11 @@ class PostgresRepository:
     ) -> bool:
         if resource not in {"detection_candidate", "detections_refined"}:
             raise ValueError("Unknown ROI resource.")
-        if getattr(self, "hot_store", None) is None:
+        store = self.hot_store_for_project(project_id)
+        if store is None:
             raise RuntimeError("Hot object storage is not configured for ROI payloads.")
-        roi_ref = None if roi_payload is None else self.hot_store.put_store(roi_payload)
-        mask_ref = None if mask_payload is None else self.hot_store.put_store(mask_payload)
+        roi_ref = None if roi_payload is None else store.put_store(roi_payload)
+        mask_ref = None if mask_payload is None else store.put_store(mask_payload)
         with self.connect() as connection:
             with connection.cursor() as cursor:
                 # Locate the frame before changing payload eligibility, then
@@ -9021,6 +9125,7 @@ class PostgresRepository:
                             rows = cursor.fetchall()
                         else:
                             rows = []
+                        stores = self._hot_stores_for_frames({str(row["frame_id"]) for row in rows}, cursor=cursor)
                         from concurrent.futures import ThreadPoolExecutor
 
                         def copy_row(row):
@@ -9031,8 +9136,9 @@ class PostgresRepository:
                                     refs.append(None)
                                     continue
                                 payload = bytes(value)
-                                ref = self.hot_store.put_store(payload)
-                                if self.hot_store.get_store(ref) != payload:
+                                store = stores[str(row["frame_id"])]
+                                ref = store.put_store(payload)
+                                if store.get_store(ref) != payload:
                                     raise RuntimeError(f"Hot storage verification failed for {field} on {row['id']}.")
                                 refs.append(ref)
                             return refs
@@ -11638,7 +11744,7 @@ class PostgresRepository:
         """Lease eligible jobs in priority order, rotating projects and their submitters."""
         limit = limit or self.config.queue.max_claim_count
         round_robin = self.config.queue.scheduling_policy == "round_robin"
-        params: list[Any] = []
+        params: list[Any] = [json.dumps({project: store.endpoint for project, store in self._configured_project_stores.items()})]
         stage_clause = ""
         high_watermark = max(0, int(self.config.oracle.max_pending_observations))
         low_watermark = (high_watermark * 80 + 99) // 100
@@ -11695,12 +11801,22 @@ class PostgresRepository:
 
         params.extend([1 if round_robin else limit, worker_id, self.config.queue.lease_seconds])
 
+        # Share-lock the project until the lease commits so an is_active update
+        # and a new claim cannot pass one another.
         query = f"""
             WITH candidate AS (
                 SELECT jobs.id
                 FROM {self.schema}.processing_jobs jobs
+                JOIN {self.schema}.projects project ON project.id = jobs.project_id
+                LEFT JOIN {self.schema}.project_payload_stores payload_store ON payload_store.project_id = project.id
+                LEFT JOIN {self.schema}.project_payload_migration payload_migration ON payload_migration.singleton
                 {turns_join}
                 WHERE jobs.status = 'queued'
+                  AND project.is_active
+                  AND (
+                      (payload_store.ready AND payload_store.endpoint = (%s::jsonb ->> jobs.project_id::text))
+                      OR (payload_store.project_id IS NULL AND payload_migration.singleton IS NULL)
+                  )
                   AND jobs.available_at <= statement_timestamp()
                   AND jobs.control_reason IS DISTINCT FROM 'dependency_wait:oracle_builder'
                   {capacity_clause}
@@ -11729,6 +11845,7 @@ class PostgresRepository:
                 ORDER BY jobs.priority, {turn_order} jobs.created_at, jobs.id
                 LIMIT %s
                 FOR UPDATE OF jobs SKIP LOCKED
+                FOR SHARE OF project SKIP LOCKED
             ), claimed AS (
                 UPDATE {self.schema}.processing_jobs AS jobs
                 SET
@@ -11788,8 +11905,9 @@ class PostgresRepository:
         *,
         worker_id: str,
         lease_token: str,
+        reason: str = "memory_pressure",
     ) -> dict[str, Any] | None:
-        """Return a claim to the queue when memory fell before handler entry.
+        """Return a claim to the queue when local resources block handler entry.
 
         The claim is fenced, and no handler has run, so this is not a failed
         attempt. A short delay avoids immediate reclaims during rapid swings.
@@ -11817,7 +11935,7 @@ class PostgresRepository:
                 if row is not None:
                     self._append_job_event(
                         cursor, job_id, "job.deferred",
-                        {"reason": "memory_pressure", "worker_id": worker_id},
+                        {"reason": reason, "worker_id": worker_id},
                     )
             connection.commit()
         return row

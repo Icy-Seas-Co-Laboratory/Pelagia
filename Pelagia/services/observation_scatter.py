@@ -15,7 +15,8 @@ class ObservationScatterError(ValueError):
 AxisKey = Literal[
     "area_px2", "perimeter_px", "major_axis_px", "minor_axis_px",
     "bbox_width_px", "bbox_height_px", "crop_width_px", "crop_height_px",
-    "aspect_ratio", "centroid_x_px", "centroid_y_px", "mean_gray_value",
+    "bbox_area_px2", "contour_area_px2", "aspect_ratio",
+    "centroid_x_px", "centroid_y_px", "mean_gray_value",
     "analysis_component_1", "analysis_component_2", "analysis_component_3",
 ]
 
@@ -36,6 +37,8 @@ AXES: dict[str, Axis] = {
     "bbox_height_px": Axis("bbox_height_px", "Detection height", "px"),
     "crop_width_px": Axis("crop_width_px", "Crop width", "px"),
     "crop_height_px": Axis("crop_height_px", "Crop height", "px"),
+    "bbox_area_px2": Axis("bbox_area_px2", "Detection bounding-box area", "px²"),
+    "contour_area_px2": Axis("contour_area_px2", "Contour area", "px²"),
     "aspect_ratio": Axis("aspect_ratio", "Detection aspect ratio", "width / height"),
     "centroid_x_px": Axis("centroid_x_px", "Centroid X", "px"),
     "centroid_y_px": Axis("centroid_y_px", "Centroid Y", "px"),
@@ -71,8 +74,12 @@ def _value(row: dict[str, Any], key: str) -> float | None:
         width = _finite(row.get("bbox_w"))
         height = _finite(row.get("bbox_h"))
         return None if width is None or height is None or height <= 0 else width / height
+    if key == "bbox_area_px2":
+        width = _finite(row.get("bbox_w"))
+        height = _finite(row.get("bbox_h"))
+        return None if width is None or height is None else width * height
     column = {
-        "area_px2": "area",
+        "area_px2": "area", "contour_area_px2": "area",
         "perimeter_px": "perimeter",
         "major_axis_px": "major_axis_length",
         "minor_axis_px": "minor_axis_length",

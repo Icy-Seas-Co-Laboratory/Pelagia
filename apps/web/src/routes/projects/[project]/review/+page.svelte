@@ -16,6 +16,8 @@
 	import ReviewClassificationBar from '../../../../lib/review/ReviewClassificationBar.svelte';
 	import PlotFilters from '../../../../lib/review/PlotFilters.svelte';
 	import { rangesForPlots, type PlotDefinition } from '../../../../lib/review/plotFilters';
+	import GeometryRange from '../../../../lib/review/GeometryRange.svelte';
+	import { geometryFields, geometryPlotRanges, geometryRangeLabel, type GeometryDomains, type GeometryRanges } from '../../../../lib/review/geometryFilters';
 	import ReviewTaxonomy from '../../../../lib/review/ReviewTaxonomy.svelte';
 	import ProductionPreference from '../../../../lib/review/ProductionPreference.svelte';
 	import CollectionPicker from '../../../../lib/collections/CollectionPicker.svelte';
@@ -60,6 +62,11 @@
 	let sortDirection = $state<'asc' | 'desc'>('asc');
 	let randomSeed = $state(0);
 	let plots = $state<PlotDefinition[]>([{ id: 'primary', x: 'area_px2', y: 'perimeter_px', xTransform: 'linear', yTransform: 'linear', bounds: null }]);
+	let geometry = $state<GeometryRanges>({});
+	let geometryDomains = $state<GeometryDomains>();
+	let geometryLoading = $state(false);
+	let geometryError = $state('');
+	const geometryRanges = $derived(geometryPlotRanges(geometry));
 	let methods = $state<string[]>([]);
 	let inferenceRunsError = $state('');
 	let modelSources = $state<ReviewModelSource[]>([]);
@@ -85,7 +92,6 @@
 	async function openCollectionActions(): Promise<void> { collectionActionsOpen = true; await tick(); collectionActionsDialog?.showModal(); }
 	let taxonomyFacets = $state<{ label_id: string; verified_count: number; unverified_count: number; ml_count: number }[]>([]);
 	let taxonomyCountStatus = $state('exact');
-	let selectionRevision = $state(0);
 	let matchingSelectionBusy = $state(false);
 	let matchingSelectionError = $state('');
 	let previousActiveJobs = $state<number | null>(null);
@@ -119,8 +125,7 @@
 	let verifying = $state(false);
 	const views = [['gallery', 'Gallery'], ['table', 'Table'], ['plot', 'Plot'], ['registry', 'Annotate']] as const;
 	let viewMode = $state<View>('gallery');
-	let sidebarTab = $state<'labels' | 'filters' | 'ml' | 'source'>('filters');
-	let classificationOpen = $state(true);
+	let sidebarTab = $state<'labels' | 'filters' | 'ml' | 'source'>('labels');
 	let stagedClassification = $state('');
 	let plotVisited = $state(false);
 	let plotRevision = $state(0);
@@ -161,6 +166,7 @@
 	const generationId = $derived(page.url.searchParams.get('generation'));
 	const runId = $derived(generationId ? null : page.url.searchParams.get('run'));
 	const assetId = $derived(generationId || runId ? null : page.url.searchParams.get('asset'));
+	const requestedObservationId = $derived(page.url.searchParams.get('observation_id'));
 	const inferenceRunId = $derived(page.url.searchParams.get('inference_run'));
 	const modelSourceId = $derived(page.url.searchParams.get('model_source'));
 	// Review deliberately defaults to every completed retained generation. The API
@@ -176,7 +182,7 @@
 	// resolved automatically for each ROI by the server.
 	const effectiveInferenceRunId = $derived(inferenceRunId);
 	const selectionKey = $derived(`${population}:${generationId ?? (runId ? `run:${runId}` : 'project')}`);
-	const scope = $derived<ReviewScope>({ ...inferenceScope, model_source_id: modelSourceId, evidence_source_run_id: effectiveInferenceRunId, plot_filters: analysisProductId && !activeAnalysis ? [] : rangesForPlots(plots), review_state: reviewState, evidence_state: evidenceState, confidence_min: confidenceMin ?? null, confidence_max: confidenceMax ?? null, prototype_similarity_min: prototypeMin ?? null, prototype_similarity_max: prototypeMax ?? null, evidence_disagreement: evidenceDisagreement, tag_ids_any: tagFilterMode === 'any' ? tagFilterIds : [], tag_ids_all: tagFilterMode === 'all' ? tagFilterIds : [], tag_ids_none: tagFilterMode === 'none' ? tagFilterIds : [], analysis_product_id: activeAnalysis?.id ?? null, analysis_cluster_labels: activeAnalysis && clusterFilter !== undefined ? [clusterFilter] : [] } as ReviewScope);
+	const scope = $derived<ReviewScope>({ ...inferenceScope, model_source_id: modelSourceId, evidence_source_run_id: effectiveInferenceRunId, plot_filters: [...geometryRanges, ...(analysisProductId && !activeAnalysis ? [] : rangesForPlots(plots))], review_state: reviewState, evidence_state: evidenceState, confidence_min: confidenceMin ?? null, confidence_max: confidenceMax ?? null, prototype_similarity_min: prototypeMin ?? null, prototype_similarity_max: prototypeMax ?? null, evidence_disagreement: evidenceDisagreement, tag_ids_any: tagFilterMode === 'any' ? tagFilterIds : [], tag_ids_all: tagFilterMode === 'all' ? tagFilterIds : [], tag_ids_none: tagFilterMode === 'none' ? tagFilterIds : [], analysis_product_id: activeAnalysis?.id ?? null, analysis_cluster_labels: activeAnalysis && clusterFilter !== undefined ? [clusterFilter] : [] } as ReviewScope);
 	const query = $derived<Schema['ObservationQuery']>({ ...scope, sort: sortOrder, direction: sortDirection, random_seed: randomSeed, limit: pageSize });
 
 	const displayObservations = $derived(observations);
@@ -268,21 +274,17 @@
 			void reload();
 		};
 		window.addEventListener('pelagia:project-configuration-changed', configurationChanged);
-		const narrow = window.matchMedia('(max-width: 900px)');
-		const adaptLower = () => { if (narrow.matches) classificationOpen = false; };
-		adaptLower(); narrow.addEventListener('change', adaptLower);
 		try {
 			const view = localStorage.getItem(viewPreferencesKey);
 			const saved = views.find(([mode]) => mode === view);
 			if (saved) { viewMode = saved[0]; plotVisited = viewMode === 'plot'; }
-			sidebarTab = viewMode === 'registry' ? 'labels' : 'filters';
 		} catch { /* The workspace remains usable if preferences cannot be read. */ }
-		return () => { narrow.removeEventListener('change', adaptLower); window.removeEventListener('pelagia:project-configuration-changed', configurationChanged); };
+		return () => window.removeEventListener('pelagia:project-configuration-changed', configurationChanged);
 	});
 
 	function setViewMode(mode: View): void {
 		viewMode = mode;
-		sidebarTab = mode === 'registry' ? 'labels' : 'filters';
+		if (mode === 'registry') sidebarTab = 'labels';
 		if (mode === 'plot') plotVisited = true;
 		try { localStorage.setItem(viewPreferencesKey, mode); } catch { /* Keep the in-session preference. */ }
 	}
@@ -396,6 +398,7 @@
 		} else if (next.has(id)) next.delete(id);
 		else next.add(id);
 		if (action === 'toggle' || anchor < 0) selectionAnchor = id;
+		frozenSelection = null;
 		saveSelection(next);
 	}
 
@@ -591,6 +594,7 @@
 
 	function resetFilters(): void {
 		search = ''; searchTerm = ''; methodFilter = ''; methodTerm = ''; labelFilter = ''; annotationState = 'any'; reviewState = 'any'; evidenceState = 'any'; confidenceMin = undefined; confidenceMax = undefined; prototypeMin = undefined; prototypeMax = undefined; evidenceDisagreement = false; tagFilterIds = []; clusterFilter = undefined; collectionFilterId = ''; collectionFilterName = ''; collectionDraft = ''; plots = plots.map((plot) => ({ ...plot, bounds: null }));
+		geometry = {};
 		const url = new URL(page.url.href); for (const key of ['collection_id', 'model_source', 'inference_run']) url.searchParams.delete(key);
 		void goto(`${url.pathname}${url.search}`, { reset: false });
 	}
@@ -622,7 +626,7 @@
 		try {
 			const selection = await freezePopulation(client, { ...scope, request_id: newRequestId(), observation_ids: null, exclude_ids: [] }, signal);
 			if (signal.aborted || client !== workspace.client) return;
-			saveSelection(new Set()); frozenSelection = selection; selectionAnchor = null; selectionRevision++; classificationOpen = true;
+			saveSelection(new Set()); frozenSelection = selection; selectionAnchor = null;
 		} catch (reason) {
 			if (!signal.aborted && client === workspace.client) matchingSelectionError = message(reason);
 		} finally {
@@ -658,7 +662,8 @@
 		observationRequest = new AbortController();
 		const signal = AbortSignal.any([workspace.signal, observationRequest.signal]);
 		const currentRequest = ++requestNumber;
-		selectedObservationId = null;
+		const requestedFocus = requestedObservationId ?? previousFocus;
+		selectedObservationId = requestedFocus;
 		offPageObservation = null;
 		loading = true;
 		error = null;
@@ -674,7 +679,7 @@
 			nextCursor = result.next_cursor;
 			const summary = result as typeof result & { matching_count?: number | null; count_status?: string };
 			matchingCount = summary.matching_count ?? null; countStatus = summary.count_status ?? 'unknown';
-			selectedObservationId = observations.find((item) => item.id === previousFocus)?.id ?? observations[0]?.id ?? null;
+			selectedObservationId = observations.find((item) => item.id === requestedFocus)?.id ?? requestedFocus ?? observations[0]?.id ?? null;
 		} catch (caught) {
 			if (!signal.aborted) error = message(caught);
 		} finally {
@@ -730,12 +735,29 @@
 			confidenceMin = saved?.confidenceMin; confidenceMax = saved?.confidenceMax; prototypeMin = saved?.prototypeMin; prototypeMax = saved?.prototypeMax;
 			evidenceDisagreement = saved?.disagreement ?? false; tagFilterIds = saved?.tagIds ?? []; tagFilterMode = saved?.tagMode ?? 'any';
 			plots = saved?.plots ?? [{ id: 'primary', x: 'area_px2', y: 'perimeter_px', xTransform: 'linear', yTransform: 'linear', bounds: null }];
+			geometry = saved?.geometry ?? {};
 			analysisProductId = saved?.analysisProductId ?? ''; clusterFilter = saved?.cluster;
 		});
 	});
 	$effect(() => {
 		const client = workspace.client, project = page.params.project ?? '';
-		if (client) saveReviewQuerySession(client, project, $state.snapshot({ search, method: methodFilter, sort: sortOrder, direction: sortDirection, pageSize, seed: randomSeed, annotationState, labelId: labelFilter, collectionId: collectionFilterId, reviewState, evidenceState, confidenceMin, confidenceMax, prototypeMin, prototypeMax, disagreement: evidenceDisagreement, tagIds: tagFilterIds, tagMode: tagFilterMode, plots, analysisProductId, cluster: clusterFilter }));
+		if (client) saveReviewQuerySession(client, project, $state.snapshot({ search, method: methodFilter, sort: sortOrder, direction: sortDirection, pageSize, seed: randomSeed, annotationState, labelId: labelFilter, collectionId: collectionFilterId, reviewState, evidenceState, confidenceMin, confidenceMax, prototypeMin, prototypeMax, disagreement: evidenceDisagreement, tagIds: tagFilterIds, tagMode: tagFilterMode, plots, geometry, analysisProductId, cluster: clusterFilter }));
+	});
+
+	$effect(() => {
+		const client = workspace.client;
+		if (sidebarTab !== 'filters' || !filterOpen || !client) return;
+		const request = new AbortController();
+		const signal = AbortSignal.any([workspace.signal, request.signal]);
+		const body = { population, generation_id: generationId, run_id: runId, asset_id: assetId, collection_id: collectionFilterId || null };
+		geometryDomains = undefined;
+		geometryLoading = true;
+		geometryError = '';
+		void client.request<GeometryDomains>('/v2/observations/geometry-bounds', { method: 'POST', signal, body: JSON.stringify(body) })
+			.then((bounds) => { if (!signal.aborted) geometryDomains = bounds; })
+			.catch(() => { if (!signal.aborted) geometryError = 'Slider limits unavailable. You can enter limits directly.'; })
+			.finally(() => { if (!signal.aborted) geometryLoading = false; });
+		return () => request.abort();
 	});
 
 	$effect(() => {
@@ -836,6 +858,15 @@
 	});
 
 	$effect(() => {
+		const id = requestedObservationId;
+		if (!id) return;
+		selectedObservationId = id;
+		offPageObservation = null;
+		inspectorOpen = true;
+		setViewMode('registry');
+	});
+
+	$effect(() => {
 		const id = generationId;
 		const client = workspace.client;
 		generation = null;
@@ -856,7 +887,7 @@
 
 <svelte:head><title>Review · Pelagia</title></svelte:head>
 {#snippet activeFilterChips()}
-	{#if annotationState !== 'any' || reviewState !== 'any' || searchTerm || labelFilter || tagFilterIds.length || collectionFilterId || generationId || runId || assetId || population === 'production' || modelSourceId || inferenceRunId || evidenceState !== 'any' || confidenceMin !== undefined || confidenceMax !== undefined || prototypeMin !== undefined || prototypeMax !== undefined || evidenceDisagreement || methodTerm || analysisProductId || clusterFilter !== undefined || plots.some((plot) => plot.bounds)}
+	{#if annotationState !== 'any' || reviewState !== 'any' || searchTerm || labelFilter || tagFilterIds.length || collectionFilterId || generationId || runId || assetId || population === 'production' || modelSourceId || inferenceRunId || evidenceState !== 'any' || confidenceMin !== undefined || confidenceMax !== undefined || prototypeMin !== undefined || prototypeMax !== undefined || evidenceDisagreement || methodTerm || analysisProductId || clusterFilter !== undefined || geometryRanges.length || plots.some((plot) => plot.bounds)}
 	<div class="page-filter-chips" aria-label="Active filters">
 		<div class="filter-chips">
 			{#if annotationState !== 'any'}<button type="button" onclick={() => annotationState = 'any'}>Annotation: {annotationState === 'unannotated' ? 'Unlabeled' : 'Labeled'} ×</button>{/if}
@@ -878,6 +909,12 @@
 			{#if methodTerm}<button type="button" onclick={() => { methodFilter = ''; methodTerm = ''; }}>Method: {methodTerm} ×</button>{/if}
 			{#if activeAnalysis}<button type="button" onclick={() => chooseAnalysis('')}>{activeAnalysis.kind === 'embedding_umap_hdbscan' ? 'UMAP / HDBSCAN' : 'Geometry PCA'} ×</button>{/if}
 			{#if activeAnalysis && clusterFilter !== undefined}<button type="button" onclick={() => clusterFilter = undefined}>{clusterFilter === -1 ? 'HDBSCAN noise' : `HDBSCAN cluster ${clusterFilter + 1}`} ×</button>{/if}
+			{#each geometryFields as field (field.key)}
+				{@const range = geometry[field.key]}
+				{#if range && (range.minimum !== undefined || range.maximum !== undefined)}
+					<button type="button" onclick={() => geometry = { ...geometry, [field.key]: {} }}>{field.label} {geometryRangeLabel(range)} ×</button>
+				{/if}
+			{/each}
 			{#if plots.some((plot) => plot.bounds)}<button type="button" onclick={() => plots = plots.map((plot) => ({ ...plot, bounds: null }))}>Plot bounds ×</button>{/if}
 		</div>
 		<button class="reset-filters" type="button" onclick={resetFilters}>Reset</button>
@@ -889,12 +926,14 @@
 	<div class="filter-rail filter-rail-tabs">
 		<div class="rail-core">
 		<section class="rail-section" aria-label="Annotation state">
-			<div class="rail-heading"><h3>Annotation</h3><HelpChip topic="annotation" label="Annotation help" /></div>
-			<div class="annotation-states">{#each [['any', 'All'], ['unannotated', 'Unlabeled'], ['annotated', 'Labeled']] as [value, label]}<button type="button" aria-pressed={annotationState === value} onclick={() => { annotationState = value as typeof annotationState; if (value === 'unannotated') labelFilter = ''; }}>{label}</button>{/each}</div>
+			<div class="rail-heading">
+				<div class="annotation-states">{#each [['any', 'All'], ['unannotated', 'Unlabeled'], ['annotated', 'Labeled']] as [value, label]}<button type="button" aria-pressed={annotationState === value} onclick={() => { annotationState = value as typeof annotationState; if (value === 'unannotated') labelFilter = ''; }}>{label}</button>{/each}</div>
+				<HelpChip topic="annotation" label="Annotation help" />
+			</div>
 		</section>
-		<label>Review<select aria-label="Filter by review decision" bind:value={reviewState}><option value="any">All review states</option><option value="unreviewed">Unreviewed</option><option value="verified">Verified</option><option value="needs_review">Flagged</option><option value="rejected">Rejected</option></select></label>
-		<label class="search-filter">Search<input aria-label="Search observations" type="search" bind:value={search} maxlength="120" placeholder="Search ROIs" /></label>
-		<label>Collection<CollectionPicker client={workspace.client} signal={workspace.signal} bind:value={collectionDraft} allowCreate={false} label="Filter by ROI collection" onselect={(item) => void chooseCollection(item.id, item.name)} /></label>
+		<select aria-label="Filter by review decision" bind:value={reviewState}><option value="any">All review states</option><option value="unreviewed">Unreviewed</option><option value="verified">Verified</option><option value="needs_review">Flagged</option><option value="rejected">Rejected</option></select>
+		<input aria-label="Search observations" type="search" bind:value={search} maxlength="120" placeholder="Search ROIs" />
+		<CollectionPicker client={workspace.client} signal={workspace.signal} bind:value={collectionDraft} allowCreate={false} label="Filter by ROI collection" onselect={(item) => void chooseCollection(item.id, item.name)} />
 		{#if collectionFilterId}<div class="collection-filter"><span>{collectionFilterName || 'Selected collection'}</span><button type="button" aria-label="Clear collection filter" onclick={() => void chooseCollection(null)}>×</button></div>{/if}
 		</div>
 
@@ -908,9 +947,17 @@
 			{#if viewMode === 'registry'}
 				<ReviewTaxonomy facets={taxonomyFacets} countStatus={taxonomyCountStatus} labels={classificationLabels} activeId={labelFilter}
 					onfilter={(id) => { if (id && annotationState === 'unannotated') annotationState = 'any'; labelFilter = id; }}
-					onpick={mayAnnotate ? (id) => { stagedClassification = id; inspectorOpen = true; } : undefined} />
+					onpick={mayAnnotate ? (id) => { stagedClassification = id; } : undefined} />
 			{:else}<label>Label<select aria-label="Filter by human label" bind:value={labelFilter} disabled={annotationState === 'unannotated'}><option value="">All labels</option>{#each labels as label (label.id)}<option value={label.id}>{label.display_name ?? label.name}{label.deprecated_at ? ' (deprecated)' : ''}</option>{/each}</select></label>{/if}
 		{:else if sidebarTab === 'filters'}
+			<section class="geometry-controls" aria-label="ROI geometry">
+				<h3>ROI geometry</h3>
+				{#if geometryLoading}<span role="status">Loading slider limits…</span>{:else if geometryError}<span role="status">{geometryError}</span>{/if}
+				{#each geometryFields as field (field.key)}
+					<GeometryRange {field} domain={geometryDomains?.[field.key]} range={geometry[field.key]}
+						onchange={(range) => geometry = { ...geometry, [field.key]: range }} />
+				{/each}
+			</section>
 			{#if descriptorConcepts.some((concept) => concept.kind !== 'taxonomy')}
 			<label>Match<select aria-label="Descriptor matching" bind:value={tagFilterMode}><option value="any">Any selected</option><option value="all">All selected</option><option value="none">None selected</option></select></label>
 			{#each [['target_tag', 'Target'], ['image_tag', 'Image']] as [kind, label]}<label>{label}<select aria-label={`Add ${label.toLowerCase()} descriptor filter`} value="" onchange={(event) => { const id = event.currentTarget.value; if (id && !tagFilterIds.includes(id)) tagFilterIds = [...tagFilterIds, id]; }}><option value="">Choose descriptor</option>{#each descriptorConcepts.filter((concept) => concept.kind === kind && concept.selectable && !concept.deprecated_at) as concept}<option value={concept.id}>{concept.display_name || concept.name}</option>{/each}</select></label>{/each}
@@ -940,17 +987,22 @@
 {/snippet}
 
 {#snippet classification()}
-
-	<SelectionActions {selectionRevision} focusedId={selectedObservationId} client={workspace.client} signal={workspace.signal} {scope} {selectedIds} bind:frozenSelection labels={activeLabels} concepts={descriptorConcepts} ready={!loading && !matchingSelectionBusy && !error && querySettled} onchanged={() => { annotationHistoryRevision++; plotRevision++; void reload(); }} />
-
+	<aside class="annotation-tray" aria-label="Annotation tools">
+		<ReviewClassificationBar bind:autoAdvance={classificationAutoAdvance} labels={classificationLabels} target={selectedObservation ? observationTitle(selectedObservation) : null}
+			targetLabel={selectedObservation?.current_annotation?.label_name ?? null} preferenceScope={classificationPreferenceScope}
+			ready={Boolean(selectedObservation && !loading)} busy={annotationSaving} error={annotationSaveError} status={annotationSuccess}
+			canPrevious={registryIndex > 0 || pageIndex > 0} canNext={(registryIndex + 1 < observations.length) || Boolean(nextCursor && !loading)}
+			bind:stagedLabel={stagedClassification} shortcutsEnabled={!viewerId}
+			onassign={(id, advance) => void assignAnnotation(id, '', advance)}
+			onprevious={() => void stepRegistry(-1)} onnext={() => void stepRegistry(1)} />
+		<SelectionActions client={workspace.client} signal={workspace.signal} {scope} {selectedIds} {frozenSelection} labels={activeLabels} concepts={descriptorConcepts} ready={!loading && !matchingSelectionBusy && !error && querySettled} onchanged={() => { annotationHistoryRevision++; plotRevision++; void reload(); }} />
+	</aside>
 {/snippet}
 
 <section aria-labelledby="review-heading">
 	<h1 id="review-heading" class="visually-hidden">Retained ROIs</h1>
 	{#if workspace.project}
-		<WorkbenchPanes mode="review" bind:filtersOpen={filterOpen} bind:inspectorOpen bind:lowerOpen={classificationOpen}
-			{filters} {inspector} lower={viewMode === 'registry' && mayAnnotate ? classification : undefined}
-			initialLowerHeight={110} minimumLowerHeight={76}>
+		<WorkbenchPanes mode="review" bind:filtersOpen={filterOpen} bind:inspectorOpen {filters} {inspector}>
 
 			<div class="gallery-region" class:plot-view={viewMode === 'plot'} aria-label="Observation results">
 				<div class="gallery-toolbar">
@@ -962,20 +1014,20 @@
 						{#if readyUmap && viewMode !== 'plot'}<button type="button" onclick={openUmap}>UMAP / HDBSCAN</button>{/if}
 						{#if mayVerify && lifecycleState}<button type="button" aria-label="Project lifecycle actions" onclick={() => void projectAssetAction()}>{lifecycleState === 'open' ? 'Finalize project' : 'Revert to Processing'}</button>{/if}
 						{#if selectedIds.size || frozenSelection}<button type="button" aria-label="Clear observation selection" onclick={() => { saveSelection(new Set()); frozenSelection = null; selectionAnchor = null; }}>{selectedIds.size || frozenSelection?.member_count.toLocaleString()} selected ×</button><button type="button" disabled={loading || exporting || Boolean(error) || !querySettled} onclick={() => void exportPopulation()}>{exporting ? 'Preparing export…' : `Export ${(selectedIds.size || (frozenSelection?.member_count ?? 0)).toLocaleString()} selected`}</button>{/if}
-						{#if !filterOpen}<button type="button" onclick={() => toggleRail('filters')}>Open filters</button>{/if}{#if !inspectorOpen}<button type="button" onclick={() => toggleRail('inspector')}>Open inspector</button>{/if}{#if viewMode === 'registry' && mayAnnotate && !classificationOpen}<button type="button" onclick={() => classificationOpen = true}>Open batch tools</button>{/if}
+						{#if !filterOpen}<button type="button" onclick={() => toggleRail('filters')}>Open filters</button>{/if}{#if !inspectorOpen}<button type="button" onclick={() => toggleRail('inspector')}>Open inspector</button>{/if}
 					</div>
 					{#if matchingSelectionError || exportError}<span class="toolbar-error" role="alert">{matchingSelectionError || exportError}</span>{/if}
 				</div>
 				{@render activeFilterChips()}
 				{#if plotVisited}
-					<div hidden={viewMode !== 'plot'} class="plot-strip"><PlotFilters {modelSources} {analysisProducts} {analysisProductId} {lifecycleState} {finalizationStatus} onanalysis={chooseAnalysis} bind:clusterFilter client={workspace.client} signal={workspace.signal} {scope} active={viewMode === 'plot'} refresh={plotRevision} bind:plots onfocus={focusObservation} /></div>
+					<div hidden={viewMode !== 'plot'} class="plot-strip"><PlotFilters {modelSources} {analysisProducts} {analysisProductId} {lifecycleState} {finalizationStatus} onanalysis={chooseAnalysis} bind:clusterFilter client={workspace.client} signal={workspace.signal} {scope} geometry={geometryRanges} active={viewMode === 'plot'} refresh={plotRevision} bind:plots onfocus={focusObservation} /></div>
 				{/if}
 				{#if error}
 					<p class="notice error" role="alert">{error}</p>
 				{:else if loading}
 					<p class="notice" role="status">Loading observations…</p>
 				{:else if observations.length === 0}
-					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' || activeAnalysis || plots.some((plot) => plot.bounds) ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : population === 'production' ? 'No production-preferred observations in this scope. Choose All completed retained results to inspect completed historical generations.' : 'No completed retained observations in this scope.'}</p>
+					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' || activeAnalysis || geometryRanges.length || plots.some((plot) => plot.bounds) ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : population === 'production' ? 'No production-preferred observations in this scope. Choose All completed retained results to inspect completed historical generations.' : 'No completed retained observations in this scope.'}</p>
 				{/if}
 				{#if viewMode !== 'table'}
 					<div class="renderer">
@@ -993,6 +1045,7 @@
 					{/if}
 					<div class="table-footer">{@render pagination()}</div>
 				{/if}
+				{#if viewMode === 'registry' && mayAnnotate}{@render classification()}{/if}
 			</div>
 
 		</WorkbenchPanes>
@@ -1026,13 +1079,6 @@
 			{#if focusedEvidence}<ModelEvidencePanel evidence={focusedEvidence} />{:else if !evidenceLoading && !evidenceError}<section class="model-evidence-empty" aria-label="ML evidence"><h3>ML evidence</h3><p>{modelSourceId ? 'No recorded ML result for this model.' : 'No recorded ML result for this ROI.'}</p></section>{/if}
 			{#if evidenceLoading}<p class="scope-label" role="status">Loading recorded evidence details…</p>{/if}{#if evidenceError}<p class="error" role="alert">{evidenceError}</p>{/if}
 			{#if viewMode === 'registry' && mayAnnotate}
-	<ReviewClassificationBar embedded bind:autoAdvance={classificationAutoAdvance} labels={classificationLabels} target={selectedObservation ? observationTitle(selectedObservation) : null}
-		targetLabel={selectedObservation?.current_annotation?.label_name ?? null} preferenceScope={classificationPreferenceScope}
-		ready={Boolean(selectedObservation && !loading)} busy={annotationSaving} error={annotationSaveError} status={annotationSuccess}
-		canPrevious={registryIndex > 0 || pageIndex > 0} canNext={(registryIndex + 1 < observations.length) || Boolean(nextCursor && !loading)}
-		bind:stagedLabel={stagedClassification} shortcutsEnabled={viewMode === 'registry' && !viewerId}
-		onassign={(id, advance) => void assignAnnotation(id, '', advance)}
-		onprevious={() => void stepRegistry(-1)} onnext={() => void stepRegistry(1)} onclose={() => inspectorOpen = false} />
 				<FocusedReviewActions client={workspace.client} signal={workspace.signal} observationId={selectedObservation.id} reviewStatus={selectedObservation.review_decision?.status} editable={mayAnnotate} mayVerify={mayAnnotate} ready={!loading && querySettled} onchanged={(id) => { annotationHistoryRevision++; plotRevision++; void reload(); }} onadvance={classificationAutoAdvance ? () => void stepRegistry(1) : undefined} />
 			{/if}
 			{#if selectedIds.size}<details class="selection-summary"><summary>{selectedIds.size} selected</summary><p>Focus and selection are independent. {hiddenSelectedCount} selected {hiddenSelectedCount === 1 ? 'ROI is' : 'ROIs are'} outside the loaded results.</p></details>{/if}
@@ -1120,7 +1166,13 @@
 </dialog>
 
 <style>
-	.rail-section h3 { margin: 0 0 .35rem; font-size: var(--wb-font-caption); text-transform: uppercase; letter-spacing: .06em; }.rail-heading { display:flex; align-items:center; justify-content:space-between; gap:.35rem; }.rail-heading strong { font-size:var(--wb-font-small); }.annotation-states { display: flex; gap: 0; }.annotation-states button { flex: 1; min-width: 0; padding: .3rem .2rem; min-height: var(--wb-control-compact); font-size: var(--wb-font-caption); color: var(--wb-text); background: var(--wb-surface); border-color: var(--wb-divider-strong); border-radius: 0; }.annotation-states button[aria-pressed='true'] { color: var(--wb-accent-strong); background: var(--wb-accent-soft); }.filter-rail-tabs { box-sizing: border-box; height: 100%; min-height: 0; display: flex; flex-direction: column; gap: .55rem; }.rail-core { display: grid; gap: .45rem; flex: 0 0 auto; }.rail-core > label { margin: 0; }.page-filter-chips { display: flex; align-items: center; justify-content: center; gap: .35rem; min-height: 0; padding: .3rem .65rem; border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface-subtle); }.page-filter-chips .filter-chips { justify-content: center; max-height: 3.2rem; overflow: auto; margin: 0; }.reset-filters { flex: 0 0 auto; font-size: var(--wb-font-caption); min-height: var(--wb-control-compact); }.rail-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .2rem; }.rail-tabs button { min-width: 0; padding-inline: .2rem; font-size: var(--wb-font-caption); }.rail-tab-panel { min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: .55rem; overflow: auto; padding: .1rem .05rem .5rem; }.rail-tab-panel :global(.taxonomy) { flex: 1; min-height: 0; margin: 0; border: 0; }.generation-details { padding-top: .55rem; border-top: 1px solid var(--wb-divider); }.generation-details h3 { font-size: var(--wb-font-caption); }.generation-details button { margin-top: .5rem; }
+	.filter-rail-tabs .rail-core > :is(input, select) { width: 100%; min-width: 0; min-height: var(--wb-control-compact); padding-block: .15rem; }
+	.filter-rail-tabs .annotation-states { flex: 1; }
+	.geometry-controls { display: grid; gap: .35rem; }
+	.geometry-controls h3 { margin: 0; font-size: var(--wb-font-small); }
+	.geometry-controls > span { color: var(--wb-text-secondary); font-size: var(--wb-font-caption); }
+	.annotation-tray { flex: 0 0 auto; min-width: 0; max-height: 46dvh; overflow: auto; background: var(--wb-surface); border-top: 1px solid var(--wb-divider-strong); }
+	.rail-heading { display:flex; align-items:center; justify-content:space-between; gap:.35rem; }.rail-heading strong { font-size:var(--wb-font-small); }.annotation-states { display: flex; gap: 0; }.annotation-states button { flex: 1; min-width: 0; padding: .3rem .2rem; min-height: var(--wb-control-compact); font-size: var(--wb-font-caption); color: var(--wb-text); background: var(--wb-surface); border-color: var(--wb-divider-strong); border-radius: 0; }.annotation-states button[aria-pressed='true'] { color: var(--wb-accent-strong); background: var(--wb-accent-soft); }.filter-rail-tabs { box-sizing: border-box; height: 100%; min-height: 0; display: flex; flex-direction: column; gap: .55rem; }.rail-core { display: grid; gap: .3rem; flex: 0 0 auto; }.page-filter-chips { display: flex; align-items: center; justify-content: center; gap: .35rem; min-height: 0; padding: .3rem .65rem; border-bottom: 1px solid var(--wb-divider); background: var(--wb-surface-subtle); }.page-filter-chips .filter-chips { justify-content: center; max-height: 3.2rem; overflow: auto; margin: 0; }.reset-filters { flex: 0 0 auto; font-size: var(--wb-font-caption); min-height: var(--wb-control-compact); }.rail-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .2rem; }.rail-tabs button { min-width: 0; padding-inline: .2rem; font-size: var(--wb-font-caption); }.rail-tab-panel { min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: .55rem; overflow: auto; padding: .1rem .05rem .5rem; }.rail-tab-panel :global(.taxonomy) { flex: 1; min-height: 0; margin: 0; border: 0; }.generation-details { padding-top: .55rem; border-top: 1px solid var(--wb-divider); }.generation-details h3 { font-size: var(--wb-font-caption); }.generation-details button { margin-top: .5rem; }
 	.collection-actions-dialog { width: min(34rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; padding: .8rem; background: var(--wb-surface); color: var(--wb-text); border: 1px solid var(--wb-divider-strong); }.collection-actions-dialog::backdrop { background: rgb(0 0 0 / .4); }.collection-actions-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }.collection-actions-dialog h2 { margin: 0; font-size: var(--wb-font-heading); }
 	section[aria-label='Imported ROI metadata'] pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--wb-font-caption); }
 	.collection-filter { display: flex; align-items: center; gap: .4rem; justify-content: space-between; font-size: var(--wb-font-caption); }

@@ -106,6 +106,28 @@ def test_review_query_uses_full_scope_order_count_random_and_plot_ranges(postgre
         )
         connection.commit()
 
+    bounds = client.post("/v2/observations/geometry-bounds", headers=viewer, json={})
+    assert bounds.status_code == 200, bounds.text
+    assert bounds.json() == {
+        "bbox_area": {"minimum": 4.0, "maximum": 4.0},
+        "aspect_ratio": {"minimum": 1.0, "maximum": 1.0},
+        "contour_area": {"minimum": 1.0, "maximum": 4.0},
+    }
+    geometry_filtered = client.post("/v2/query/observations", headers=viewer, json={
+        "plot_filters": [
+            {"axis": "bbox_area_px2", "transform": "sqrt", "minimum": 2, "maximum": 2},
+            {"axis": "aspect_ratio", "transform": "linear", "minimum": 1, "maximum": 1},
+            {"axis": "contour_area_px2", "transform": "sqrt", "minimum": 1.5, "maximum": 2},
+        ],
+    })
+    assert geometry_filtered.status_code == 200, geometry_filtered.text
+    assert [item["area"] for item in geometry_filtered.json()["observations"]] == [4]
+    overflowing_sqrt = client.post("/v2/query/observations", headers=viewer, json={
+        "plot_filters": [{"axis": "bbox_area_px2", "transform": "sqrt", "minimum": 1e200}],
+    })
+    assert overflowing_sqrt.status_code == 422
+    assert "too large" in overflowing_sqrt.text
+
     area_asc = client.post("/v2/query/observations", headers=viewer, json={
         "sort": "area", "direction": "asc", "limit": 1,
     })

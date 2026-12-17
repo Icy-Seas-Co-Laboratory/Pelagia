@@ -133,9 +133,9 @@ def test_worker_refines_across_bounded_decoded_batches_then_publishes_once(postg
     original_prepare = RefinementGenerationRepository.prepare_outputs
     batch_sizes = []
 
-    def capture_batch(self, outputs):
+    def capture_batch(self, outputs, *, project_id):
         batch_sizes.append(len(outputs))
-        return original_prepare(self, outputs)
+        return original_prepare(self, outputs, project_id=project_id)
 
     monkeypatch.setattr(RefinementGenerationRepository, "prepare_outputs", capture_batch)
     monkeypatch.setattr(versioned_refinement, "MAX_FROZEN_BATCH_DECODED_BYTES", 16)
@@ -160,12 +160,12 @@ def test_staged_batch_failure_leaves_generation_unpublished(postgres_repo, monke
     original_prepare = RefinementGenerationRepository.prepare_outputs
     calls = 0
 
-    def fail_second_batch(self, outputs):
+    def fail_second_batch(self, outputs, *, project_id):
         nonlocal calls
         calls += 1
         if calls == 2:
             raise RuntimeError("staged output failure")
-        return original_prepare(self, outputs)
+        return original_prepare(self, outputs, project_id=project_id)
 
     monkeypatch.setattr(RefinementGenerationRepository, "prepare_outputs", fail_second_batch)
     monkeypatch.setattr(versioned_refinement, "MAX_FROZEN_BATCH_DECODED_BYTES", 8)
@@ -340,6 +340,8 @@ def test_retained_refinement_reuse_and_promotion_leave_legacy_history_intact(pos
     assert generations.get(first["id"], project_id=other) is None
     assert generations.get_output(first_roi["id"], project_id=other) is None
     assert generations.get_output(first_roi["id"], project_id=project)["id"] == first_roi["id"]
+    assert generations.production_roi_count(project_id=project) == 1
+    assert generations.production_roi_count(project_id=other) == 0
     [historical] = generations.list_for_run(baseline, project_id=project)
     assert historical["id"] == first["id"]
     assert [item["id"] for item in postgres_repo.list_refined_detections(record.frame_id, project_id=str(project))] == [legacy["id"]]
@@ -348,6 +350,13 @@ def test_retained_refinement_reuse_and_promotion_leave_legacy_history_intact(pos
             f"SELECT refined_detection_id FROM {postgres_repo.schema}.roi_label_annotations WHERE id = %s",
             (assertion["id"],),
         ).fetchone()["refined_detection_id"] == legacy["id"]
+        connection.execute(
+            f"""UPDATE {postgres_repo.schema}.raw_assets
+                SET metadata=metadata || '{{"asset_archive":{{}}}}'::jsonb WHERE id=%s""",
+            (asset,),
+        )
+        connection.commit()
+    assert generations.production_roi_count(project_id=project) == 0
 
 
 def test_worker_uses_frozen_candidate_geometry_and_payload_after_legacy_edit(postgres_repo):

@@ -13,6 +13,7 @@ except ImportError:  # pragma: no cover
 else:
     import numpy as np
 
+    from ...storage.blob_store import project_hot_store
     from ...storage.refinement_generations import RefinementGenerationRepository
     from ...services.scientific_array_io import ScientificArrayIOError, read_array
     from ..auth import require_project_read
@@ -28,11 +29,10 @@ else:
     def _missing() -> HTTPException:
         return HTTPException(status_code=404, detail="Observation image unavailable in this project.")
 
-    def _array_from_output(output: dict, kind: Literal["roi", "mask"], repository) -> np.ndarray:
+    def _array_from_output(output: dict, kind: Literal["roi", "mask"], store) -> np.ndarray:
         prefix = "roi" if kind == "roi" else "mask"
         descriptor = _recipe_product_descriptor(output, kind)
         if descriptor is not None:
-            store = repository.hot_store
             if store is None:
                 raise HTTPException(status_code=503, detail="Hot object storage is unavailable.")
             try:
@@ -82,7 +82,6 @@ else:
         expected_bytes = prod(shape) * dtype.itemsize
         if expected_bytes != payload_bytes:
             raise HTTPException(status_code=422, detail="Observation payload metadata does not match its byte length.")
-        store = repository.hot_store
         if store is None:
             raise HTTPException(status_code=503, detail="Hot object storage is unavailable.")
         try:
@@ -134,7 +133,7 @@ else:
         )
         if output is None:
             raise _missing()
-        source = _array_from_output(output, kind, repository)
+        source = _array_from_output(output, kind, project_hot_store(repository, auth.project_id))
         height, width = source.shape[:2]
         if original:
             if source.size > _MAX_ORIGINAL_PIXELS or max(source.shape) > _MAX_ORIGINAL_SIDE:

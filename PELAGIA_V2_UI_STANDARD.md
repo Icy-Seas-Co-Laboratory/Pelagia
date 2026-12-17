@@ -197,6 +197,8 @@ Process **Processing steps** offers Assets, Collections, and Project views.
 Collection and project summaries show completed asset counts for each step
 against the complete registered population. Use the same preset comparison as
 the asset rows and identify the comparison in the summary.
+Lead the Project view with the total registered source frames and Production
+ROIs. Count the same unfiltered ROI population as Review's Production view.
 
 Process also includes **Job Queue** beside Assets and Presets in the Browse rail.
 It uses the shared operational queue, job inspector, event history and controls
@@ -305,8 +307,15 @@ Annotate prioritizes annotation/review state and a searchable taxonomy with
 verified, unverified and ML counts. Use a persistent annotation/search/collection area and flat Labels, Filters, ML
 and Source tabs; omit collapsible filter sections. Use human-label-first image
 tiles; tabular data belongs to the separate Table view.
+Filters includes two-ended sliders for bounding-box area, aspect ratio and
+contour area. Space the area sliders by square root and the ratio slider
+linearly. Show editable bounds in original units and apply them to the full
+server-side scope.
 The inspector automatically shows available classifier and prototype evidence,
-including disagreement, followed by classification and review actions.
+including disagreement, followed by focused review actions. Annotate keeps
+classification and batch controls in a fixed footer. Batch acts on the current
+selection. Show all ten taxonomy shortcut keys and let users click a key to edit
+its assignment.
 Choose an immutable model source, rather than an inference execution; preserve
 execution provenance in details. Select all matching prepares a server-side
 selection snapshot internally and activates the selected population for batch

@@ -13,6 +13,7 @@ from typing import Iterator
 from ..domain import PipelineStage
 from ..observability import get_core_logger
 from ..processing.oracle_client import OracleUnavailableError
+from ..storage.blob_store import ProjectPayloadStoreUnavailable
 from ..storage.preset_ml_handoffs import PresetMlHandoffLeaseLost
 from ..storage.postgres import RefinementPublicationLeaseLost
 from ..services.context import AppContext
@@ -295,7 +296,6 @@ class Worker:
         jobs = self.context.repository.claim_jobs(self.worker_id, stages=stages)
         for job in jobs:
             project_id = None if job.get("project_id") is None else str(job.get("project_id"))
-            job_context = self.context.for_project(project_id)
             started = time.perf_counter()
             job_id = str(job["id"])
             lease_token = None if job.get("lease_token") is None else str(job["lease_token"])
@@ -331,6 +331,17 @@ class Worker:
                         "Worker %s lost lease while deferring job %s for memory pressure",
                         self.worker_id, job_id,
                     )
+                self._touch("idle", stages=stages)
+                continue
+            try:
+                job_context = self.context.for_project(project_id)
+            except ProjectPayloadStoreUnavailable as exc:
+                if lease_token is not None:
+                    self.context.repository.defer_unstarted_job(
+                        job_id, worker_id=self.worker_id, lease_token=lease_token,
+                        reason="project_payload_store_unavailable",
+                    )
+                get_core_logger("worker").warning("Deferred job %s: %s", job_id, exc)
                 self._touch("idle", stages=stages)
                 continue
             self._touch("working", stages=stages, leased_job_id=job_id)

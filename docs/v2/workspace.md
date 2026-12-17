@@ -352,12 +352,18 @@ row height and preview size from 50% to 200%. The browser remembers the scale.
 Use Up and Down to move focus, Shift with an arrow to extend selection, and
 Enter to open the viewer.
 
-**Registry** is the annotation image tile view. The left rail contains annotation,
-review, collection and taxonomy filters; applied filters appear as removable
-chips above the results. Stage a label from the taxonomy or search by name/concept
-ID, then assign it in the inspector. Configure 1–9 shortcuts and Auto-advance for
-repeated annotation. Gallery, Table, Plot and Registry retain the same selection.
-Use the separate Table renderer for rows; Registry has no List subview.
+**Annotate** shows image tiles and keeps the annotation controls below the
+results. Stage a label from the taxonomy or search by name or concept ID. Click
+any shortcut key from **1** through **0** to edit its assignment. Press an
+assigned key to label the focused ROI. **Auto-advance** moves to the next ROI.
+Batch actions apply to all selected ROIs, including a saved **Select all
+matching** selection. Gallery, Table, Plot and Annotate share the selection.
+
+Under **Review → Filters → ROI geometry**, use either slider handle or enter
+an exact minimum or maximum for bounding-box area, width-to-height ratio, or
+contour area. Area sliders use square-root spacing and show values in px².
+Bounds are inclusive and apply across all pages. Remove a filter from its chip
+above the results or clear it in the sidebar.
 
 The compact gallery footer groups Fit tiles, 1:1 pixels, scale and pagination.
 Choose **ROI image size** in the Order menu or Table header to sort by the
@@ -945,6 +951,10 @@ The summaries use the same preset comparison as the Assets view and include
 all registered, unarchived assets, including assets beyond the loaded list.
 An asset assigned to multiple collections counts in each of those collections
 and once in the project. Use **Refresh totals** to check progress again.
+The **Project** view also shows **Registered source frames** and
+**Production ROIs**. The frame total uses registered image and video frame
+counts. The ROI total matches the unfiltered Production population in Review,
+including completed ROI imports.
 
 ### Process Run basket
 

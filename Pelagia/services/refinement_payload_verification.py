@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..storage.blob_store import project_hot_store
+
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from typing import Any, Literal
@@ -45,7 +47,7 @@ def verify_retained_generation_payloads(
         raise KeyError(generation_id)
     if generation["completed_at"] is None:
         raise ValueError("Payload verification requires a completed generation.")
-    store = repository.hot_store
+    store = project_hot_store(repository, str(project_id))
     if store is None or not callable(getattr(store, "get_store", None)):
         raise RuntimeError("Retained payload verification requires configured hot object storage.")
 

@@ -126,7 +126,7 @@ test('scientific Review v2 global pages, linked filters and finalized analysis l
 	await page.getByRole('button', { name: 'Remove plot 2' }).click();
 	await page.getByRole('button', { name: 'Annotate', exact: true }).click();
 	await page.getByRole('button', { name: 'Select all matching (240)', exact: true }).click();
-	await expect(page.getByLabel('Batch target')).toContainText('All matching (240)');
+	await expect(page.getByRole('region', { name: 'Batch annotation tools' })).toContainText('240 matching ROIs');
 	await page.getByLabel('Batch label', { exact: true }).selectOption({ index: 1 });
 	await page.getByRole('button', { name: 'Apply to 240 ROIs', exact: true }).click();
 	await expect(page.getByRole('region', { name: 'Batch annotation tools' }).getByRole('status')).toContainText('240/240 processed', { timeout: 45_000 });

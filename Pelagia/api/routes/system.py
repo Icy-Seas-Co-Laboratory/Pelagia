@@ -157,7 +157,7 @@ if APIRouter is not None:
             raise HTTPException(status_code=403, detail="Project read permission is required.")
 
         cold_storage = context.kvstore_for_project(project_id, initialize=False)
-        hot_storage = context.hot_storage or cold_storage
+        hot_storage = context.hot_storage_for_project(project_id) or cold_storage
         if cold_storage is None:
             raise HTTPException(status_code=503, detail="SkerryKV storage is not configured.")
         postgres = {"healthy": False}
@@ -219,7 +219,10 @@ if APIRouter is not None:
         return as_response(SystemUsageService(get_context(request)).snapshot())
 
     @router.get("/usage")
-    def get_system_usage(request: Request) -> dict:
+    def get_system_usage(request: Request, include_store_metrics: bool = False) -> dict:
+        if include_store_metrics:
+            require_admin(request)
+            return as_response(SystemUsageService(get_context(request)).snapshot(include_store_metrics=True))
         return _system_usage(request)
 
     @router.get("/use")

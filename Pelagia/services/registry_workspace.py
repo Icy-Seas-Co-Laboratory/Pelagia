@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..storage.blob_store import project_hot_store
+
 import io
 import hashlib
 import math
@@ -89,7 +91,7 @@ class RegistryWorkspaceService:
         if payload is not None:
             return bytes(payload)
         ref = row.get("payload_ref")
-        hot_store = getattr(self.repository, "hot_store", None)
+        hot_store = project_hot_store(self.repository, self.project_id)
         if ref and hot_store is not None:
             return hot_store.get_store(str(ref))
         raise KeyError("Registry asset payload is unavailable")
@@ -134,7 +136,7 @@ class RegistryWorkspaceService:
         """
         if batch_size < 1:
             raise ValueError("batch_size must be positive")
-        hot_store = getattr(self.repository, "hot_store", None)
+        hot_store = project_hot_store(self.repository, self.project_id)
         if hot_store is None:
             raise RegistryTransferError("Hot object storage is not configured for Registry assets")
         from concurrent.futures import ThreadPoolExecutor
@@ -1007,7 +1009,7 @@ class RegistryWorkspaceService:
                     f"""INSERT INTO {self.schema}.registry_assets
                       (workspace_id,asset_id,content_sha256,payload,payload_ref,payload_bytes,encoding,media_type,shape,dtype,metadata,created_at)
                       VALUES (%s,%s,%s,NULL,%s,%s,'png','image/png',%s,'uint8',%s,%s)""",
-                    (workspace["id"], asset_id, digest, self.repository.hot_store.put_store(normalized), len(normalized), _jsonb([height, width]), _jsonb(asset_metadata), created_at),
+                    (workspace["id"], asset_id, digest, project_hot_store(self.repository, self.project_id, cursor=cursor).put_store(normalized), len(normalized), _jsonb([height, width]), _jsonb(asset_metadata), created_at),
                 )
             if previous:
                 cursor.execute(

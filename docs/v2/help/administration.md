@@ -1,12 +1,38 @@
-# Manage workers and Oracle Builder
+# Manage projects, workers, and Oracle Builder
 
-System administrators can open **Administration → Workers** to start and drain
-workers, and **Administration → Settings → Oracle Builder** to configure learned
-inference. Project managers can manage project access and configuration but do
-not receive server process or connection controls.
+## Project availability and storage
+
+**Administration** opens on **Projects**. Select a project to inspect its
+storage estimate and queue activity. The estimate includes the sizes recorded
+for source registrations and ROI and mask payloads. Identical content can share
+an object across records or projects. The estimate excludes unmeasured data,
+including stored frame objects, database overhead, and other artifacts.
+
+System administrators can deactivate or reactivate projects. Deactivation
+suspends access through project sessions and new job leases. Already leased
+work can finish. Queued work becomes eligible again on activation. If you
+deactivate the project open in your workbench, Administration stays open in a
+server session without a selected project.
+
+**Server disk space** shows filesystem capacity for the configured default
+import and artifact paths. They can share a volume. It also shows shared
+SkerryKV disk use when the service reports it. Those metrics measure different
+parts of the deployment and should not be added together.
+
+Deactivation retains the project and its files. **Preview archive scope**
+shows the database records, payload references, and external dependencies
+associated with the project. Registered archive copies show their export time,
+location, and last checked availability.
+
+Use **Find by UUID** in the account menu to find records in any project you
+can access, including archived records whose archive volume is offline. An
+operator can export an inactive project snapshot or register an existing
+archive file with its catalog. See the
+[project lifecycle and UUID search guide](../storage-and-archives.md#project-lifecycle-and-uuid-search).
 
 ## Start and stop workers
 
+Open **Administration → Workers** as a system administrator.
 Choose a CPU or ML profile, then select **Start worker**. CPU workers process
 the registered non-ML stages. ML workers dispatch evidence to Oracle Builder;
 TensorFlow and the GPU remain in that separate service.
@@ -40,6 +66,7 @@ policy; use its controls if it automatically restarts a stopped process.
 
 ## Configure Oracle Builder
 
+Open **Administration → Settings → Oracle Builder** as a system administrator.
 Enter the HTTP(S) service URL, enable or disable inference, and optionally set an
 API token. Tokens are write-only: reopening the dialog shows whether a token is
 configured without returning it. An empty token field preserves the existing

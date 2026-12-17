@@ -2,18 +2,62 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
 try:
-    from fastapi import APIRouter, Query, Request
+    from fastapi import APIRouter, HTTPException, Query, Request
+    from pydantic import BaseModel
 except ImportError:  # pragma: no cover
     router = None
 else:
     from ...version import build_info
+    from ...storage.project_archive_inventory import build_project_archive_inventory
     from ..auth import require_admin
     from ._common import as_response, get_context, get_repository, kvstore_status, page_metadata, postgres_ping
 
     router = APIRouter(prefix="/administration", tags=["v2-administration"])
+
+    class ArchiveLocation(BaseModel):
+        archive_id: UUID
+        copy_id: UUID
+        locator: str
+        exported_at: datetime
+        availability: Literal["available", "offline", "unknown"]
+        checked_at: datetime | None
+
+    @router.get("/projects/{project_id}/archive-preview")
+    def project_archive_preview(
+        request: Request, project_id: UUID, dependency_sample_limit: int = Query(default=0, ge=0, le=100),
+    ) -> dict[str, Any]:
+        require_admin(request)
+        from psycopg.errors import QueryCanceled
+
+        try:
+            return build_project_archive_inventory(
+                get_repository(request), project_id, dependency_sample_limit=dependency_sample_limit,
+            )
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Project was not found.") from error
+        except QueryCanceled as error:
+            raise HTTPException(status_code=503, detail="Archive preview exceeded the database time limit.") from error
+
+    @router.get("/projects/{project_id}/archive-locations", response_model=list[ArchiveLocation])
+    def project_archive_locations(request: Request, project_id: UUID) -> list[dict]:
+        require_admin(request)
+        repository = get_repository(request)
+        if repository.get_project(str(project_id)) is None:
+            raise HTTPException(status_code=404, detail="Project was not found.")
+        with repository.connect() as connection:
+            return connection.execute(f"""
+                SELECT archive.id AS archive_id, location.id AS copy_id, location.locator,
+                       archive.exported_at, location.availability, location.checked_at
+                FROM {repository.schema}.project_archives archive
+                JOIN {repository.schema}.project_archive_locations location ON location.archive_id = archive.id
+                WHERE archive.project_id = %s
+                ORDER BY archive.exported_at DESC, location.id LIMIT 100
+            """, (project_id,)).fetchall()
 
     _STORAGE_STATUS_FIELDS = {
         "backend",

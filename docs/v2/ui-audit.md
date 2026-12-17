@@ -2156,6 +2156,8 @@ Collections and Project views share the Processing steps completion rules.
 Chromium verified collection and project totals across multiple result pages
 while the asset search matched zero rows. Reviewed desktop light and narrow
 dark layouts. Large live project performance remains unmeasured.
+Chromium also verified the Project frame and Production ROI counts in light
+and dark desktop layouts and at 390px.
 
 ### Retry stopped jobs — December 9, 2026
 
@@ -2163,3 +2165,50 @@ The shared Status and Job Queue summary opens a paged dialog with failure
 details and selection. Chromium verified retrying a selected job through the
 existing API while leaving the other job in the dialog. Reviewed desktop light
 and narrow dark layouts.
+
+### Review geometry and annotation controls — December 10, 2026
+
+Review uses the square-root area and linear ratio slider behavior from
+PelagiaView. Chromium verified the full-population filter, the fixed annotation
+tray and shortcut editing in desktop and narrow layouts. PostgreSQL regression
+checks cover project scope and index eligibility. Live query latency at
+production scale remains unmeasured.
+
+### Project administration and disk visibility — December 14, 2026
+
+Administration opens on Projects. The detail inspector brings availability,
+recorded storage estimates, and archive support status together. It separates
+project-scoped bytes from shared SkerryKV disk use and host filesystem capacity.
+PelagiaView reports legacy KVStore usage and labels its soft-delete API as
+deletion. Pelagia v2 names that operation deactivation and offers activation.
+Deactivating the open project keeps the server administrator signed in without
+a selected project and prevents new leases for the inactive project.
+
+Chromium acceptance used the isolated Review dataset with stored ROI payloads
+and checked desktop light (1440px), desktop dark (1280px), and narrow dark
+(390px) layouts. It verified capacity and estimate rendering, confirmation
+cancellation, deactivation, and reactivation. PostgreSQL tests cover project
+scope, in-flight leases, and shared-store accounting. Dedicated project
+datastores, archive/restore, and measured disk reclamation are still open.
+
+### Dedicated project disk metrics — December 14, 2026
+
+The Projects inspector identifies measured segment and index bytes for a
+dedicated SkerryKV store. The existing logical source and ROI estimates remain
+visible. Missing and migrating bindings surface a project storage status.
+Chromium checks the new metric alongside the existing activation flow at
+desktop and narrow viewport sizes. The API test reads the metric from a live
+dedicated SkerryKV instance after migration.
+
+### Project archive discovery and UUID search — December 15, 2026
+
+The account menu opens **Find by UUID** from the workbench. An online ROI opens
+in its project and brings the exact observation into Review even when it is
+outside the loaded page. Archived results display the export time, locator,
+and last known availability. Administration shows registered archive copies
+and runs the archive-scope preview for the selected project on demand.
+
+Chromium exercised live UUID lookup and off-page navigation with the isolated
+Review imagery, and used an offline archive fixture to check breadcrumbs and
+the 390px dark layout. PostgreSQL/SQLite tests cover authorized scope and
+catalog rebuilding after the archive volume goes offline.

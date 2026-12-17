@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .context import AppContext
+from .storage_health import storage_health
 
 try:
     import psutil
@@ -25,15 +26,18 @@ class SystemUsageService:
     def __init__(self, context: AppContext):
         self.context = context
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, include_store_metrics: bool = False) -> dict[str, Any]:
         storage = {
             "cold_storage": _object_storage_usage(self.context.config.cold_storage.endpoint),
             "hot_storage": _object_storage_usage(self.context.config.hot_storage.endpoint),
             "raw_assets_default": _filesystem_usage(
                 self.context.config.file_browser.root_path_import_dir
             ),
+            "artifacts": _filesystem_usage(self.context.config.artifacts.local_root),
             "database": self._database_usage(),
         }
+        if include_store_metrics:
+            storage["skerrykv"] = storage_health(self.context, include_metrics=True)
         cpu = _cpu_usage()
         memory = _memory_usage()
         return {

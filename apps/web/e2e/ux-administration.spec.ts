@@ -14,7 +14,7 @@ async function signIn(page: Page): Promise<void> {
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await page.getByRole('group', { name: 'Available projects' }).getByText(project!, { exact: true }).click();
 	await page.goto('/administration');
-	await expect(page.getByRole('heading', { name: 'System overview', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
 }
 
 async function setTheme(page: Page, value: 'light' | 'dark'): Promise<void> {
@@ -53,7 +53,17 @@ test('administration keeps projects and people task-focused across themes and vi
 	const projectTable = projects.getByRole('table');
 	await expect(projectTable).toBeVisible();
 	await projectTable.getByRole('button', { name: project!, exact: true }).click();
-	await expect(projects.getByRole('complementary', { name: 'Project details', exact: true })).toContainText(project!);
+	const details = projects.getByRole('complementary', { name: 'Project details', exact: true });
+	await expect(details).toContainText(project!);
+	await expect(projects.getByRole('region', { name: 'Server disk space' })).toContainText('free of');
+	const storage = details.getByRole('region', { name: 'Storage estimate' });
+	await expect(storage.getByText('Recorded ROI and mask payloads')).toBeVisible();
+	await expect(storage.getByText(/\d+ registrations/)).toBeVisible();
+	const archives = details.getByRole('region', { name: 'Project archives' });
+	await expect(archives.getByText('No archive copies registered.')).toBeVisible();
+	await archives.getByRole('button', { name: 'Preview archive scope' }).click();
+	await expect(archives.getByText('Known database rows')).toBeVisible();
+	await expect(archives.getByText('Distinct payload references')).toBeVisible();
 	await expectNoHorizontalOverflow(page);
 	await capture(page, 'ux-administration-projects-light-1440x900');
 
@@ -72,6 +82,17 @@ test('administration keeps projects and people task-focused across themes and vi
 	await expectNoHorizontalOverflow(page);
 	await capture(page, 'ux-administration-people-dark-1280x800');
 
+	await page.route('**/storage-usage?estimate=true', async (route) => {
+		const response = await route.fetch();
+		const estimate = await response.json();
+		await route.fulfill({ response, json: { ...estimate, kvstore_file_bytes: null, dedicated_storage: { used_bytes: 1048576, stats_stale: false } } });
+	});
+	await sections.getByRole('button', { name: 'Projects', exact: true }).click();
+	await projectTable.getByRole('button', { name: project!, exact: true }).click();
+	await expect(storage.getByText('Recorded ROI and mask payloads')).toBeVisible();
+	await expect(storage.getByText('Dedicated SkerryKV disk use')).toBeVisible();
+	await expect(storage.getByText('1 MiB', { exact: true })).toBeVisible();
+	await capture(page, 'ux-administration-projects-dark-1280x800');
 	await page.setViewportSize({ width: 390, height: 820 });
 	await expectNoHorizontalOverflow(page);
 	const narrowNav = await sections.boundingBox();
@@ -79,6 +100,21 @@ test('administration keeps projects and people task-focused across themes and vi
 	if (!narrowNav || !narrowMain) throw new Error('Administration narrow shell did not render.');
 	expect(narrowNav.y + narrowNav.height).toBeLessThanOrEqual(narrowMain.y + 1);
 	await expect(page.getByRole('button', { name: 'User menu', exact: true })).toBeVisible();
+	await details.scrollIntoViewIfNeeded();
+	await capture(page, 'ux-administration-projects-dark-390x820');
+
+	await details.getByRole('button', { name: 'Deactivate project', exact: true }).click();
+	await details.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(details.getByRole('button', { name: 'Deactivate project', exact: true })).toBeEnabled();
+	await details.getByRole('button', { name: 'Deactivate project', exact: true }).click();
+	await details.getByRole('button', { name: 'Confirm deactivation', exact: true }).click();
+	await expect(details.getByText('Project deactivated.')).toBeVisible();
+	await expect(page.locator('.administration-footer')).toContainText('No active project');
+	await expect(projectTable.getByRole('row', { name: new RegExp(project!) })).toContainText('Inactive');
+	await details.getByRole('button', { name: 'Activate project', exact: true }).click();
+	await expect(details.getByText('Project activated.')).toBeVisible();
+
+	await sections.getByRole('button', { name: 'People', exact: true }).click();
 	await expect(page.locator('form.new-person')).toBeVisible();
 	await capture(page, 'ux-administration-people-dark-390x820');
 });

@@ -139,7 +139,7 @@ readiness remain unverified; browser fixtures are functional/visual evidence.
 | Display preferences | tested | Theme/inversion persist locally; modal Escape and focus return; source records unchanged | Additional display settings |
 | Permission-aware administration entry | tested | Global admin, manager and viewer browser matrix; direct-route rejection; projectless administrator | Permission changes during a long-running session require identity refresh |
 | System health snapshot | tested | Admin-only bounded/sanitized API; database, payload-store and worker/queue summaries; browser error/refresh recovery | Deployed payload-store failures and resource charts |
-| Project listing and basic details | tested | Bounded active/inactive API pagination; browser description persistence; shared configurable tables | Activation/deactivation, storage usage/policy editing and re-encoding |
+| Project listing, availability and storage estimates | tested | Projects opens by default. PostgreSQL and browser checks cover activation, session suspension, new worker leases, project estimates, and server disk metrics. | Complete payload attribution, archive/restore and verified storage reclamation |
 | People listing and project-account creation | tested | Scoped/global listing; new account creation and sign-in with reset password in browser | Inactive-account workflows, large-catalog paging characterization |
 | Membership and password management | tested | Viewer/editor limits for managers, global-admin protection, explicit current higher roles, membership persistence and password reset | Account deactivation/deletion, global-admin promotion and audit UI |
 | Advanced project creation | tested | Collapsed description/scientific JSON metadata and available deployment-allowed codecs, qualities, ROI threshold; invalid metadata rejection and atomic initial storage validation | Realistic scientific processing under each selected codec policy |
@@ -1692,9 +1692,32 @@ Process > Processing steps offers Assets, Collections, and Project views.
 The summary views assess every unarchived project asset in bounded pages and
 show completed and total asset counts for each operation and Ready for Review.
 They use the selected preset comparison or the current Production comparison.
+The Project view also reports registered image and video frame totals and the
+exact number of ROIs in Review's Production population.
 
 ### Retry stopped jobs — December 9, 2026
 
 The Needs attention summary opens a project-wide list of unarchived failed
 jobs and jobs with exhausted retries. Project editors can select jobs from
 multiple pages and requeue them through the existing audited retry operation.
+
+### Review geometry and annotation controls — December 10, 2026
+
+Review Filters exposes project-scoped bounding-box area, aspect ratio and
+contour area ranges. The filters share the browse and selection query. Annotate
+keeps classification and batch tools below the results and exposes editable
+taxonomy shortcut assignments for all ten digits.
+
+## Dedicated project payload stores — 2026-12-14
+
+| Feature | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Per-project SkerryKV routing | tested | One configured namespace serves hot and cold payloads for each bound project. PostgreSQL persists the binding and pooled workers claim only jobs whose endpoint matches their configuration. |
+| Offline shared-store migration | tested | Real PostgreSQL and SkerryKV tests cover shared hashes, separate hot/cold sources, namespace alias rejection, destination failure, restart, and positive reclamation of a sealed segment. Large production stores and their required headroom remain unmeasured. |
+| Per-project disk use | tested | Administration shows dedicated segment and index disk usage. External sources and PostgreSQL are accounted for separately. |
+| Project archives and removal | partial | Administration shows the archive scope and registered locations. Operators can export directory snapshots with PostgreSQL metadata, a UUID catalog, and available stored payloads. Isolated restore and verified removal remain open. |
+| Pelagia-wide UUID search | implemented, tested | [Project lifecycle and UUID search](storage-and-archives.md#project-lifecycle-and-uuid-search) covers authorized live and archive lookup, operator registration, and local index rebuild with archive storage offline. |
+| Compact detached archives | outstanding | [Proposed flat-field replay policy](storage-and-archives.md#proposed-compact-detached-archives). Requires a verified archive round trip, exact reconstruction from retained inputs, and reference-aware accounting. |
+
+See [dedicated project payload stores](../project-storage.md) for provisioning,
+migration and restart procedures.

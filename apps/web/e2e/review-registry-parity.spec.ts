@@ -90,7 +90,7 @@ test('Review registry parity uses model sources and automatic evidence', async (
 	await page.getByLabel('Search observations', { exact: true }).fill('');
 	await expect(page.locator('.gallery-toolbar [role="status"]').first()).toHaveText('· 240 matching ROIs');
 	await page.getByRole('button', { name: 'Select all matching (240)', exact: true }).click();
-	await expect(page.getByLabel('Batch target')).toHaveValue('frozen');
+	await expect(page.getByRole('region', { name: 'Batch annotation tools' })).toContainText('240 matching ROIs');
 	await expect(page.getByRole('button', { name: 'Export 240 selected', exact: true })).toBeVisible();
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await capture(page, 'review-registry-model-dark-1280x800');

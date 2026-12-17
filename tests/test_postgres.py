@@ -206,6 +206,7 @@ def test_detection_insert_batches_by_row_count_and_returns_ids_only():
     repository = object.__new__(PostgresRepository)
     repository.schema = "pelagia_unit"
     repository.hot_store = _MemoryBlobStore()
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     cursor = _DetectionInsertCursor()
 
     rows = repository._insert_detection_rows(
@@ -236,6 +237,7 @@ def test_detection_insert_publishes_bounded_skerry_batches_before_sql():
     repository = object.__new__(PostgresRepository)
     repository.schema = "pelagia_unit"
     repository.hot_store = BatchStore()
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     cursor = _DetectionInsertCursor()
     records = [_unit_detection(index) for index in range(5)]
     records[1].roi_payload = None
@@ -256,34 +258,29 @@ def test_detection_insert_does_not_publish_sql_after_failed_blob_batch():
     repository = object.__new__(PostgresRepository)
     repository.schema = "pelagia_unit"
     repository.hot_store = FailedStore()
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     cursor = _DetectionInsertCursor()
     with pytest.raises(RuntimeError, match="partial batch failure"):
         repository._insert_detection_rows(cursor, "run-1", [_unit_detection(0)], returning="none")
     assert cursor.executions == []
 
 
-def test_detection_payloads_are_externalized_and_hydrated_from_hot_store():
-    repository = object.__new__(PostgresRepository)
-    repository.hot_store = _MemoryBlobStore()
-    stored = repository._store_detection_payloads(_unit_detection(1, payload_bytes=3))
-
-    assert stored.roi_payload is None
-    assert stored.mask_payload is None
-    assert stored.roi_payload_ref in repository.hot_store.payloads
-    assert stored.mask_payload_ref in repository.hot_store.payloads
-    row = repository._hydrate_detection_row({
+def test_detection_payloads_are_hydrated_from_the_resolved_store():
+    store = _MemoryBlobStore()
+    row = PostgresRepository._hydrate_detection_row({
         "roi_payload": None, "mask_payload": None,
-        "roi_payload_ref": stored.roi_payload_ref,
-        "mask_payload_ref": stored.mask_payload_ref,
-    })
-    assert row["roi_payload"] == b"r" * 3
-    assert row["mask_payload"] == b"m" * 3
+        "roi_payload_ref": store.put_store(b"rrr"),
+        "mask_payload_ref": store.put_store(b"mmm"),
+    }, store)
+    assert row["roi_payload"] == b"rrr"
+    assert row["mask_payload"] == b"mmm"
 
 
 def test_detection_insert_batches_by_payload_bytes_and_can_skip_returning():
     repository = object.__new__(PostgresRepository)
     repository.schema = "pelagia_unit"
     repository.hot_store = _MemoryBlobStore()
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     cursor = _DetectionInsertCursor()
 
     rows = repository._insert_detection_rows(
@@ -315,6 +312,7 @@ def test_refinement_retry_reuses_row_for_same_job_candidate_and_roi():
     repository.schema = "pelagia_unit"
     repository.hot_store = CountingStore()
     repository._ensure_project_scope = lambda *_args, **_kwargs: None
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     existing = {"id": "refined-existing", "candidate_detection_id": "candidate-1"}
     cursor = _ExistingRowCursor(existing)
     connection = _ExistingRowConnection(cursor)
@@ -355,6 +353,7 @@ def test_refinement_upsert_publishes_one_skerry_batch_before_inserts():
     repository.schema = "pelagia_unit"
     repository.hot_store = BatchStore()
     repository._ensure_project_scope = lambda *_args, **_kwargs: None
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     cursor = _RefinedRetryCursor()
     repository.connect = lambda: _ExistingRowConnection(cursor)
 
@@ -385,6 +384,7 @@ def test_refinement_upsert_limits_skerry_batches_to_250_payloads():
     repository.schema = "pelagia_unit"
     repository.hot_store = BatchStore()
     repository._ensure_project_scope = lambda *_args, **_kwargs: None
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     cursor = _RefinedRetryCursor()
     repository.connect = lambda: _ExistingRowConnection(cursor)
 
@@ -402,6 +402,7 @@ def test_refinement_batching_preserves_input_order_around_existing_retry():
     repository.schema = "pelagia_unit"
     repository.hot_store = _MemoryBlobStore()
     repository._ensure_project_scope = lambda *_args, **_kwargs: None
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     cursor = _RefinedRetryCursor()
     existing = {
         "id": "refined-existing",
@@ -433,6 +434,7 @@ def test_refinement_retry_preserves_parent_and_residual_children():
     repository.schema = "pelagia_unit"
     repository.hot_store = _MemoryBlobStore()
     repository._ensure_project_scope = lambda *_args, **_kwargs: None
+    repository._hot_stores_for_frames = lambda ids, **kwargs: dict.fromkeys(ids, repository.hot_store)
     cursor = _RefinedRetryCursor()
     connection = _ExistingRowConnection(cursor)
     repository.connect = lambda: connection
@@ -595,6 +597,10 @@ def test_packaged_migrations_are_discoverable_and_rendered():
         "0073_registered_asset_checksum_lookup",
         "0074_preset_ml_checkpoint_roi_lookup",
         "0075_job_claim_rotation",
+            "0076_source_discovery_jobs",
+            "0077_review_geometry_filter_indexes",
+            "0078_project_payload_stores",
+            "0079_project_archive_locations",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered
@@ -635,6 +641,15 @@ def test_packaged_migrations_are_discoverable_and_rendered():
     assert "idx_pelagia_unit_dr_area" in area_indexes
     assert "bbox_w::double precision * bbox_h" in area_indexes
     assert "{schema}" not in area_indexes
+
+    geometry_indexes = postgres.render_migration(
+        next(migration for migration in migrations if migration["migration_id"] == "0077_review_geometry_filter_indexes"),
+        "pelagia_unit",
+    )
+    assert "idx_versioned_refined_rois_project_bbox_area" in geometry_indexes
+    assert "idx_versioned_refined_rois_project_aspect_ratio" in geometry_indexes
+    assert "WHERE bbox_w > 0 AND bbox_h > 0" in geometry_indexes
+    assert "{schema}" not in geometry_indexes
 
 
     projectless_sessions = postgres.render_migration(migrations[1], "pelagia_unit")
@@ -825,6 +840,27 @@ def test_bbox_area_expression_indexes_support_area_first_scans(postgres_repo, ta
         )
         plan = cursor.fetchone()["QUERY PLAN"]
     assert expected_index in str(plan)
+
+
+@pytest.mark.parametrize(
+    ("index_name", "expression", "predicate"),
+    [
+        ("idx_versioned_refined_rois_project_bbox_area", "bbox_w::double precision * bbox_h::double precision", "bbox_w > 0 AND bbox_h > 0"),
+        ("idx_versioned_refined_rois_project_aspect_ratio", "bbox_w::double precision / NULLIF(bbox_h, 0)::double precision", "bbox_w > 0 AND bbox_h > 0"),
+    ],
+)
+def test_review_geometry_indexes_support_project_extrema(postgres_repo, index_name, expression, predicate):
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SET LOCAL enable_seqscan = off")
+        cursor.execute(
+            f"""EXPLAIN (FORMAT JSON)
+            SELECT id FROM {postgres_repo.schema}.versioned_refined_rois
+            WHERE project_id = %s::uuid AND {predicate} AND ({expression}) IS NOT NULL
+            ORDER BY {expression} ASC LIMIT 1""",
+            (uuid.uuid4(),),
+        )
+        plan = cursor.fetchone()["QUERY PLAN"]
+    assert index_name in str(plan)
 
 
 @pytest.mark.parametrize("direction", ["ASC", "DESC"])

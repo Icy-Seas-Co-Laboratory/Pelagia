@@ -4,9 +4,6 @@
 			"path": "."
 		},
 		{
-			"path": "../PelagiaView"
-		},
-		{
 			"path": "../oracle-builder"
 		}
 	],

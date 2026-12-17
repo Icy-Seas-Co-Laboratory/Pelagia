@@ -176,6 +176,11 @@ class ProcessingSummaryPage(BaseModel):
     comparison: ProcessingSummaryComparison
 
 
+class DashboardProjectTotals(BaseModel):
+    source_frame_count: int = Field(ge=0)
+    production_roi_count: int = Field(ge=0)
+
+
 class CollectionMetadataChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -248,6 +253,13 @@ def _service(request: Request) -> DashboardService:
     return DashboardService(get_repository(request))
 
 
+@router.get("/project-totals", response_model=DashboardProjectTotals)
+def project_totals(request: Request) -> dict[str, int]:
+    """Exact registered source frame and Production ROI totals for one project."""
+    auth = require_project_read(request)
+    return _service(request).project_totals(project_id=auth.project_id)
+
+
 def _unprocessable(exc: ValueError) -> HTTPException:
     return HTTPException(status_code=422, detail=str(exc))
 
@@ -268,8 +280,10 @@ def dashboard_overview(request: Request) -> dict[str, Any]:
 @router.get("/storage-health", response_model=DashboardStorageHealth)
 def dashboard_storage_health(request: Request) -> dict[str, Any]:
     auth = require_project_read(request)
-    # A shared store includes data and traffic from every project using it.
-    return storage_health(get_context(request), include_metrics=auth.is_admin)
+    context = get_context(request)
+    if context.dedicated_storage_for_project(auth.project_id) is not None:
+        context = context.for_project(auth.project_id)
+    return storage_health(context, include_metrics=auth.is_admin)
 
 
 @router.get("/activities", response_model=DashboardPage)

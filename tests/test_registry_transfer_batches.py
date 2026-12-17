@@ -38,7 +38,7 @@ class _Repository:
 def _load(monkeypatch, assets: list[dict[str, object]], store: object) -> _Cursor:
     monkeypatch.setattr(registry_transfer, "_rows", lambda source, table: assets)
     cursor = _Cursor()
-    _load_assets(_Repository(store), cursor, "pelagia", "workspace", object())
+    _load_assets(_Repository(store), cursor, "pelagia", "workspace", object(), "project")
     return cursor
 
 
@@ -73,7 +73,7 @@ def test_registry_assets_write_failure_inserts_no_current_batch_rows(monkeypatch
     cursor = _Cursor()
     monkeypatch.setattr(registry_transfer, "_rows", lambda source, table: [_asset("first", b"payload")])
     with pytest.raises(RuntimeError, match="write failed"):
-        _load_assets(_Repository(store), cursor, "pelagia", "workspace", object())
+        _load_assets(_Repository(store), cursor, "pelagia", "workspace", object(), "project")
     assert store.put_batches == []
     assert cursor.executions == []
 

@@ -201,6 +201,9 @@ def preview_registry_dataset(
 def _selected_rows(repository, project_id: str, selection: Mapping[str, Any], ratio: int) -> Iterator[dict[str, Any]]:
     selection_sql, params = _selection_sql(repository, project_id, selection)
     schema = repository.schema
+    from ..storage.blob_store import project_hot_store
+
+    store = project_hot_store(repository, project_id)
     with repository.connect() as connection:
         with connection.cursor(name=f"registry_export_{uuid.uuid4().hex}") as cursor:
             cursor.execute(
@@ -254,7 +257,7 @@ def _selected_rows(repository, project_id: str, selection: Mapping[str, Any], ra
             )
             while batch := cursor.fetchmany(128):
                 for row in batch:
-                    yield repository._hydrate_detection_row(row)
+                    yield repository._hydrate_detection_row(row, store)
 
 
 def _labels(repository, project_id: str) -> list[dict[str, Any]]:

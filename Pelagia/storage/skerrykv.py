@@ -7,6 +7,7 @@ import http.client
 import re
 import struct
 import threading
+from contextlib import contextmanager
 from collections.abc import Iterable, Iterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -108,6 +109,10 @@ class SkerryKVStore:
     def put_store(self, payload: bytes | bytearray | str) -> str:
         payload_bytes = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
         response = self._request("/v1/objects", data=payload_bytes, method="PUT")
+        return self._put_reference(response)
+
+    @staticmethod
+    def _put_reference(response: bytes) -> str:
         try:
             key = json.loads(response)["hash"]
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
@@ -115,6 +120,42 @@ class SkerryKVStore:
         if not isinstance(key, str) or re.fullmatch(r"[0-9a-f]{64}", key) is None:
             raise SkerryKVError("SkerryKV returned an invalid object hash.")
         return key
+
+    @contextmanager
+    def open_object(self, key: str, *, method: str = "GET"):
+        """Read object headers or stream bytes directly from the service."""
+        path = f"/v1/objects/{self._validate_key(key)}"
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        request = Request(f"{self.endpoint}{path}", headers=headers, method=method)
+        try:
+            response = urlopen(request, timeout=self.timeout_seconds)
+        except HTTPError as exc:
+            if exc.code == 404:
+                exc.close()
+                raise KeyError(key) from exc
+            with exc:
+                raise SkerryKVHTTPError(exc.code, f"SkerryKV {method} {path} failed ({exc.code}).") from exc
+        except URLError as exc:
+            raise SkerryKVError(f"SkerryKV {method} {path} failed: {exc.reason}") from exc
+        with response:
+            yield response
+
+    def put_stream(self, source, size: int) -> str:
+        """Upload a known-length file-like object without local staging."""
+        if size < 0:
+            raise ValueError("Object size cannot be negative.")
+        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size)}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        request = Request(f"{self.endpoint}/v1/objects", data=source, method="PUT", headers=headers)
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
+                return self._put_reference(response.read())
+        except HTTPError as exc:
+            with exc:
+                raise SkerryKVHTTPError(exc.code, f"SkerryKV streaming PUT failed ({exc.code}).") from exc
+        except URLError as exc:
+            raise SkerryKVError(f"SkerryKV streaming PUT failed: {exc.reason}") from exc
 
     @staticmethod
     def _payload_bytes(payload: bytes | bytearray | str) -> bytes:

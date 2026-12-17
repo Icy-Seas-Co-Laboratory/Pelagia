@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
+from uuid import UUID
 
 from .processing.codec_registry import STORAGE_ENCODINGS, normalize_image_encoding
 
@@ -287,6 +289,7 @@ class ArtifactsConfig:
     """Packaged and local non-ML artifact locations."""
 
     local_root: Path = Path("./.pelagia")
+    project_archive_root: Path | None = None
     plugins: ArtifactPluginsConfig = field(default_factory=ArtifactPluginsConfig)
 
 
@@ -553,6 +556,7 @@ class CoreConfig:
     kvstore: KVStoreConfig = field(default_factory=KVStoreConfig)
     cold_storage: SkerryKVConfig = field(default_factory=SkerryKVConfig)
     hot_storage: SkerryKVConfig = field(default_factory=SkerryKVConfig)
+    project_storage: dict[str, SkerryKVConfig] = field(default_factory=dict)
     file_browser: FileBrowserConfig = field(default_factory=FileBrowserConfig)
     image_data_storage: ImageDataStorageConfig = field(default_factory=ImageDataStorageConfig)
     api: APIConfig = field(default_factory=APIConfig)
@@ -564,6 +568,17 @@ class CoreConfig:
     processing: ProcessingConfig = field(default_factory=ProcessingConfig)
 
     def __post_init__(self) -> None:
+        shared = {self.cold_storage.endpoint, self.hot_storage.endpoint}
+        endpoints = set(shared)
+        for project_id, storage in self.project_storage.items():
+            if project_id != str(UUID(project_id)):
+                raise ValueError("Project storage configuration keys must be canonical project UUIDs.")
+            endpoint = urlsplit(storage.endpoint)
+            if not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+                raise ValueError("A project storage endpoint must be an HTTP(S) base URL without credentials, query, or fragment.")
+            if storage.endpoint in endpoints:
+                raise ValueError("Each project storage endpoint must be distinct from other projects and shared storage.")
+            endpoints.add(storage.endpoint)
         allowed = set(self.image_data_storage.allowed_encodings)
         roi = self.processing.roi_recording
         configured = {roi.small_roi_encoding, roi.large_roi_encoding, roi.mask_encoding}
@@ -780,6 +795,7 @@ def _apply_env_overrides(settings: dict[str, Any]) -> None:
         _set_from_env(settings, "logging", key, env_name, int)
 
     _set_from_env(settings, "artifacts", "local_root", "PELAGIA_ARTIFACTS_LOCAL_ROOT", Path)
+    _set_from_env(settings, "artifacts", "project_archive_root", "PELAGIA_PROJECT_ARCHIVE_ROOT", Path)
     _set_from_env(settings, "artifacts.plugins", "builtin_enabled", "PELAGIA_ARTIFACT_PLUGINS_BUILTIN_ENABLED", _env_bool)
     _set_from_env(settings, "artifacts.plugins", "local_path", "PELAGIA_ARTIFACT_PLUGINS_LOCAL_PATH", Path)
     _set_from_env(settings, "artifacts.plugins", "metadata_filename", "PELAGIA_ARTIFACT_PLUGINS_METADATA_FILENAME")
@@ -945,6 +961,7 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
     kvstore = _section(settings, "kvstore")
     cold_storage = _section(settings, "cold_storage")
     hot_storage = _section(settings, "hot_storage")
+    project_storage = _section(settings, "project_storage")
     file_browser = _section(settings, "file_browser")
     image_data_storage = _section(settings, "image_data_storage")
     api = _section(settings, "api")
@@ -1023,6 +1040,14 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
             token=hot_storage.get("token", skerry_defaults.token),
             timeout_seconds=float(hot_storage.get("timeout_seconds", skerry_defaults.timeout_seconds)),
         ),
+        project_storage={
+            project_id: SkerryKVConfig(
+                endpoint=str(values["endpoint"]),
+                token=values.get("token"),
+                timeout_seconds=float(values.get("timeout_seconds", skerry_defaults.timeout_seconds)),
+            )
+            for project_id, values in project_storage.items()
+        },
         file_browser=FileBrowserConfig(
             import_io_workers=int(file_browser.get("import_io_workers", FileBrowserConfig().import_io_workers)),
             root_path_kvstore=Path(
@@ -1130,6 +1155,9 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
         ),
         artifacts=ArtifactsConfig(
             local_root=Path(artifacts.get("local_root", ArtifactsConfig.local_root)),
+            project_archive_root=(
+                Path(artifacts["project_archive_root"]) if artifacts.get("project_archive_root") else None
+            ),
             plugins=ArtifactPluginsConfig(
                 builtin_enabled=bool(
                     artifact_plugins.get(

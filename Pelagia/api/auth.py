@@ -66,12 +66,13 @@ def _dev_auth_context(request: Request) -> AuthContext:
             status_code=503,
             detail=f"Dev auth project {project_key!r} is not available. Create it or enable auth.",
         )
+    active = project.get("is_active", True)
     return AuthContext(
         user_id="dev",
         username="dev",
-        project_id=str(project["id"]),
-        project_key=str(project["project_key"]),
-        role="admin",
+        project_id=str(project["id"]) if active else None,
+        project_key=str(project["project_key"]) if active else None,
+        role="admin" if active else None,
         is_admin=True,
         session_id=None,
     )

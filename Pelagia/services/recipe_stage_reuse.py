@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..storage.blob_store import project_hot_store
+
 import hashlib
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
@@ -86,7 +88,7 @@ class RecipeStageReuseService:
         check covers the full-analysis path that intentionally performs no
         scientific transformation or array decode.
         """
-        store = self.context.hot_storage or getattr(self.context.repository, "hot_store", None)
+        store = project_hot_store(self.context.repository, project_id) or self.context.hot_storage
         if store is None:
             raise ValueError("Reusable scientific product storage is unavailable.")
         checked = checked_bytes = 0

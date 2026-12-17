@@ -664,6 +664,11 @@ and its collection memberships. Send an optional `preset_revision_id` and
 continue with `next_cursor` until it is null. Add the counts from each chunk for
 full totals. The cursor is scoped to the project and the selected comparison.
 
+`GET /v2/dashboard/project-totals` returns registered source frames from active
+image assets and the exact unfiltered Production ROI count. It uses the same
+population as Review's Production view and is fetched when the Project
+summary is opened or refreshed.
+
 List ordering is applied before pagination. Asset queries (`GET /v2/assets`)
 accept `sort=id|filename|kind|size|frames|created_at` and `direction=asc|desc`
 (defaults `id`, `asc`); `after_id` refers to the selected ordering, with stable
@@ -760,6 +765,13 @@ from its display request while the gallery, freeze and export use every range.
 Scatter responses disclose bounded count status and
 `sampling: full_scope|stable_index_sample`; displayed points are not the full
 selection. Archived analysis products are rejected in active query scopes.
+
+Use `bbox_area_px2`, `aspect_ratio`, and `contour_area_px2` for the Review
+geometry sliders. The sliders send inclusive raw values with the linear
+transform, including when their visual spacing is square-root. The shared scope
+accepts up to 19 ranges. `POST /v2/observations/geometry-bounds` accepts that
+scope and returns raw minimum and maximum values for the three measurements.
+An empty measurement range has null endpoints.
 
 `inference_run_id` filters cohort membership; `evidence_source_run_id` chooses
 evidence without removing ROIs lacking that packet. Evidence filters and sort

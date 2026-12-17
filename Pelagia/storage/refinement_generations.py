@@ -7,7 +7,11 @@ the resulting scientific products under its durable job lease.
 
 from __future__ import annotations
 
+from .blob_store import project_hot_store
+
 import json
+import math
+import sys
 from dataclasses import dataclass, replace
 from typing import Any, Sequence
 from uuid import UUID
@@ -19,6 +23,13 @@ from .postgres import PostgresRepository
 
 
 VERSIONED_REFINEMENT_STAGE = "versioned_roi_refinement"
+
+# Keep the Review geometry predicates, bounds probe and migration expressions
+# textually aligned so the PostgreSQL planner can match expression indexes.
+_BBOX_AREA_SQL = "rois.bbox_w::double precision * rois.bbox_h::double precision"
+_ASPECT_RATIO_SQL = "rois.bbox_w::double precision / NULLIF(rois.bbox_h, 0)::double precision"
+_BBOX_GEOMETRY_PRESENT_SQL = "rois.bbox_w > 0 AND rois.bbox_h > 0"
+_SQRT_FLOAT_LIMIT = math.sqrt(sys.float_info.max)
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +171,7 @@ class RefinementGenerationRepository:
             if expected["completed_at"] is not None:
                 return self._published_ids(cursor, generation, project, identities)
 
-        prepared = self.prepare_outputs(normalized)
+        prepared = self.prepare_outputs(normalized, project_id=project)
         return self.publish_prepared(
             generation_id=generation,
             project_id=project,
@@ -173,6 +184,7 @@ class RefinementGenerationRepository:
     def prepare_outputs(
         self,
         outputs: Sequence[tuple[UUID | str, DetectionRecord]],
+        *, project_id: UUID | str,
     ) -> list[PreparedRefinementOutput]:
         """Store and verify one bounded output batch, then release its bytes."""
         normalized = [(_uuid(candidate_id, name="candidate_id"), output) for candidate_id, output in outputs]
@@ -183,7 +195,7 @@ class RefinementGenerationRepository:
             )
             for _, output in normalized
         ]
-        stored = self._store_payloads(normalized)
+        stored = self._store_payloads(normalized, project_hot_store(self.repository, str(project_id)))
         return [
             PreparedRefinementOutput(
                 candidate_id=candidate_id,
@@ -558,6 +570,19 @@ class RefinementGenerationRepository:
             )
             return cursor.fetchall()
 
+    def production_roi_count(self, *, project_id: UUID | str) -> int:
+        """Count the unfiltered Production population on explicit request."""
+        source, conditions, params = self._observation_scope(project_id, None, None, None, None)
+        with self.repository.connect() as connection:
+            row = connection.execute(
+                f"""SELECT count(*) AS total FROM {source}
+                    LEFT JOIN {self.repository.schema}.raw_assets AS asset
+                      ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
+                    WHERE {' AND '.join(conditions)}""",
+                params,
+            ).fetchone()
+        return int(row["total"])
+
     def query_output_count_bounded(
         self,
         *,
@@ -615,6 +640,71 @@ class RefinementGenerationRepository:
             )
             count = len(cursor.fetchall())
         return (count, "exact") if count <= cap else (cap, "at_least")
+
+    def geometry_bounds(
+        self,
+        *,
+        project_id: UUID | str,
+        generation_id: UUID | str | None = None,
+        run_id: UUID | str | None = None,
+        inference_run_id: UUID | str | None = None,
+        asset_id: UUID | str | None = None,
+        search: str | None = None,
+        method: str | None = None,
+        label_id: UUID | None = None,
+        annotation_state: str = "any",
+        population: str = "production",
+        plot_filters: Sequence[dict[str, Any]] = (),
+        review_state: str = "any",
+        tag_ids_any: Sequence[UUID] = (), tag_ids_all: Sequence[UUID] = (), tag_ids_none: Sequence[UUID] = (),
+        evidence_state: str = "any", confidence_min: float | None = None, confidence_max: float | None = None,
+        prototype_similarity_min: float | None = None, prototype_similarity_max: float | None = None,
+        evidence_disagreement: bool = False, evidence_source_run_id: UUID | str | None = None,
+        model_source_id: UUID | str | None = None,
+        analysis_product_id: UUID | str | None = None, analysis_cluster_labels: Sequence[int] = (),
+        collection_id: UUID | str | None = None,
+    ) -> dict[str, dict[str, float | None]]:
+        """Return exact raw-unit domains for Review's geometry range controls."""
+        selected_run_id = self._resolve_exact_evidence_run(inference_run_id, evidence_source_run_id)
+        source, conditions, params = self._observation_scope(
+            project_id, generation_id, run_id, asset_id, search,
+            label_id=label_id, annotation_state=annotation_state, population=population,
+            inference_run_id=inference_run_id, plot_filters=plot_filters,
+            review_state=review_state, tag_ids_any=tag_ids_any, tag_ids_all=tag_ids_all,
+            tag_ids_none=tag_ids_none, evidence_state=evidence_state,
+            confidence_min=confidence_min, confidence_max=confidence_max,
+            prototype_similarity_min=prototype_similarity_min,
+            prototype_similarity_max=prototype_similarity_max,
+            evidence_disagreement=evidence_disagreement,
+            evidence_source_run_id=selected_run_id, model_source_id=model_source_id,
+            analysis_product_id=analysis_product_id,
+            analysis_cluster_labels=analysis_cluster_labels, collection_id=collection_id,
+        )
+        # Six ordered index probes avoid a full aggregate scan for broad project
+        # scopes. Extra scope predicates can require filtering after the index
+        # probe, while exact generation, run, asset and collection scopes keep
+        # their normal membership semantics. A repeatable-read transaction
+        # makes the six extrema one coherent Review snapshot.
+        with self.repository.connect() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            def endpoint(expression: str, direction: str, predicate: str | None = None) -> float | None:
+                geometry_predicate = f" AND ({predicate})" if predicate else ""
+                row = connection.execute(
+                    f"""SELECT {expression} AS value FROM {source}
+                        LEFT JOIN {self.repository.schema}.raw_assets AS asset
+                          ON asset.id = rois.asset_id AND asset.project_id = rois.project_id
+                        WHERE {' AND '.join(conditions)} AND ({expression}) IS NOT NULL{geometry_predicate}
+                        ORDER BY {expression} {direction} LIMIT 1""",
+                    params,
+                ).fetchone()
+                return None if row is None else float(row["value"])
+            def bounds(expression: str, predicate: str | None = None) -> dict[str, float | None]:
+                return {"minimum": endpoint(expression, "ASC", predicate), "maximum": endpoint(expression, "DESC", predicate)}
+            return {
+                "bbox_area": bounds(_BBOX_AREA_SQL, _BBOX_GEOMETRY_PRESENT_SQL),
+                "aspect_ratio": bounds(_ASPECT_RATIO_SQL, _BBOX_GEOMETRY_PRESENT_SQL),
+                "contour_area": bounds("rois.area"),
+            }
 
     def taxonomy_facets_bounded(
         self,
@@ -1491,9 +1581,11 @@ class RefinementGenerationRepository:
             "major_axis_px": "rois.major_axis_length", "minor_axis_px": "rois.minor_axis_length",
             "bbox_width_px": "rois.bbox_w", "bbox_height_px": "rois.bbox_h",
             "crop_width_px": "rois.crop_bbox_w", "crop_height_px": "rois.crop_bbox_h",
+            "bbox_area_px2": _BBOX_AREA_SQL,
+            "contour_area_px2": "rois.area",
             "centroid_x_px": "rois.centroid_x", "centroid_y_px": "rois.centroid_y",
             "mean_gray_value": "rois.mean_gray_value",
-            "aspect_ratio": "rois.bbox_w::double precision / nullif(rois.bbox_h, 0)",
+            "aspect_ratio": _ASPECT_RATIO_SQL,
             "analysis_component_1": "analysis_point.coordinates[1]",
             "analysis_component_2": "analysis_point.coordinates[2]",
             "analysis_component_3": "analysis_point.coordinates[3]",
@@ -1506,6 +1598,24 @@ class RefinementGenerationRepository:
             column = columns.get(axis)
             if column is None or transform not in {"linear", "log10", "sqrt", "reciprocal"}:
                 raise ValueError("Unknown plot filter.")
+            geometry_predicate = _BBOX_GEOMETRY_PRESENT_SQL if axis in {"bbox_area_px2", "aspect_ratio"} else None
+            if transform == "sqrt" and axis in {"area_px2", "contour_area_px2", "bbox_area_px2"}:
+                # A sqrt-space brush is monotonic over non-negative geometry.
+                # Compile it in raw units so PostgreSQL can use geometry indexes.
+                if maximum is not None and float(maximum) < 0:
+                    conditions.append("(false)")
+                    continue
+                parts = [f"({column}) IS NOT NULL", f"({column}) >= 0"]
+                if geometry_predicate:
+                    parts.append(f"({geometry_predicate})")
+                if minimum is not None:
+                    parts.append(f"({column}) >= %s")
+                    params.append(RefinementGenerationRepository._sqrt_raw_bound(float(minimum)))
+                if maximum is not None:
+                    parts.append(f"({column}) <= %s")
+                    params.append(RefinementGenerationRepository._sqrt_raw_bound(float(maximum)))
+                conditions.append("(" + " AND ".join(parts) + ")")
+                continue
             if transform == "linear":
                 expression = f"({column})::double precision"
             elif transform == "log10":
@@ -1515,6 +1625,8 @@ class RefinementGenerationRepository:
             else:
                 expression = f"CASE WHEN ({column}) <> 0 THEN 1.0 / ({column})::double precision END"
             parts = [f"({column}) IS NOT NULL"]
+            if geometry_predicate:
+                parts.append(f"({geometry_predicate})")
             if minimum is not None:
                 parts.append(f"{expression} >= %s")
                 params.append(minimum)
@@ -1522,6 +1634,12 @@ class RefinementGenerationRepository:
                 parts.append(f"{expression} <= %s")
                 params.append(maximum)
             conditions.append("(" + " AND ".join(parts) + ")")
+
+    @staticmethod
+    def _sqrt_raw_bound(value: float) -> float:
+        if not math.isfinite(value) or abs(value) > _SQRT_FLOAT_LIMIT:
+            raise ValueError("Sqrt plot bounds are too large.")
+        return max(value, 0.0) ** 2
 
     @staticmethod
     def _resolve_exact_evidence_run(
@@ -1614,7 +1732,7 @@ class RefinementGenerationRepository:
         return [published[identity] for identity in identities]
 
     def _store_payloads(
-        self, outputs: Sequence[tuple[UUID, DetectionRecord]],
+        self, outputs: Sequence[tuple[UUID, DetectionRecord]], store,
     ) -> list[tuple[UUID, DetectionRecord]]:
         payloads: list[bytes] = []
         for _, output in outputs:
@@ -1622,16 +1740,16 @@ class RefinementGenerationRepository:
                 payloads.append(bytes(output.roi_payload))
             if output.mask_payload is not None:
                 payloads.append(bytes(output.mask_payload))
-        if payloads and self.repository.hot_store is None:
+        if payloads and store is None:
             raise RuntimeError("Hot object storage is not configured for ROI payloads.")
-        put_many = getattr(self.repository.hot_store, "put_many", None)
+        put_many = getattr(store, "put_many", None)
         refs = list(put_many(payloads)) if payloads and callable(put_many) else [
-            self.repository.hot_store.put_store(payload) for payload in payloads
+            store.put_store(payload) for payload in payloads
         ]
         if len(refs) != len(payloads):
             raise RuntimeError("Hot object storage returned an incorrect number of references.")
         for reference, payload in zip(refs, payloads):
-            if bytes(self.repository.hot_store.get_store(str(reference))) != payload:
+            if bytes(store.get_store(str(reference))) != payload:
                 raise RuntimeError("Hot object storage payload verification failed.")
         iterator = iter(refs)
         stored = []

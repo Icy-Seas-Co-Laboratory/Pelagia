@@ -55,6 +55,14 @@ endpoint = "http://127.0.0.1:7788"
 token = ""
 timeout_seconds = 30.0
 
+[project_storage]
+# Optional per-project SkerryKV deployment bindings. Configure a separate
+# service and datastore directory for each project UUID before migrating.
+# [project_storage."00000000-0000-0000-0000-000000000001"]
+# endpoint = "http://127.0.0.1:7791"
+# token = ""
+# timeout_seconds = 120.0
+
 [file_browser]
 # Server-side roots exposed through /live/files for local file/folder selection.
 # The file API cannot browse outside root_path_kvstore, root_path_import_dir,
@@ -396,6 +404,8 @@ cleanup_batch_size = 50000
 [artifacts]
 # Local runtime library for plugin manifests and future non-ML packs.
 local_root = "./.pelagia"
+# Archive artifacts can use a separate volume. Local UUID search uses local_root.
+# project_archive_root = "/mnt/pelagia-archives"
 
 [artifacts.plugins]
 # Search packaged Pelagia/assets/plugins in addition to local_path.

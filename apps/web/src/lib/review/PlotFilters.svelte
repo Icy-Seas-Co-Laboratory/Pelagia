@@ -3,8 +3,9 @@
 	import FilterPlot from './FilterPlot.svelte';
 	import { newPlot, rangesForPlots, type PlotDefinition } from './plotFilters';
 	import type { AnalysisProduct } from './ProjectFinalization.svelte';
-	let { client, signal, scope, active, refresh, plots = $bindable<PlotDefinition[]>([]), onfocus, analysisProducts, analysisProductId, onanalysis, clusterFilter = $bindable<number | undefined>(undefined), modelSources, lifecycleState, finalizationStatus }: {
+	let { client, signal, scope, geometry = [], active, refresh, plots = $bindable<PlotDefinition[]>([]), onfocus, analysisProducts, analysisProductId, onanalysis, clusterFilter = $bindable<number | undefined>(undefined), modelSources, lifecycleState, finalizationStatus }: {
 		client: PelagiaClient | null; signal: AbortSignal; scope: Schema['ObservationScope']; active: boolean; refresh: number;
+		geometry?: NonNullable<Schema['ObservationScope']['plot_filters']>;
 		plots: PlotDefinition[]; onfocus: (id: string) => void;
 		analysisProducts: AnalysisProduct[]; analysisProductId: string; onanalysis: (id: string) => void;
 		clusterFilter?: number; modelSources: { id: string; model_ref: string }[]; lifecycleState: string; finalizationStatus?: string;
@@ -55,7 +56,7 @@
 		</details>
 	{/if}
 	<div class="plots">{#each plots as plot, index (plot.id)}<div class="plot"><div class="plot-heading"><span>Plot {index + 1}{plot.bounds ? ' · active inclusion' : ''}</span><button type="button" aria-label={`Remove plot ${index + 1}`} disabled={plots.length === 1} onclick={() => plots = plots.filter((item) => item.id !== plot.id)}>−</button></div>
-		<FilterPlot {client} {signal} {active} {refresh} {plot} {onfocus} {umap} scope={{ ...scope, plot_filters: analysisProductId && !selected ? [] : rangesForPlots(plots, plot.id) } as Schema['ObservationScope']} onupdate={(next) => plots = plots.map((item) => item.id === next.id ? next : item)} />
+		<FilterPlot {client} {signal} {active} {refresh} {plot} {onfocus} {umap} scope={{ ...scope, plot_filters: [...geometry, ...(analysisProductId && !selected ? [] : rangesForPlots(plots, plot.id))] } as Schema['ObservationScope']} onupdate={(next) => plots = plots.map((item) => item.id === next.id ? next : item)} />
 	</div>{/each}</div>
 </section>
 <style>

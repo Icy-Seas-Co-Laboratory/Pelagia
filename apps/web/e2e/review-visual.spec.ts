@@ -761,6 +761,7 @@ test('scientific Review workbench account administration and advanced project op
 	await preferences.getByRole('button', { name: 'Close preferences' }).click();
 	await page.getByRole('button', { name: 'User menu', exact: true }).click();
 	await page.getByRole('link', { name: 'Administration', exact: true }).click();
+	await page.getByRole('navigation', { name: 'Administration sections' }).getByRole('button', { name: 'Overview', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'System overview' })).toBeVisible();
 	await expect(page.getByRole('region', { name: 'System health' })).toBeVisible();
 	await capture(page, 'administration-overview-dark-1440x900');
@@ -908,6 +909,7 @@ test('scientific Review workbench projectless administrator access', async ({ pa
 	await expect(page.getByRole('heading', { name: 'Choose a project' })).toBeVisible();
 	await page.getByRole('button', { name: 'User menu', exact: true }).click();
 	await page.getByRole('link', { name: 'Administration', exact: true }).click();
+	await page.getByRole('navigation', { name: 'Administration sections' }).getByRole('button', { name: 'Overview', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'System overview' })).toBeVisible();
 	await expect(page.getByRole('region', { name: 'System health' })).toBeVisible();
 	await page.route('**/api/v2/administration/overview', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: 'Temporary fixture outage' }) }), { times: 1 });

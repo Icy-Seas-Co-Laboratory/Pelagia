@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ...storage.blob_store import project_hot_store
+
 from collections.abc import Mapping, Sequence
 from math import prod
 import re
@@ -47,8 +49,8 @@ def _required_identifier(value: object, *, field: str) -> str:
     return str(value)
 
 
-def _hot_store(context: AppContext) -> Any:
-    repository_store = None if context.repository is None else getattr(context.repository, "hot_store", None)
+def _hot_store(context: AppContext, project_id: str) -> Any:
+    repository_store = None if context.repository is None else project_hot_store(context.repository, project_id)
     store = repository_store or context.hot_storage
     if store is None:
         raise RuntimeError("Versioned ROI refinement requires configured hot object storage.")
@@ -158,6 +160,7 @@ def _prepare_batch(
     *,
     store: Any,
     generation_repository: RefinementGenerationRepository,
+    project_id: str,
     progress: JobProgressReporter,
 ) -> list[PreparedRefinementOutput]:
     """Refine and payload-address one batch without retaining its array bytes."""
@@ -184,7 +187,7 @@ def _prepare_batch(
         for (candidate_id, _), result in zip(inputs, refined, strict=True)
     )
     progress.checkpoint()
-    return generation_repository.prepare_outputs(outputs)
+    return generation_repository.prepare_outputs(outputs, project_id=project_id)
 
 
 def _publication_lease_lost(progress: JobProgressReporter, exc: RefinementPublicationLeaseLost) -> None:
@@ -218,7 +221,7 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
         total_known=True,
     )
     progress.start("Processing frozen ROI generation inputs in bounded batches")
-    store = _hot_store(context)
+    store = _hot_store(context, project_id)
     prepared_outputs: list[PreparedRefinementOutput] = []
     batch: list[Mapping[str, Any]] = []
     batch_decoded_bytes = 0
@@ -231,6 +234,7 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
             batch,
             store=store,
             generation_repository=generation_repository,
+            project_id=project_id,
             progress=progress,
         ))
         progress.update(

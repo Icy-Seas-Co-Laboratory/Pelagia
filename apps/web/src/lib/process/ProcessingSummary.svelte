@@ -20,6 +20,9 @@
 
 	let summary = $state<{ project: Counts; collections: Collection[]; comparison: Comparison } | null>(null);
 	let assessed = $state(0), refresh = $state(0), loading = $state(false), error = $state('');
+	let showProjectTotals = $state(false);
+	let totals = $state<Schema['DashboardProjectTotals'] | null>(null);
+	let totalsLoading = $state(false), totalsError = $state('');
 	const number = new Intl.NumberFormat();
 	function emptyCounts(): Counts {
 		return { asset_count: 0, ready_count: 0, stages: { preprocessing: 0, segmentation: 0, roi_refinement: 0, ml_evidence: 0 } };
@@ -37,6 +40,25 @@
 		if (comparison.source === 'explicit_revision') return 'Compared with selected preset revision';
 		return `Production target · ${comparison.preset_name ?? 'Preset'} v${comparison.preset_revision_number ?? '—'}`;
 	}
+
+	$effect(() => {
+		if (view === 'project') showProjectTotals = true;
+	});
+	$effect(() => {
+		const source = client;
+		refresh;
+		if (!showProjectTotals || !source) return;
+		const controller = new AbortController();
+		const combined = AbortSignal.any([signal, controller.signal]);
+		totals = null;
+		totalsLoading = true;
+		totalsError = '';
+		void source.request<Schema['DashboardProjectTotals']>('/v2/dashboard/project-totals', { signal: combined, cache: 'no-store' })
+			.then((result) => { if (!combined.aborted) totals = result; })
+			.catch((reason) => { if (!combined.aborted) totalsError = reason instanceof Error ? reason.message : 'Project totals are unavailable.'; })
+			.finally(() => { if (!combined.aborted) totalsLoading = false; });
+		return () => controller.abort();
+	});
 
 	$effect(() => {
 		const source = client, revision = presetRevisionId;
@@ -85,8 +107,20 @@
 <section class="summary" aria-label={view === 'project' ? 'Project processing summary' : 'Collection processing summary'}>
 	<header>
 		<div>{#if summary}<p>{comparisonLabel(summary.comparison)}</p>{/if}</div>
-		<button type="button" disabled={loading} onclick={() => refresh++}>Refresh totals</button>
+		<button type="button" disabled={loading || totalsLoading} onclick={() => refresh++}>Refresh totals</button>
 	</header>
+	{#if view === 'project'}
+		{#if totals}
+			<dl class="metrics" aria-label="Project totals">
+				<div><dt>Registered source frames</dt><dd>{number.format(totals.source_frame_count)}</dd></div>
+				<div><dt>Production ROIs</dt><dd>{number.format(totals.production_roi_count)}</dd></div>
+			</dl>
+		{:else if totalsLoading}
+			<p role="status">Counting source frames and Production ROIs…</p>
+		{:else if totalsError}
+			<p class="error" role="alert">Project totals could not be loaded. {totalsError}</p>
+		{/if}
+	{/if}
 	{#if loading}
 		<p role="status">Checking project assets…{assessed ? ` ${number.format(assessed)} assessed.` : ''}</p>
 	{:else if error}

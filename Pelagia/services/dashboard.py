@@ -15,6 +15,7 @@ from ..storage.dashboard import DASHBOARD_SOURCE_METADATA_FIELDS, DashboardRepos
 from .queue_status import QueueStatusService, normalize_job
 from .asset_media import asset_media_summary
 from ..storage.preset_ml_status import PresetMlStatusRepository
+from ..storage.refinement_generations import RefinementGenerationRepository
 
 
 LOGICAL_RECIPE_STAGES = ("preprocessing", "segmentation", "roi_refinement")
@@ -220,6 +221,14 @@ class DashboardService:
     def __init__(self, repository: Any) -> None:
         self.repository = repository
         self.dashboard = DashboardRepository(repository)
+
+    def project_totals(self, *, project_id: str) -> dict[str, int]:
+        return {
+            "source_frame_count": self.dashboard.source_frame_total(project_id=project_id),
+            "production_roi_count": RefinementGenerationRepository(self.repository).production_roi_count(
+                project_id=project_id,
+            ),
+        }
 
     def overview(
         self,
