@@ -2232,3 +2232,7 @@ separate 900 ms deadline. Review labels this limited result and lets the user
 refine the filters or scope. An approximate page has no continuation cursor.
 A search that exhausts its budget without a usable page gets a timeout message.
 Page counts and method suggestions use 600 ms budgets on the first page.
+
+### v0.4.0 version bump — 2026-12-17
+
+The workspace parity findings above continue to apply to Pelagia 0.4.0.

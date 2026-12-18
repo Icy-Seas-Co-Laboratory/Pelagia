@@ -1744,3 +1744,8 @@ optional inputs. Focused
 tests cover aligned refined-mask transfer, frame-resolved telemetry, scalar
 input attestation, and legacy image-only requests. Live validation against
 the named ResNet18 All Meta artifact remains pending.
+
+### v0.4.0 version bump — 2026-12-17
+
+The Pelagia runtime, Python package metadata, and dependency lockfile advance
+to 0.4.0. Hosted desktop installers derive their version from the release tag.
