@@ -150,10 +150,45 @@ def start_oracle_deployments(ids: list[str]) -> None:
         oracle_request("POST", f"/v1/worker-deployments/{deployment_id}:start")
 
 
+def wait_for_oracle_readiness() -> None:
+    container = compose(ORACLE_COMPOSE, "ps", "-a", "-q", "orchestrator", capture=True)
+    if not container:
+        raise RuntimeError("Oracle Orchestrator container is missing")
+    started_at = time.monotonic()
+    next_update = started_at
+    while True:
+        status = run("docker", "inspect", "--format", "{{.State.Status}}", container, capture=True)
+        if status != "running":
+            raise RuntimeError(
+                f"Oracle Orchestrator container is {status}. The selected image is still configured. "
+                "Inspect the container logs before retrying or selecting a previous image."
+            )
+        try:
+            compose(
+                ORACLE_COMPOSE, "exec", "-T", "orchestrator", "python", "-c",
+                "import sys,urllib.request\n"
+                "try:\n"
+                "    urllib.request.urlopen('http://127.0.0.1:8110/health/ready', timeout=5).close()\n"
+                "except OSError:\n"
+                "    sys.exit(1)",
+                capture=True,
+            )
+            return
+        except subprocess.CalledProcessError:
+            now = time.monotonic()
+            if now >= next_update:
+                print(
+                    f"Oracle Orchestrator is running and waiting for readiness ({now - started_at:.0f}s elapsed). "
+                    "Startup catalog reconciliation can take several minutes.",
+                    flush=True,
+                )
+                next_update = now + 30
+            time.sleep(5)
+
+
 def verify_health() -> None:
+    wait_for_oracle_readiness()
     checks = (
-        (ORACLE_COMPOSE, ("exec", "-T", "orchestrator", "python", "-c",
-            "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8110/health/ready', timeout=10)")),
         (PELAGIA_COMPOSE, ("exec", "-T", "api", "python", "-c",
             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/postgres', timeout=10)")),
         (PELAGIA_COMPOSE, ("exec", "-T", "view", "node", "-e",
@@ -198,17 +233,7 @@ def verify_oracle_containers(ids: list[str]) -> None:
         if status != "running":
             raise RuntimeError(f"Oracle deployment {deployment_id} is {status}, not running")
     if ids:
-        for attempt in range(12):
-            try:
-                compose(
-                    ORACLE_COMPOSE, "exec", "-T", "orchestrator", "python", "-c",
-                    "import json,urllib.request; data=json.load(urllib.request.urlopen('http://127.0.0.1:8110/health/ready', timeout=10)); assert data['status'] == 'ready'",
-                )
-                break
-            except subprocess.CalledProcessError:
-                if attempt == 11:
-                    raise
-                time.sleep(5)
+        wait_for_oracle_readiness()
 
 
 def update() -> None:

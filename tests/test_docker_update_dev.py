@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,40 @@ SPEC = importlib.util.spec_from_file_location("pelagia_update_dev", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 update_dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(update_dev)
+
+
+def test_oracle_readiness_waits_through_slow_catalog_scan(monkeypatch, capsys) -> None:
+    attempts = 0
+
+    def compose(_file, *args, **_kwargs):
+        nonlocal attempts
+        if args[0] == "ps":
+            return "orchestrator-id"
+        assert args[0] == "exec"
+        attempts += 1
+        if attempts <= 24:
+            raise subprocess.CalledProcessError(1, "readiness")
+        return ""
+
+    monkeypatch.setattr(update_dev, "compose", compose)
+    monkeypatch.setattr(update_dev, "run", lambda *_args, **_kwargs: "running")
+    monkeypatch.setattr(update_dev.time, "sleep", lambda _seconds: None)
+    update_dev.wait_for_oracle_readiness()
+
+    assert attempts == 25
+    assert "Startup catalog reconciliation" in capsys.readouterr().out
+
+
+def test_oracle_readiness_reports_a_container_exit(monkeypatch) -> None:
+    def compose(_file, *args, **_kwargs):
+        assert args[0] == "ps"
+        return "orchestrator-id"
+
+    monkeypatch.setattr(update_dev, "compose", compose)
+    monkeypatch.setattr(update_dev, "run", lambda *_args, **_kwargs: "exited")
+
+    with pytest.raises(RuntimeError, match="exited. The selected image is still configured"):
+        update_dev.wait_for_oracle_readiness()
 
 
 def test_update_refuses_active_oracle_lease(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -129,6 +129,11 @@ prevent a relevant test from running.
 
 ## Change expectations
 
+- During an Oracle Builder rollout, a running Orchestrator may still be
+  reconciling its catalog. Keep the selected image in place and monitor startup
+  to readiness. A readiness timeout alone never triggers a rollback. If the
+  container exits or restarts, inspect the failure before deciding whether to
+  retry or restore an earlier image.
 - Follow existing typing, naming, error, serialization, and transaction patterns
   in adjacent code rather than introducing a new abstraction prematurely.
 - Add or update focused regression tests for behavior changes and bug fixes.

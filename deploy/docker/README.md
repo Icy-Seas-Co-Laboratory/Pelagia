@@ -85,6 +85,12 @@ The updater records the exact commit SHAs and image IDs in
 `deploy/docker/runtime/dev-deployment.json` on the server. Run
 `python3 deploy/docker/update-dev.py --check` for a local checkout check.
 
+Oracle's catalog reconciliation can take several minutes before
+`/health/ready` responds. Keep the selected image in place while the
+Orchestrator is running and report progress during the wait. If the container
+exits or restarts, inspect its logs and diagnose the failure before deciding
+whether to retry or manually restore a previous image.
+
 Back up PostgreSQL and `pelagia_data` together, plus Oracle's separate host
 data root, before an update that may change persistent formats. The updater
 does not make a backup or roll back a database migration. If a step fails after
