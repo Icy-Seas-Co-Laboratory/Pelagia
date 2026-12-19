@@ -20,6 +20,7 @@ from Pelagia.services.recipe_observation_projection import (
 from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
 from Pelagia.storage.observation_annotations import ObservationAnnotationRepository
 from Pelagia.storage.postgres import RefinementPublicationLeaseLost
+from Pelagia.storage.recipe_observation_projection import RecipeObservationProjectionRepository
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
 from Pelagia.storage.refinement_profile import RefinementProfileRepository
 from Pelagia.workers.registry import default_handler_registry
