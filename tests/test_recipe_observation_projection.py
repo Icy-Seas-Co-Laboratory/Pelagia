@@ -202,8 +202,13 @@ def test_recipe_descriptor_metadata_is_compact_at_rest_and_hydrated_on_read(
         )
         connection.commit()
 
+    projection = RecipeObservationProjectionRepository(postgres_repo)
+    assert projection.compact_projected_descriptor_metadata(
+        project_id=environment.project_id, observation_start=output["id"],
+        observation_last=output["id"], batch_size=1,
+    ) == {"compacted": 1, "has_more": True, "next_key": str(output["id"])}
     compacted = service.compact_projected_descriptor_metadata(batch_size=1)
-    assert compacted["compacted"] == 1
+    assert compacted["compacted"] == 0
     with postgres_repo.connect() as connection:
         metadata = connection.execute(
             f"SELECT metadata FROM {postgres_repo.schema}.versioned_refined_rois WHERE id=%s",

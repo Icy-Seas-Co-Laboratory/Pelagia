@@ -1573,7 +1573,15 @@ def test_postgres_atomically_commits_oracle_ledger_and_evidence(postgres_repo, m
         connection.commit()
 
     compactor = HistoricalClassificationEvidenceCompactor(postgres_repo)
-    assert compactor.compact_batch(project_id=project_id, limit=1).compacted_rows == 1
+    assert compactor.compact_batch(
+        project_id=project_id, limit=1, evidence_start=original["id"], evidence_stop=original["id"],
+    ).compacted_rows == 0
+    assert compactor.compact_batch(
+        project_id=project_id, limit=1, evidence_start=original["id"], after=original["id"],
+    ).compacted_rows == 0
+    compacted = compactor.compact_batch(project_id=project_id, limit=1, evidence_start=original["id"])
+    assert compacted.compacted_rows == 1
+    assert compacted.next_key == str(original["id"])
     assert compactor.compact_batch(project_id=project_id, limit=1).compacted_rows == 0
     with postgres_repo.connect() as connection, connection.cursor() as cursor:
         cursor.execute(

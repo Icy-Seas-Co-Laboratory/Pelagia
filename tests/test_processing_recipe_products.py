@@ -176,8 +176,19 @@ def test_pair_metadata_backfill_is_bounded_and_read_compatible(postgres_repo):
         connection.commit()
 
     repository = ProcessingRecipeProductRepository(postgres_repo)
-    assert repository.normalize_pair_metadata(batch_size=1) == {
+    assert repository.normalize_pair_metadata(
+        batch_size=1, project_id=project_id, checkpoint_start=checkpoint["id"],
+        checkpoint_stop=checkpoint["id"],
+    )["pairs"] == 0
+    assert repository.normalize_pair_metadata(
+        batch_size=1, project_id=project_id, checkpoint_start=checkpoint["id"],
+        after=(checkpoint["id"], "refined/8/image"),
+    )["pairs"] == 0
+    assert repository.normalize_pair_metadata(
+        batch_size=1, project_id=project_id, checkpoint_start=checkpoint["id"],
+    ) == {
         "pairs": 1, "products": 2, "has_more": True,
+        "next_key": (str(checkpoint["id"]), "refined/8/image"),
     }
     restored = repository.get_product(
         checkpoint["id"], "refined/8/image", project_id=project_id,
