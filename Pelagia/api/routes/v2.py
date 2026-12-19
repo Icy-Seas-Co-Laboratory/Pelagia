@@ -609,6 +609,41 @@ else:
             except QueryCanceled:
                 rows = candidate_rows
                 results_status = "partial" if candidate_checked else "timed_out"
+                # A broad recorded page with ML evidence can have millions of
+                # retained ROIs.  If its exact membership scan reaches the UI
+                # deadline, seed a *bounded* candidate set from the durable
+                # evidence ledger, then reapply the complete Review scope.
+                # This is intentionally partial: it has no cursor or count,
+                # but it is preferable to claiming that committed evidence is
+                # absent.  Other sorts keep their existing exact/timeout
+                # behavior because this fallback cannot preserve their global
+                # ordering contract.
+                if (
+                    not candidate_checked and body.cursor is None
+                    and body.sort == "recorded" and body.evidence_state == "with"
+                    and body.confidence_min is None and body.confidence_max is None
+                    and body.prototype_similarity_min is None and body.prototype_similarity_max is None
+                    and not body.evidence_disagreement
+                ):
+                    try:
+                        candidate_ids = generations.evidence_candidate_observation_ids(
+                            project_id=project,
+                            inference_run_id=body.evidence_source_run_id or body.inference_run_id,
+                            model_source_id=body.model_source_id,
+                            limit=min(10_000, max(1_024, body.limit * 16)),
+                            statement_timeout_ms=500,
+                        )
+                        if candidate_ids:
+                            candidates = generations.query_outputs(
+                                **{**scope, "evidence_state": "any"}, **ordering,
+                                candidate_observation_ids=candidate_ids,
+                                statement_timeout_ms=2000,
+                            )
+                            rows = [row for row in candidates if row.get("model_evidence") is not None]
+                            if rows:
+                                results_status = "partial"
+                    except QueryCanceled:
+                        pass
 
         methods = []
         count, count_status = None, "unknown"

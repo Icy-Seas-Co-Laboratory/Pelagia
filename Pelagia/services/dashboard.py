@@ -240,6 +240,49 @@ class DashboardService:
         queue = QueueStatusService(self.repository).snapshot(
             project_id=project_id, job_limit=1, recent_failure_limit=5
         )
+        queue_total = queue.get("total") or {}
+        processing_rates = [
+            float((group.get("rate") or {}).get("units_per_second"))
+            for group in queue.get("work_groups") or []
+            if group.get("unit") == "frames"
+            and (group.get("rate") or {}).get("available")
+            and (group.get("rate") or {}).get("units_per_second") is not None
+        ]
+        processing_rate = sum(processing_rates) if processing_rates else None
+        backlog_source = self.dashboard.overview_backlog(
+            project_id=project_id,
+            include_processing_throughput=processing_rate is None,
+        )
+        processing_throughput = {
+            "unit": "frames",
+            "units_per_second": processing_rate,
+            "method": "sum_active_job_rates" if processing_rate is not None else None,
+        }
+        if processing_rate is None and backlog_source["processing_committed_frames"] is not None:
+            processing_throughput = {
+                "unit": "frames",
+                "units_per_second": (
+                    backlog_source["processing_committed_frames"]
+                    / backlog_source["ml_window_seconds"]
+                ),
+                "method": "committed_recipe_checkpoints",
+                "window_seconds": backlog_source["ml_window_seconds"],
+                "committed_units": backlog_source["processing_committed_frames"],
+            }
+        ml_committed = backlog_source["ml_committed_rois"]
+        ml_throughput = {
+            "unit": "rois",
+            "units_per_second": None,
+            "method": None,
+        }
+        if ml_committed is not None:
+            ml_throughput = {
+                "unit": "rois",
+                "units_per_second": ml_committed / backlog_source["ml_window_seconds"],
+                "method": "committed_handoff_units",
+                "window_seconds": backlog_source["ml_window_seconds"],
+                "committed_units": ml_committed,
+            }
         workers = self.repository.get_status_summary(project_id=project_id).get("workers") or {}
         health = queue.get("health") or {}
         degraded_reasons = []
@@ -280,6 +323,28 @@ class DashboardService:
                 "scope": "server",
                 "online": int(workers.get("online") or 0),
                 "busy": int(workers.get("busy") or 0),
+            },
+            "backlog": {
+                # Job rows are only the bounded, materialized portion of a
+                # versioned population. These fields deliberately retain
+                # their units instead of inventing a misleading total.
+                "materialized_jobs": {
+                    "queued": int(queue_total.get("queued") or 0),
+                    "leased": int(queue_total.get("leased") or 0),
+                    "working": int(queue_total.get("working") or 0),
+                    "paused": int(queue_total.get("paused") or 0),
+                    "active": int(queue_total.get("active") or 0),
+                },
+                "assets_awaiting_planning": backlog_source["assets_awaiting_planning"],
+                "planned_assets": backlog_source["planned_assets"],
+                "blocked_assets": backlog_source["blocked_assets"],
+                "planning_submissions": backlog_source["planning_submissions"],
+                "deferred_successor_dispatches": backlog_source["deferred_successor_dispatches"],
+                "active_submission_units": backlog_source["active_submission_units"],
+            },
+            "throughput": {
+                "processing": processing_throughput,
+                "ml": ml_throughput,
             },
             "queue": {
                 "total": queue["total"],

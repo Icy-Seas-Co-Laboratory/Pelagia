@@ -83,13 +83,15 @@ class PresetMlEvidenceDispatchService:
         settings = self.context.config.oracle
         if unit_limit is None:
             unit_limit = settings.max_checkpoints_per_ml_claim or None
-        units = self.handoffs.claim_units(
-            project_id=project_id, handoff_id=handoff_id, consumer_job_id=consumer_job_id,
-            worker_id=worker_id, lease_token=lease_token, limit=unit_limit,
-            roi_limit=settings.max_rois_per_ml_claim,
-        )
+        with measure_phase("ml_database.claim_units"):
+            units = self.handoffs.claim_units(
+                project_id=project_id, handoff_id=handoff_id, consumer_job_id=consumer_job_id,
+                worker_id=worker_id, lease_token=lease_token, limit=unit_limit,
+                roi_limit=settings.max_rois_per_ml_claim,
+            )
         claimed = [str(value["id"]) for value in units]
         completed: list[str] = []
+        committed_rois = 0
         prepared: PreparedPresetMlModel | None = None
         zero_unit_ids: set[str] = set()
         zero_run_id: str | None = None
@@ -120,12 +122,13 @@ class PresetMlEvidenceDispatchService:
                     zero_unit_ids.add(str(unit["id"]))
                 else:
                     if prepared is None:
-                        prepared = self.evidence.prepare_job(
-                            project_id=project_id, job_id=consumer_job_id, source_job_id=producer,
-                            settings_job_id=request_job_id,
-                            existing_run_id=None if unit.get("inference_run_id") is None
-                            else str(unit["inference_run_id"]),
-                        )
+                        with measure_phase("ml_oracle.prepare_claim"):
+                            prepared = self.evidence.prepare_job(
+                                project_id=project_id, job_id=consumer_job_id, source_job_id=producer,
+                                settings_job_id=request_job_id,
+                                existing_run_id=None if unit.get("inference_run_id") is None
+                                else str(unit["inference_run_id"]),
+                            )
                     self._verify_target(unit, prepared)
                     nonempty.append((unit, observations))
             if prepared is not None and nonempty:
@@ -154,6 +157,7 @@ class PresetMlEvidenceDispatchService:
                             worker_id=worker_id, lease_token=lease_token, publish=publish,
                         )
                 completed.extend(claimed)
+                committed_rois = expected_count
                 zero_unit_ids.clear()
             if zero_unit_ids and prepared is None:
                 existing_run_id = next(
@@ -238,7 +242,7 @@ class PresetMlEvidenceDispatchService:
                 if not source.get("result"):
                     return {
                         "status": "pending", "handoff_id": handoff_id,
-                        "units_completed": len(completed), "completion": dict(state),
+                        "units_completed": len(completed), "committed_rois": committed_rois, "completion": dict(state),
                     }
                 zero = self.evidence.complete_zero_job(
                     project_id=project_id, job_id=consumer_job_id,
@@ -264,9 +268,9 @@ class PresetMlEvidenceDispatchService:
                 consumer_job_id=consumer_job_id, worker_id=worker_id, lease_token=lease_token,
             )
             return {"status": "complete", "handoff_id": handoff_id, "inference_run_id": run_id,
-                    "units_completed": len(completed), "completion": dict(state)}
+                    "units_completed": len(completed), "committed_rois": committed_rois, "completion": dict(state)}
         return {"status": "waiting_for_producer" if not state.get("producer_closed_at") else "pending",
-                "handoff_id": handoff_id, "units_completed": len(completed), "completion": dict(state)}
+                "handoff_id": handoff_id, "units_completed": len(completed), "committed_rois": committed_rois, "completion": dict(state)}
 
     def close(self) -> None:
         self.evidence.close()
@@ -278,9 +282,18 @@ class PresetMlEvidenceDispatchService:
     ) -> None:
         """Fill Oracle requests across checkpoints and pack successful replies."""
         client, _owned = self.evidence._client()
-        max_items = min(int(self.context.config.oracle.max_items_per_request),
+        settings = self.context.config.oracle
+        max_items = min(int(settings.max_items_per_request),
                         ORACLE_PROTOCOL_MAX_ITEMS, prepared.effective_max_items)
-        max_bytes = int(self.context.config.oracle.max_payload_bytes)
+        max_bytes = int(settings.max_payload_bytes)
+        # Keep storage retrieval independent from the transport batch.  The
+        # reader is still backpressured by ``ready`` below, so this never
+        # materializes a whole claim merely because a resident prefers 32 ROI
+        # wire frames.
+        read_window_items = max(max_items, int(getattr(settings, "storage_read_window_items", max_items)))
+        read_request_items = int(getattr(settings, "storage_read_request_items", 64))
+        read_request_bytes = int(getattr(settings, "storage_read_request_bytes", 8 * 1024 * 1024))
+        read_concurrency = int(getattr(settings, "storage_read_concurrency", 4))
         stopping = Event()
         def predict(batch: _PreparedRoiBatch) -> list[_EvidenceInput]:
             key = ":".join(f"{checkpoint_id}:{observation['id']}" for checkpoint_id, observation, *_ in batch)
@@ -339,7 +352,7 @@ class PresetMlEvidenceDispatchService:
                     yield str(unit["checkpoint_id"]), observation, self.evidence._descriptor(observation)
 
         def crops() -> Iterator[_PreparedRoi]:
-            for group in batched(pending(), max_items):
+            for group in batched(pending(), read_window_items):
                 descriptors = [StoredArray.from_dict(descriptor) for _, _, descriptor in group]
                 # Decode whichever chunk arrives first, but keep Oracle batches
                 # in source order so a retry constructs the same request IDs.
@@ -347,6 +360,9 @@ class PresetMlEvidenceDispatchService:
                 next_index = 0
                 with closing(read_arrays_prefetched(
                     self.evidence._store(), descriptors, trusted_metadata=True,
+                    request_max_items=read_request_items,
+                    request_max_bytes=read_request_bytes,
+                    max_concurrent_requests=read_concurrency,
                 )) as images:
                     for _ in group:
                         with measure_phase("ml_input.read_decode_crop"):
@@ -407,7 +423,13 @@ class PresetMlEvidenceDispatchService:
             finally:
                 publish(completed_reading)
 
-        capacity = prepared.max_concurrent_batches
+        # Oracle advertises usable aggregate resident credits.  Pelagia can
+        # lower that number for a constrained host but must not silently reduce
+        # it because the transport batch size happens to be small.
+        capacity = min(
+            prepared.max_concurrent_batches,
+            int(getattr(settings, "max_concurrent_batches", prepared.max_concurrent_batches)),
+        )
         with (
             ThreadPoolExecutor(max_workers=2, thread_name_prefix="pelagia-ml") as pipeline,
             ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="pelagia-oracle") as requests,

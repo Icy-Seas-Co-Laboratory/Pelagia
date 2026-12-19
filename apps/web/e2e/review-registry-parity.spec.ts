@@ -42,6 +42,13 @@ test('Review registry parity uses model sources and automatic evidence', async (
 	await expect(rail.getByRole('heading', { name: 'Taxonomy', exact: true })).toBeInViewport();
 	await expect(rail).not.toContainText('Alternative generations may describe the same targets');
 	await expect(page.getByLabel('Model evidence run', { exact: true })).toHaveCount(0);
+	await rail.getByRole('tab', { name: 'ML', exact: true }).click();
+	const coverage = rail.getByLabel('Evidence coverage', { exact: true });
+	await coverage.selectOption('with');
+	await expect(page.locator('.gallery-toolbar [role="status"]').first()).toHaveText('· 3 matching ROIs');
+	await expect(page.locator(`#observation-tile-${fixture!.roi_id}`)).toBeVisible();
+	await coverage.selectOption('any');
+	await rail.getByRole('tab', { name: 'Labels', exact: true }).click();
 	await search(page, fixture!.roi_id);
 	const inspector = page.getByRole('complementary', { name: 'Selected observation' });
 	const evidence = inspector.locator('.model-evidence');

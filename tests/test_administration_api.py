@@ -223,3 +223,26 @@ def test_project_storage_estimate_scopes_recorded_sizes_and_avoids_shared_totals
     assert usage["skerrykv"]["total_disk_used_bytes"] == 14
     assert usage["artifacts"]["available"] is True
     assert probes == [store]
+
+
+def test_admin_override_requires_global_role_and_exact_confirmation(postgres_repo):
+    anchor = postgres_repo.create_project("removal-auth-anchor")
+    project = postgres_repo.create_project("removal-auth-target", is_active=False)
+    admin = _authorization(postgres_repo, anchor, role="admin", is_admin=True)
+    local_admin = _authorization(postgres_repo, anchor, role="admin")
+    client = _client(postgres_repo)
+    path = f"/v2/administration/projects/{project['id']}/removal"
+    request = {"confirm_project_key": project["project_key"], "reason": "Requested deletion"}
+    assert client.post(path, headers=admin, json=request).status_code == 422
+    request["delete_without_archive"] = True
+    assert client.post(path, headers=local_admin, json=request).status_code == 403
+    wrong = client.post(path, headers=admin, json={**request, "confirm_project_key": anchor["project_key"]})
+    assert wrong.status_code == 409
+    start = client.post(path, headers=admin, json=request)
+    assert start.status_code == 202, start.text
+    assert start.json()["mode"] == "delete"
+    assert client.post(f"{path}/step", headers=local_admin).status_code == 403
+    step = client.post(f"{path}/step", headers=admin)
+    assert step.status_code == 200, step.text
+    assert step.json()["payload_phase"] == 1
+    assert client.get(path, headers=admin).json() == step.json()

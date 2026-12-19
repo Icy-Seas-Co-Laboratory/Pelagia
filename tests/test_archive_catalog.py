@@ -9,6 +9,7 @@ from Pelagia.storage.archive_catalog import (
     ArchiveCatalogIntegrityError,
     ArchiveCatalogSource,
     ArchiveCatalogUnavailable,
+    verify_sidecar,
     write_sidecar,
     rebuild_catalog,
 )
@@ -74,6 +75,20 @@ def test_sidecar_deduplicates_retry_entries(tmp_path):
     write_sidecar(sidecars / "one.sqlite", archive, [(record, "roi"), (record, "roi")])
     rebuild_catalog(tmp_path / "catalog.sqlite", [ArchiveCatalogSource(sidecars, "one.sqlite")])
     assert ArchiveCatalog(tmp_path / "catalog.sqlite").lookup(record) == [("roi", archive)]
+
+
+def test_verify_sidecar_returns_a_durable_coverage_summary(tmp_path):
+    archive, first, second = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    sidecar = write_sidecar(
+        tmp_path / "archive.sqlite", archive, [(first, "frame"), (second, "frames.asset_id")],
+    )
+
+    summary = verify_sidecar(sidecar, expected_archive_id=archive)
+
+    assert summary.archive_id == archive
+    assert summary.entry_count == 2
+    assert len(summary.entries_sha256) == 64
+    assert summary.file_sha256 == hashlib.sha256(sidecar.read_bytes()).hexdigest()
 
 
 def test_rebuild_checks_registry_sidecar_file_digest(tmp_path):

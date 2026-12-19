@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import copy
 import hashlib
 import io
 import json
@@ -21,8 +22,14 @@ from Pelagia.services.project_archive_snapshot import (
     _copy_payload_object,
     write_project_archive_snapshot,
 )
-from Pelagia.services.project_archive_verify import verify_project_snapshot
+from Pelagia.services.project_archive_restore import restore_project_archive_snapshot
+from Pelagia.services.project_archive_verify import (
+    rehearse_project_snapshot_restore,
+    verify_project_snapshot,
+    verify_project_snapshot_receipt,
+)
 from Pelagia.storage.archive_catalog import ArchiveCatalog
+from Pelagia.storage.postgres import PostgresRepository
 from test_postgres import postgres_repo  # noqa: F401
 
 
@@ -39,11 +46,21 @@ class _StreamingStore:
         yield io.BytesIO(self.payloads[key])
 
 
+class _WritableStreamingStore(_StreamingStore):
+    def put_stream(self, source, size: int) -> str:
+        payload = source.read()
+        assert len(payload) == size
+        key = hashlib.sha256(payload).hexdigest()
+        self.payloads[key] = payload
+        return key
+
+
 class _Context:
     def __init__(self, repository, root: Path, store: _StreamingStore | None = None):
         self.repository = repository
         self.config = repository.config
         self.config.artifacts.project_archive_root = root
+        self.config.file_browser.allowed_root_paths = [root.parent]
         self.store = store
 
     def kvstore_for_project(self, _project_id: str, *, initialize: bool = True):
@@ -54,7 +71,7 @@ class _Context:
         return self.store
 
 
-def _seed_project(repository, *, active: bool, payload_ref: str, legacy_ref: str) -> dict[str, str]:
+def _seed_project(repository, *, active: bool, payload_ref: str, legacy_ref: str, source_path: str = "/source/project.avi") -> dict[str, str]:
     project = repository.create_project(f"snapshot-{uuid4().hex}", is_active=active)
     run_id, asset_id, frame_id = str(uuid4()), str(uuid4()), str(uuid4())
     with repository.connect() as connection, connection.cursor() as cursor:
@@ -62,13 +79,14 @@ def _seed_project(repository, *, active: bool, payload_ref: str, legacy_ref: str
             f"""INSERT INTO {repository.schema}.runs
                 (id,project_id,run_key,instrument,source_path,source_type)
                 VALUES (%s,%s,%s,'fixture',%s,'video')""",
-            (run_id, project["id"], run_id, "/source/project.avi"),
+            (run_id, project["id"], run_id, source_path),
         )
         cursor.execute(
             f"""INSERT INTO {repository.schema}.raw_assets
                 (id,project_id,run_id,filename,path,kind,checksum,size_bytes)
                 VALUES (%s,%s,%s,'project.avi',%s,'video',%s,321)""",
-            (asset_id, project["id"], run_id, "/source/project.avi", "d" * 64),
+            (asset_id, project["id"], run_id, source_path,
+             _sha256(Path(source_path)) if Path(source_path).is_file() else "d" * 64),
         )
         cursor.execute(
             f"""INSERT INTO {repository.schema}.frames
@@ -97,6 +115,39 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def _seed_revision_cycles(repository, project_id: str) -> dict[str, str]:
+    preset, preset_revision = str(uuid4()), str(uuid4())
+    experiment, experiment_revision = str(uuid4()), str(uuid4())
+    with repository.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""INSERT INTO {repository.schema}.processing_presets
+                (id,project_id,name,created_by_username) VALUES (%s,%s,'restore preset','test')""",
+            (preset, project_id),
+        )
+        cursor.execute(
+            f"""INSERT INTO {repository.schema}.processing_preset_revisions
+                (id,preset_id,project_id,revision_number,pipeline_version,settings_schema_version,
+                 settings,config_hash,created_by_username)
+                VALUES (%s,%s,%s,1,'test','v1','{{}}'::jsonb,%s,'test')""",
+            (preset_revision, preset, project_id, "a" * 64),
+        )
+        cursor.execute(f"UPDATE {repository.schema}.processing_presets SET current_revision_id=%s WHERE id=%s", (preset_revision, preset))
+        cursor.execute(
+            f"""INSERT INTO {repository.schema}.explorer_experiments
+                (id,project_id,name,created_by_username) VALUES (%s,%s,'restore experiment','test')""",
+            (experiment, project_id),
+        )
+        cursor.execute(
+            f"""INSERT INTO {repository.schema}.explorer_experiment_revisions
+                (id,experiment_id,project_id,revision_number,definition,definition_hash,created_by_username)
+                VALUES (%s,%s,%s,1,'{{}}'::jsonb,%s,'test')""",
+            (experiment_revision, experiment, project_id, "b" * 64),
+        )
+        cursor.execute(f"UPDATE {repository.schema}.explorer_experiments SET current_revision_id=%s WHERE id=%s", (experiment_revision, experiment))
+        connection.commit()
+    return {"preset": preset, "preset_revision": preset_revision, "experiment": experiment, "experiment_revision": experiment_revision}
+
+
 def test_snapshot_streams_metadata_catalog_payloads_and_verifies(postgres_repo, tmp_path) -> None:
     payload = b"retained-project-payload"
     # Stored object identifiers are opaque: legacy stores may use BLAKE3 while
@@ -123,6 +174,14 @@ def test_snapshot_streams_metadata_catalog_payloads_and_verifies(postgres_repo, 
     assert verification["archive_id"] == archive_id
     assert verification["project_id"] == UUID(ids["project_id"])
     assert verification["artifact"] == directory / "manifest.json"
+    receipt = verify_project_snapshot_receipt(directory)
+    assert receipt.archive_id == archive_id
+    assert receipt.project_id == UUID(ids["project_id"])
+    assert receipt.as_dict()["detach_authorized"] is False
+    rehearsal = rehearse_project_snapshot_restore(directory)
+    assert rehearsal["restore_authorized"] is False
+    assert rehearsal["uuid_entry_count"] == verification["catalog_entry_count"]
+    assert rehearsal["table_rows"]["frames"] == 1
 
     context.config.artifacts.local_root = tmp_path / "state"
     assert register_project_snapshot(postgres_repo, directory) == archive_id
@@ -176,6 +235,8 @@ def test_snapshot_streams_metadata_catalog_payloads_and_verifies(postgres_repo, 
     assert (ids["asset_id"], "asset") in entries
     assert (ids["run_id"], "acquisition_run") in entries
     assert (ids["frame_id"], "frame") in entries
+    assert (ids["asset_id"], "frames.asset_id") in entries
+    assert (ids["run_id"], "frames.run_id") in entries
 
     dependencies = [
         json.loads(line)
@@ -222,6 +283,93 @@ def test_snapshot_requires_inactive_idle_project(postgres_repo, tmp_path) -> Non
         connection.commit()
     with pytest.raises(RuntimeError, match="claimed project submissions"):
         write_project_archive_snapshot(context, ids["project_id"])
+
+
+def test_snapshot_restores_into_an_independent_postgres_schema(postgres_repo, tmp_path) -> None:
+    from Pelagia.services.project_archive_locations import record_project_archive_restore
+    from Pelagia.storage.project_purge import freeze_project_for_archive, start_project_removal, step_project_removal
+
+    payload = b"isolated-archive-payload"
+    payload_key = hashlib.sha256(payload).hexdigest()
+    source_path = tmp_path / "project.avi"
+    source_path.write_bytes(b"x" * 321)
+    ids = _seed_project(
+        postgres_repo, active=False, payload_ref=payload_key, legacy_ref=payload_key,
+        source_path=str(source_path),
+    )
+    cycles = _seed_revision_cycles(postgres_repo, ids["project_id"])
+    project_id = UUID(ids["project_id"])
+    project_key = postgres_repo.get_project(project_id)["project_key"]
+    fence = freeze_project_for_archive(postgres_repo, project_id, expected_key=project_key)
+    result = write_project_archive_snapshot(
+        _Context(postgres_repo, tmp_path / "archives", _StreamingStore({payload_key: payload})),
+        ids["project_id"], include_payloads=True, archive_fence_id=fence["id"],
+    )
+    archive_path = Path(result["path"])
+    manifest = json.loads((archive_path / "manifest.json").read_text())
+    assert manifest["external_dependencies"]["complete"] is True
+    assert manifest["restore_supported"] is True
+    dependencies = [
+        json.loads(line)
+        for line in (archive_path / manifest["external_dependencies"]["ledger_path"]).read_text().splitlines()
+    ]
+    assert dependencies and all(item["bundled"] and item["sha256"] == hashlib.sha256(source_path.read_bytes()).hexdigest() for item in dependencies)
+    archive_id = register_project_snapshot(postgres_repo, archive_path)
+    target_config = copy.deepcopy(postgres_repo.config)
+    target_config.database.schema_name = f"pelagia_restore_{uuid4().hex}"
+    target = PostgresRepository(target_config)
+    destination = _WritableStreamingStore({})
+    try:
+        target.initialize_schema()
+        receipt = restore_project_archive_snapshot(
+            target, destination, Path(result["path"]),
+            source_identity="source-db/project-store", target_identity="target-db/project-store",
+        )
+        assert receipt.project_id == UUID(ids["project_id"])
+        with target.connect() as connection:
+            row = connection.execute(
+                f"SELECT id FROM {target.schema}.projects WHERE id=%s", (ids["project_id"],),
+            ).fetchone()
+        assert row["id"] == UUID(ids["project_id"])
+        assert destination.payloads[payload_key] == payload
+        with target.connect() as connection:
+            restored_preset = connection.execute(
+                f"SELECT current_revision_id FROM {target.schema}.processing_presets WHERE id=%s",
+                (cycles["preset"],),
+            ).fetchone()
+            restored_experiment = connection.execute(
+                f"SELECT current_revision_id FROM {target.schema}.explorer_experiments WHERE id=%s",
+                (cycles["experiment"],),
+            ).fetchone()
+        assert restored_preset["current_revision_id"] == UUID(cycles["preset_revision"])
+        assert restored_experiment["current_revision_id"] == UUID(cycles["experiment_revision"])
+        record_project_archive_restore(postgres_repo, receipt)
+        manifest_path = archive_path / "manifest.json"
+        offline_manifest = archive_path / "manifest.offline"
+        manifest_path.rename(offline_manifest)
+        with pytest.raises(ValueError, match="no longer accessible"):
+            start_project_removal(
+                postgres_repo, project_id, expected_key=project_key,
+                actor_id="test-admin", reason="Archive temporarily unavailable", archive_id=archive_id,
+            )
+        offline_manifest.rename(manifest_path)
+        operation = start_project_removal(
+            postgres_repo, project_id, expected_key=project_key,
+            actor_id="test-admin", reason="Verified restore", archive_id=archive_id,
+        )
+        while operation["status"] != "complete":
+            operation = step_project_removal(postgres_repo, project_id, batch_size=10)
+        assert operation["deleted_rows"]["frames"] == 1
+        assert postgres_repo.get_project(project_id)["project_key"] == project_key
+        assert target.get_asset(ids["asset_id"], project_id=ids["project_id"]) is not None
+        assert ArchiveCatalog(catalog_directory(postgres_repo.config) / "locations.sqlite").lookup(
+            UUID(ids["asset_id"]),
+        )
+    finally:
+        with target.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(f"DROP SCHEMA IF EXISTS {target.schema} CASCADE")
+            connection.commit()
+        target.close()
 
 
 def test_snapshot_refuses_unknown_ownership_and_existing_destination(postgres_repo, tmp_path) -> None:

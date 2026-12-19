@@ -632,6 +632,11 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0081_ml_checkpoint_lookup_statistics",
             "0082_preset_ml_claim_results",
             "0083_preset_ml_compact_evidence",
+            "0084_project_removal",
+            "0085_project_archive_restore_receipts",
+            "0086_processing_recipe_product_pairs",
+            "0087_historical_ml_evidence_archives",
+            "0088_recipe_observation_descriptor_compaction",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered
@@ -1551,6 +1556,33 @@ def test_postgres_atomically_commits_oracle_ledger_and_evidence(postgres_repo, m
             evidence = cursor.fetchone()
             assert evidence["count"] == 1
             assert evidence["predicted_class_index"] == 0
+
+    from Pelagia.storage.preset_ml_result_spool import restore_raw_results
+    from Pelagia.storage.project_evidence_compaction import HistoricalClassificationEvidenceCompactor
+
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""UPDATE {postgres_repo.schema}.classification_evidence
+            SET oracle_result = oracle_result || jsonb_build_object('output', jsonb_build_object('score', 0.25))
+            WHERE project_id = %s AND inference_run_id = %s
+            RETURNING id, oracle_result, probabilities, evidence_packet""",
+            (project_id, inference_run_id),
+        )
+        original = cursor.fetchone()
+        connection.commit()
+
+    compactor = HistoricalClassificationEvidenceCompactor(postgres_repo)
+    assert compactor.compact_batch(project_id=project_id, limit=1).compacted_rows == 1
+    assert compactor.compact_batch(project_id=project_id, limit=1).compacted_rows == 0
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""SELECT id, oracle_result, probabilities, evidence_packet
+            FROM {postgres_repo.schema}.classification_evidence WHERE id = %s""",
+            (original["id"],),
+        )
+        archived = cursor.fetchone()
+        restore_raw_results(cursor, postgres_repo.schema, project_id, [archived])
+    assert archived == original
 
 
 def test_postgres_export_artifacts_are_project_scoped_and_attach_jobs(postgres_repo):

@@ -218,6 +218,15 @@ class OracleConfig:
     read_timeout_seconds: float = 120.0
     max_items_per_request: int = 1024
     max_payload_bytes: int = 32 * 1024 * 1024
+    # Reading and decoding ROI payloads is deliberately governed separately
+    # from the wire request limit.  Small transport batches must not turn into
+    # equally-small SkerryKV reads.
+    storage_read_window_items: int = 1024
+    storage_read_request_items: int = 256
+    storage_read_request_bytes: int = 32 * 1024 * 1024
+    storage_read_concurrency: int = 4
+    # This caps aggregate resident credits reported by Oracle, not GPU workers.
+    max_concurrent_batches: int = 8
     max_output_bytes_per_item: int = 32 * 1024 * 1024
     packed_classification_responses: bool = True
     retry_attempts: int = 2
@@ -233,6 +242,16 @@ class OracleConfig:
             raise ValueError("oracle.max_rois_per_ml_claim must be positive.")
         if not 0 <= self.max_checkpoints_per_ml_claim <= 256:
             raise ValueError("oracle.max_checkpoints_per_ml_claim must be 0 through 256.")
+        if self.storage_read_window_items < 1:
+            raise ValueError("oracle.storage_read_window_items must be positive.")
+        if self.storage_read_request_items < 1:
+            raise ValueError("oracle.storage_read_request_items must be positive.")
+        if self.storage_read_request_bytes < 1:
+            raise ValueError("oracle.storage_read_request_bytes must be positive.")
+        if not 1 <= self.storage_read_concurrency <= 4:
+            raise ValueError("oracle.storage_read_concurrency must be 1 through 4.")
+        if self.max_concurrent_batches < 1:
+            raise ValueError("oracle.max_concurrent_batches must be positive.")
 
 
 @dataclass(slots=True)
@@ -762,6 +781,11 @@ def _apply_env_overrides(settings: dict[str, Any]) -> None:
     _set_from_env(settings, "oracle", "connect_timeout_seconds", "PELAGIA_ORACLE_CONNECT_TIMEOUT_SECONDS", float)
     _set_from_env(settings, "oracle", "read_timeout_seconds", "PELAGIA_ORACLE_READ_TIMEOUT_SECONDS", float)
     _set_from_env(settings, "oracle", "max_items_per_request", "PELAGIA_ORACLE_MAX_ITEMS_PER_REQUEST", int)
+    _set_from_env(settings, "oracle", "storage_read_window_items", "PELAGIA_ORACLE_STORAGE_READ_WINDOW_ITEMS", int)
+    _set_from_env(settings, "oracle", "storage_read_request_items", "PELAGIA_ORACLE_STORAGE_READ_REQUEST_ITEMS", int)
+    _set_from_env(settings, "oracle", "storage_read_request_bytes", "PELAGIA_ORACLE_STORAGE_READ_REQUEST_BYTES", int)
+    _set_from_env(settings, "oracle", "storage_read_concurrency", "PELAGIA_ORACLE_STORAGE_READ_CONCURRENCY", int)
+    _set_from_env(settings, "oracle", "max_concurrent_batches", "PELAGIA_ORACLE_MAX_CONCURRENT_BATCHES", int)
     _set_from_env(settings, "administration", "state_directory", "PELAGIA_ADMIN_STATE_DIRECTORY")
     _set_from_env(settings, "administration", "worker_control_enabled", "PELAGIA_ADMIN_WORKER_CONTROL_ENABLED", _env_bool)
     _set_from_env(settings, "administration", "worker_limit", "PELAGIA_ADMIN_WORKER_LIMIT", int)
@@ -1004,6 +1028,7 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
     filter_defaults = RoiFilterProcessingConfig()
     recording_defaults = RoiRecordingProcessingConfig()
     skerry_defaults = SkerryKVConfig()
+    oracle_defaults = OracleConfig()
 
     return CoreConfig(
         database=DatabaseConfig(
@@ -1122,6 +1147,21 @@ def _config_from_mapping(settings: dict[str, Any]) -> CoreConfig:
             read_timeout_seconds=float(oracle.get("read_timeout_seconds", OracleConfig.read_timeout_seconds)),
             max_items_per_request=int(oracle.get("max_items_per_request", OracleConfig.max_items_per_request)),
             max_payload_bytes=int(oracle.get("max_payload_bytes", OracleConfig.max_payload_bytes)),
+            storage_read_window_items=int(oracle.get(
+                "storage_read_window_items", oracle_defaults.storage_read_window_items,
+            )),
+            storage_read_request_items=int(oracle.get(
+                "storage_read_request_items", oracle_defaults.storage_read_request_items,
+            )),
+            storage_read_request_bytes=int(oracle.get(
+                "storage_read_request_bytes", oracle_defaults.storage_read_request_bytes,
+            )),
+            storage_read_concurrency=int(oracle.get(
+                "storage_read_concurrency", oracle_defaults.storage_read_concurrency,
+            )),
+            max_concurrent_batches=int(oracle.get(
+                "max_concurrent_batches", oracle_defaults.max_concurrent_batches,
+            )),
             max_output_bytes_per_item=int(oracle.get("max_output_bytes_per_item", OracleConfig.max_output_bytes_per_item)),
             packed_classification_responses=bool(oracle.get(
                 "packed_classification_responses", OracleConfig.packed_classification_responses,

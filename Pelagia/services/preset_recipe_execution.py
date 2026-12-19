@@ -766,7 +766,7 @@ def execute_registered_recipe(
                 decoded_digest = hashlib.sha256(memoryview(image)).hexdigest()
                 decoder = _input_decoder(prefix_checkpoint)
                 prior = products_repo.get_for_job_unit(
-                    str(job["id"]), f"source-frame:{index}", project_id=project_id
+                    str(job["id"]), f"source-frame:{index}", project_id=project_id, include_products=False,
                 )
                 frame_message = (
                     f"Checking saved results for frame {index + 1}"
@@ -883,8 +883,7 @@ def execute_registered_recipe(
                     item["product_key"]: item for item in (prefix_checkpoint or {}).get("products", [])
                     if item["product_key"] == "preprocessed" or (
                         reuse["through_stage"] == "segmentation" and (
-                            item["product_key"] in {"threshold_mask", "augmented_mask"}
-                            or item["product_key"].startswith("candidate/")
+                            item["product_key"].startswith("candidate/")
                         )
                     )
                 } if reuse else {}
@@ -991,6 +990,7 @@ def execute_registered_recipe(
                     storage_policy=policy.as_dict(),
                     products=products,
                     result_metadata=metadata,
+                    include_products=False,
                 )
                 projected = review_projection.project_checkpoint(
                     project_id=project_id, checkpoint_id=saved["id"],

@@ -8,6 +8,8 @@ import json
 from typing import Any, Sequence
 from uuid import UUID
 
+from psycopg.errors import QueryCanceled
+
 from ..domain import AssetKind, DEFAULT_COLLECTION, normalize_collections
 from ..utils.serialization import json_ready
 from .postgres import PostgresRepository
@@ -87,6 +89,154 @@ class DashboardRepository:
                 (project_id,),
             ).fetchone()
         return int(row["total"])
+
+    def overview_backlog(
+        self,
+        *,
+        project_id: str,
+        ml_window_seconds: int = 300,
+        include_processing_throughput: bool = True,
+    ) -> dict[str, Any]:
+        """Return the durable work that is intentionally absent from job pages.
+
+        A versioned population freezes every selected asset up front but only
+        materializes a bounded number of child jobs.  Counting only
+        ``processing_jobs`` therefore makes a large submission look nearly
+        complete when it has merely reached its materialization window.  Keep
+        that population backlog separate from the job queue; the two values
+        have different units and must never be summed in the UI.
+
+        ML throughput is measured from committed handoff units, not requests
+        sent to Oracle.  That makes the rate durable and avoids claiming work
+        which has not yet been published to Pelagia.
+        """
+        project = _uuid(project_id, name="project_id")
+        window = min(max(30, int(ml_window_seconds)), 3_600)
+        with self.repository.connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    WITH active_populations AS (
+                        SELECT id
+                        FROM {self.repository.schema}.processing_submissions
+                        WHERE project_id = %s
+                          AND kind = 'versioned_population'
+                          AND status IN ('accepted', 'planning', 'processing')
+                    ), population AS (
+                        SELECT
+                            COUNT(*) FILTER (WHERE member.state = 'pending')::bigint
+                                AS unmaterialized_assets,
+                            COUNT(*) FILTER (WHERE member.state = 'planned')::bigint
+                                AS planned_assets,
+                            COUNT(*) FILTER (WHERE member.state = 'blocked')::bigint
+                                AS blocked_assets
+                        FROM {self.repository.schema}.processing_population_assets member
+                        JOIN active_populations population
+                          ON population.id = member.submission_id
+                    ), submissions AS (
+                        SELECT COUNT(*)::bigint AS planning_submissions
+                        FROM {self.repository.schema}.processing_submissions submission
+                        WHERE submission.project_id = %s
+                          AND submission.status IN ('accepted', 'planning')
+                          AND COALESCE(
+                              submission.progress->>'more_jobs_being_prepared', 'false'
+                          ) = 'true'
+                    ), dispatches AS (
+                        SELECT COUNT(*)::bigint AS deferred_successor_dispatches
+                        FROM {self.repository.schema}.processing_job_dispatches
+                        WHERE project_id = %s AND status = 'pending'
+                    ), active_submission_units AS (
+                        SELECT COUNT(*)::bigint AS active_submission_units
+                        FROM {self.repository.schema}.processing_submission_units unit
+                        JOIN {self.repository.schema}.processing_jobs job ON job.id = unit.job_id
+                        WHERE unit.project_id = %s
+                          AND unit.released_at IS NULL
+                          AND job.status IN ('queued', 'leased', 'working', 'paused')
+                    )
+                    SELECT population.unmaterialized_assets, population.planned_assets,
+                           population.blocked_assets, submissions.planning_submissions,
+                           dispatches.deferred_successor_dispatches,
+                           active_submission_units.active_submission_units
+                    FROM population CROSS JOIN submissions CROSS JOIN dispatches
+                    CROSS JOIN active_submission_units
+                    """,
+                    (project, project, project, project),
+                )
+                row = cursor.fetchone() or {}
+        processing_frames = None
+        ml_rois = None
+        if include_processing_throughput:
+            try:
+                with self.repository.connect() as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT set_config('statement_timeout', '1200', true)")
+                        cursor.execute(
+                            f"""
+                            WITH recent_jobs AS MATERIALIZED (
+                                SELECT id, project_id
+                                FROM {self.repository.schema}.processing_jobs
+                                WHERE project_id = %s AND archived_at IS NULL
+                                  AND updated_at >= NOW() - (%s * INTERVAL '1 second')
+                            )
+                            SELECT COALESCE(SUM(frames.count), 0)::bigint AS committed_frames
+                            FROM recent_jobs job
+                            CROSS JOIN LATERAL (
+                                SELECT COUNT(DISTINCT checkpoint.frame_id)::bigint AS count
+                                FROM {self.repository.schema}.processing_recipe_checkpoints checkpoint
+                                WHERE checkpoint.project_id = job.project_id
+                                  AND checkpoint.job_id = job.id
+                                  AND checkpoint.completed_at >= NOW() - (%s * INTERVAL '1 second')
+                                OFFSET 0
+                            ) frames
+                            """,
+                            (project, window, window),
+                        )
+                        processing_frames = int((cursor.fetchone() or {}).get("committed_frames") or 0)
+            except QueryCanceled:
+                # Optional rate telemetry is bounded independently from the
+                # durable queue/backlog response.
+                processing_frames = None
+        try:
+            with self.repository.connect() as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT set_config('statement_timeout', '1200', true)")
+                    cursor.execute(
+                        f"""
+                        WITH recent_handoffs AS MATERIALIZED (
+                            SELECT id, project_id
+                            FROM {self.repository.schema}.preset_ml_handoffs
+                            WHERE project_id = %s
+                              AND updated_at >= NOW() - (%s * INTERVAL '1 second')
+                        )
+                        SELECT COALESCE(SUM(observations.count), 0)::bigint AS committed_rois
+                        FROM recent_handoffs handoff
+                        CROSS JOIN LATERAL (
+                            SELECT COALESCE(SUM(unit.observation_count), 0)::bigint AS count
+                            FROM {self.repository.schema}.preset_ml_handoff_units unit
+                            WHERE unit.project_id = handoff.project_id
+                              AND unit.handoff_id = handoff.id
+                              AND unit.status = 'complete'
+                              AND unit.completed_at >= NOW() - (%s * INTERVAL '1 second')
+                            OFFSET 0
+                        ) observations
+                        """,
+                        (project, window, window),
+                    )
+                    ml_rois = int((cursor.fetchone() or {}).get("committed_rois") or 0)
+        except QueryCanceled:
+            # Preserve any processing sample: ML has its own bounded query.
+            ml_rois = None
+        return {
+            "assets_awaiting_planning": int(row.get("unmaterialized_assets") or 0),
+            "planned_assets": int(row.get("planned_assets") or 0),
+            "blocked_assets": int(row.get("blocked_assets") or 0),
+            "planning_submissions": int(row.get("planning_submissions") or 0),
+            "deferred_successor_dispatches": int(row.get("deferred_successor_dispatches") or 0),
+            "active_submission_units": int(row.get("active_submission_units") or 0),
+            "processing_committed_frames": processing_frames,
+            "ml_committed_rois": ml_rois,
+            "ml_window_seconds": window,
+        }
 
     def list_activities(
         self,

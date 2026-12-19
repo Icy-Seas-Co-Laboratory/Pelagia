@@ -26,7 +26,7 @@ except ImportError:  # Older deployed contract packages support JSON PCA only.
 
 from ..config import OracleConfig
 from .detection_refinement import RoiRefinementInput, RoiRefinementPrediction
-from .timing import measure_phase
+from .timing import measure_phase, record_phase_duration
 
 
 NPZ_MEDIA_TYPE = "application/vnd.oracle-builder.inference.v2+npz"
@@ -474,6 +474,16 @@ class OracleInferenceClient:
                     content=body,
                     headers={"Content-Type": NPZ_MEDIA_TYPE, "X-Artifact-Fingerprint": fingerprint},
                 )
+            for entry in response.headers.get("Server-Timing", "").split(","):
+                metric, delimiter, duration = entry.strip().partition(";dur=")
+                if not delimiter or metric not in {"oracle_dispatch", "oracle_worker_round_trip", "oracle_worker"}:
+                    continue
+                try:
+                    elapsed = float(duration)
+                except ValueError:
+                    continue
+                if 0 <= elapsed <= 1_000_000:
+                    record_phase_duration(f"oracle_resident.{metric.removeprefix('oracle_')}", elapsed)
             with measure_phase("oracle_transport.response_decode"):
                 try:
                     result_set = decode_v2_inference_result_set(
@@ -507,6 +517,13 @@ class OracleInferenceClient:
                 "resident_batch_item_count", "resident_batch_request_count",
                 "resident_scheduling", "batch_diagnostics",
             ) if key in parameters}
+            diagnostics = batch_parameters.get("batch_diagnostics")
+            phase_times = diagnostics.get("phase_timings_ms") if isinstance(diagnostics, dict) else None
+            if isinstance(phase_times, dict):
+                for phase in ("prepare", "model", "evidence", "gpu_queue", "postprocess_queue"):
+                    elapsed = phase_times.get(phase)
+                    if type(elapsed) in {int, float} and 0 <= elapsed <= 1_000_000:
+                        record_phase_duration(f"oracle_resident.{phase}", elapsed)
             catalogs = result_set.get("classification_class_catalogs") or {}
             for item in selected:
                 row = indexed[item.item_id]

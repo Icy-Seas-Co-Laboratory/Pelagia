@@ -98,6 +98,14 @@ connect_timeout_seconds = 5
 read_timeout_seconds = 120
 max_items_per_request = 1024
 max_payload_bytes = 33554432
+# Storage is prefetched independently of the wire frame size.  These are
+# bounded SkerryKV reads, not decoded-image residency limits.
+storage_read_window_items = 1024
+storage_read_request_items = 256
+storage_read_request_bytes = 33554432
+storage_read_concurrency = 4 # SkerryKV's bounded reader permits 1–4
+# Cap aggregate compatible resident credits advertised by Oracle Builder.
+max_concurrent_batches = 8
 max_output_bytes_per_item = 33554432
 packed_classification_responses = true
 retry_attempts = 2
@@ -108,6 +116,40 @@ that size. Pelagia first warms the pinned model and uses Oracle Builder's
 OOM-resolved effective batch limit, then further splits frames at the unchanged
 32 MiB encoded-input boundary. Per-item output limits remain independently
 enforced.
+
+## Resident assay fixture
+
+Export a representative request from the same retained ROI, crop, and feature
+preparation path used by production ML evidence.  This operation reads frozen
+project data only: it neither creates an inference run nor calls prediction.
+
+```bash
+pelagia export-oracle-assay-fixture \
+  --project-key PROJECT --checkpoint-id CHECKPOINT_UUID --checkpoint-id ANOTHER_CHECKPOINT_UUID \
+  --model-ref ARTIFACT_UUID \
+  --items 1024 --output /tmp/roi-request.npz
+```
+
+Repeat `--checkpoint-id` to include ROIs from multiple frames. The export cap
+is 1,024 distinct ROIs. Use a fixture with at least as many ROIs as the largest
+tested batch size.
+
+On the Oracle Builder worker host, run the assay on an idle GPU with the
+extracted sealed artifact used to create the fixture:
+
+```bash
+oracle-inference-assay --gpu GPU_UUID --artifact /path/to/sealed-artifact \
+  --request /tmp/roi-request.npz --workers 1,2,4 --cores 4,8 \
+  --batch-sizes 32,64,128 --in-flight 4,8 --repeats 2
+```
+
+An Oracle image without the CLI launcher can run the same assay with
+`python -m oracle_builder.inference.assay`. The recommendation includes model
+and device identity, per-process CPU affinity, a VRAM cap, a batch size, and
+concurrent request credits. Apply the layout on each physical GPU through
+Oracle Builder's worker profiles. Reassay when the model, GPU family, or
+available CPU budget changes. Measure committed Pelagia ROIs per second
+afterward to include storage, transport, and database work.
 
 Classification requests can negotiate the V2 `packed_f32_v1` response. Packed
 responses transmit probability, embedding, logit, and prototype vectors as

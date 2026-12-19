@@ -115,7 +115,13 @@ class ScientificSelectionRepository:
                   'roi_payload_ref',rois.roi_payload_ref,
                   'mask_payload_ref',rois.mask_payload_ref,
                   'candidate_mask_payload_ref',coalesce(imported_candidate.payload_ref,local_candidate.mask_payload_ref),
-                  'recipe_product_descriptors',coalesce(rois.metadata->'recipe_product_descriptors','{{}}'::jsonb))
+                  'recipe_product_descriptors',coalesce(
+                    rois.metadata->'recipe_product_descriptors',
+                    CASE WHEN recipe_roi.id IS NOT NULL AND recipe_mask.id IS NOT NULL
+                              AND recipe_roi.checkpoint_id=recipe_mask.checkpoint_id
+                              AND recipe_roi.checkpoint_id::text=rois.metadata->>'recipe_checkpoint_id'
+                         THEN jsonb_build_object('roi',recipe_roi.descriptor,'mask',recipe_mask.descriptor)
+                         ELSE '{{}}'::jsonb END))
             FROM {self.repository.schema}.versioned_refined_rois rois
             LEFT JOIN {self.repository.schema}.roi_interchange_items imported
               ON imported.observation_id=rois.id AND imported.project_id=rois.project_id
@@ -127,6 +133,18 @@ class ScientificSelectionRepository:
               ON local_candidate.generation_id=rois.generation_id
              AND local_candidate.project_id=rois.project_id
              AND local_candidate.candidate_id=rois.input_candidate_id
+            LEFT JOIN {self.repository.schema}.processing_recipe_products recipe_roi
+              ON recipe_roi.project_id=rois.project_id
+             AND recipe_roi.id=CASE
+               WHEN rois.metadata #>> '{{recipe_product_ids,roi}}' ~*
+                    '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$'
+               THEN (rois.metadata #>> '{{recipe_product_ids,roi}}')::uuid END
+            LEFT JOIN {self.repository.schema}.processing_recipe_products recipe_mask
+              ON recipe_mask.project_id=rois.project_id
+             AND recipe_mask.id=CASE
+               WHEN rois.metadata #>> '{{recipe_product_ids,mask}}' ~*
+                    '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$'
+               THEN (rois.metadata #>> '{{recipe_product_ids,mask}}')::uuid END
             WHERE member.selection_id=%s AND member.project_id=%s
               AND rois.id=member.observation_id AND rois.project_id=member.project_id""", (selection_id, project_id))
         cursor.execute(f"""INSERT INTO {self.repository.schema}.scientific_selection_source_extension_records

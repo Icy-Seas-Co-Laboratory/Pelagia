@@ -457,7 +457,10 @@ class SkerryKVStore:
                 self._prefetch_inflight_bytes += reservation
             try:
                 with self._prefetch_read_slots, closing(
-                    self._read_objects(batch, retain=True, unordered=True)
+                    self._read_objects(
+                        batch, retain=True, unordered=True,
+                        max_items=request_max_items, max_bytes=request_max_bytes,
+                    )
                 ) as results:
                     if cancelled.is_set():
                         return
@@ -499,11 +502,12 @@ class SkerryKVStore:
 
     def _read_objects(
         self, objects: Iterable[tuple[str, int | None]], *, retain: bool, allow_size_mismatch: bool = False,
-        unordered: bool = False,
+        unordered: bool = False, max_items: int | None = None,
+        max_bytes: int | None = None,
     ) -> Iterator[int | bytes | None | tuple[int, bytes | None]]:
         batch_supported = True
         offset = 0
-        for batch in self._read_batches(objects):
+        for batch in self._read_batches(objects, max_items=max_items, max_bytes=max_bytes):
             start = offset
             offset += len(batch)
             first_size = batch[0][1]

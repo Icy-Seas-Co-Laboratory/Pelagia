@@ -98,12 +98,47 @@ class DashboardQueueOverview(BaseModel):
     recent_failures: list[DashboardQueueAttentionJob]
 
 
+class DashboardMaterializedBacklog(BaseModel):
+    queued: int
+    leased: int
+    working: int
+    paused: int
+    active: int
+
+
+class DashboardBacklog(BaseModel):
+    """Durable, unit-preserving work waiting outside the visible job page."""
+
+    materialized_jobs: DashboardMaterializedBacklog
+    assets_awaiting_planning: int
+    planned_assets: int
+    blocked_assets: int
+    planning_submissions: int
+    deferred_successor_dispatches: int
+    active_submission_units: int
+
+
+class DashboardThroughputRate(BaseModel):
+    unit: Literal["frames", "rois"]
+    units_per_second: float | None
+    method: str | None = None
+    window_seconds: int | None = None
+    committed_units: int | None = None
+
+
+class DashboardThroughput(BaseModel):
+    processing: DashboardThroughputRate
+    ml: DashboardThroughputRate
+
+
 class DashboardOverview(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     as_of: datetime
     health: dict[str, Any]
     workers: dict[str, Any]
+    backlog: DashboardBacklog
+    throughput: DashboardThroughput
     queue: DashboardQueueOverview
 
 

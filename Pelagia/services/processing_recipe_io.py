@@ -317,10 +317,16 @@ def _stage_products(
     origin = result.effective_preprocessing.get("origin_in_source_pixels")
     stage_metadata = {"stage": "preprocessing", "origin_in_source_pixels": origin}
     add("preprocessed", "preprocessed_frame", result.preprocessed, "frame", stage_metadata)
-    if result.threshold_mask is not None:
-        add("threshold_mask", "threshold_mask", result.threshold_mask, "mask", {"stage": "segmentation", "origin_in_source_pixels": origin})
-    if result.augmented_mask is not None:
-        add("augmented_mask", "augmented_mask", result.augmented_mask, "mask", {"stage": "segmentation", "origin_in_source_pixels": origin})
+    # Full-frame segmentation masks are preview intermediates.  New durable
+    # checkpoints retain candidate ROI image/mask pairs instead, which are the
+    # only segmentation outputs needed to resume refinement.  Legacy frozen
+    # policies retain these rows so a retry of an older manifest preserves its
+    # original publication contract.
+    if policy.retains_full_frame_masks:
+        if result.threshold_mask is not None:
+            add("threshold_mask", "threshold_mask", result.threshold_mask, "mask", {"stage": "segmentation", "origin_in_source_pixels": origin})
+        if result.augmented_mask is not None:
+            add("augmented_mask", "augmented_mask", result.augmented_mask, "mask", {"stage": "segmentation", "origin_in_source_pixels": origin})
     for candidate in result.candidates:
         key = f"candidate/{candidate.roi_index}"
         geometry = _candidate_metadata(candidate)

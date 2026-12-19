@@ -54,8 +54,11 @@ def load_checkpoint_prefix(
             stage_counts=dict(metadata.get("counts") or {}),
             stages_run=["preprocessing"],
         )
-    threshold = _array(context, project_id, products.get("threshold_mask"), "threshold_mask")
-    augmented = _array(context, project_id, products.get("augmented_mask"), "augmented_mask")
+    # Full-frame masks were retained by legacy checkpoints but are not inputs
+    # to refinement.  Treat them as optional so ROI-only v2 checkpoints can
+    # be reused without reconstructing a whole-frame preview intermediate.
+    threshold = _optional_array(context, project_id, products.get("threshold_mask"), "threshold_mask")
+    augmented = _optional_array(context, project_id, products.get("augmented_mask"), "augmented_mask")
     candidates = _candidates(context, project_id, products, checkpoint)
     result = InMemoryRecipeResult(
         source=source, preprocessed=preprocessed,
@@ -80,8 +83,6 @@ def product_keys_for_stage(stage: Literal["preprocessing", "segmentation", "roi_
     """
     keys = {"preprocessed"}
     if stage in {"segmentation", "roi_refinement"}:
-        keys.update({"threshold_mask", "augmented_mask"})
-    if stage in {"segmentation", "roi_refinement"}:
         keys.update(key for key in products if key.startswith("candidate/"))
     return keys
 
@@ -97,6 +98,12 @@ def _array(context: Any, project_id: str, product: Mapping[str, Any] | None, nam
         return read_array(store, StoredArray.from_dict(dict(product["descriptor"])), trusted_metadata=True)
     except Exception as exc:
         raise RecipeStageInputError(f"Reusable {name} payload is unavailable or invalid: {exc}") from exc
+
+
+def _optional_array(
+    context: Any, project_id: str, product: Mapping[str, Any] | None, name: str,
+) -> np.ndarray | None:
+    return None if product is None else _array(context, project_id, product, name)
 
 
 def _source_array(context: Any, project_id: str, checkpoint: Mapping[str, Any]) -> np.ndarray:

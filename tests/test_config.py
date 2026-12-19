@@ -169,6 +169,11 @@ def test_core_config_loads_packaged_defaults_without_local_config():
     assert config.oracle.default_mask_model == ""
     assert config.oracle.max_items_per_request == 1024
     assert config.oracle.max_payload_bytes == 32 * 1024 * 1024
+    assert config.oracle.storage_read_window_items == 1024
+    assert config.oracle.storage_read_request_items == 256
+    assert config.oracle.storage_read_request_bytes == 32 * 1024 * 1024
+    assert config.oracle.storage_read_concurrency == 4
+    assert config.oracle.max_concurrent_batches == 8
     assert config.oracle.max_output_bytes_per_item == 32 * 1024 * 1024
     assert config.oracle.retry_attempts == 2
     assert config.artifacts.local_root.as_posix() == ".pelagia"

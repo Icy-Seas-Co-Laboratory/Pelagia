@@ -41,6 +41,17 @@ _FORMATS_BY_ENCODING = {
     "zstd": "zstd_ndarray_c_order",
 }
 
+# Product retention is part of a checkpoint's durable contract, rather than a
+# display/storage preference.  Keep the legacy profile available when reading
+# old frozen manifests so a retry never silently changes the product set that
+# contributed to a published checkpoint fingerprint.
+LEGACY_FULL_FRAME_MASK_RETENTION = "full_frame_masks_v1"
+ROI_PRODUCT_RETENTION = "roi_products_v2"
+_RETENTION_PROFILES = frozenset({
+    LEGACY_FULL_FRAME_MASK_RETENTION,
+    ROI_PRODUCT_RETENTION,
+})
+
 
 class BlobStore(Protocol):
     def put_store(self, payload: bytes) -> str: ...
@@ -182,6 +193,7 @@ class ProjectArrayStoragePolicy:
     mask: ArrayEncoding
     auxiliary: ArrayEncoding
     packed_roi: bool = False
+    recipe_product_retention: str = LEGACY_FULL_FRAME_MASK_RETENTION
 
     @classmethod
     def from_context(
@@ -223,6 +235,7 @@ class ProjectArrayStoragePolicy:
             mask=ArrayEncoding(settings.mask_encoding),
             auxiliary=ArrayEncoding("zstd"),
             packed_roi=True,
+            recipe_product_retention=ROI_PRODUCT_RETENTION,
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -238,6 +251,11 @@ class ProjectArrayStoragePolicy:
         }
         if self.packed_roi:
             result["packed_roi"] = True
+        # Do not retrofit a field into legacy frozen policy documents.  Some
+        # callers compare that exact JSON as part of retry/reuse fencing, and
+        # historical checkpoint fingerprints were computed without it.
+        if self.recipe_product_retention != LEGACY_FULL_FRAME_MASK_RETENTION:
+            result["recipe_product_retention"] = self.recipe_product_retention
         return result
 
     @classmethod
@@ -254,6 +272,9 @@ class ProjectArrayStoragePolicy:
             raise ScientificArrayIOError("Frozen project array storage policy requires a project_id.")
         if not isinstance(cutoff, int) or isinstance(cutoff, bool) or cutoff < 1:
             raise ScientificArrayIOError("Frozen project array storage policy has an invalid ROI cutoff.")
+        retention = value.get("recipe_product_retention", LEGACY_FULL_FRAME_MASK_RETENTION)
+        if retention not in _RETENTION_PROFILES:
+            raise ScientificArrayIOError("Frozen recipe product retention profile is invalid.")
         result = cls(
             project_id=project_id,
             frame=ArrayEncoding.from_dict(value.get("frame")),
@@ -263,12 +284,23 @@ class ProjectArrayStoragePolicy:
             mask=ArrayEncoding.from_dict(value.get("mask")),
             auxiliary=ArrayEncoding.from_dict(value.get("auxiliary")),
             packed_roi=packed_roi,
+            recipe_product_retention=retention,
         )
         if result.mask.encoding in _LOSSY_ENCODINGS:
             raise ScientificArrayIOError("Frozen mask storage policy uses a lossy codec.")
         if result.auxiliary.encoding != "zstd":
             raise ScientificArrayIOError("Frozen auxiliary scientific arrays must use zstd.")
         return result
+
+    @property
+    def retains_full_frame_masks(self) -> bool:
+        """Whether this frozen checkpoint contract persists segmentation masks.
+
+        Candidate ROI masks remain durable in every profile.  The v2 profile
+        omits only the two full-frame intermediate masks, which refinement
+        reuse does not consume.
+        """
+        return self.recipe_product_retention == LEGACY_FULL_FRAME_MASK_RETENTION
 
     def for_role(self, role: ArrayRole, *, shape: tuple[int, ...] | None = None) -> ArrayEncoding:
         if role == "frame":

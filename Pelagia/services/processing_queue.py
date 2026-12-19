@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any, Callable
 
 import numpy as np
@@ -31,6 +32,7 @@ PROCESSING_SERIES_PLANNING_TIMEOUT_SECONDS = 15 * 60
 # A claim now owns only one bounded database page.  A short lease recovers an
 # API crash quickly; the row/advisory transaction fence protects a live page.
 PROCESSING_SUBMISSION_CLAIM_SECONDS = 2 * 60
+PROCESSING_RESERVATION_SWEEP_SECONDS = 60
 _TERMINAL_JOB_STATUSES = frozenset({"succeeded", "failed", "dead_lettered", "cancelled"})
 
 
@@ -301,6 +303,7 @@ class ProcessingSubmissionService:
             raise RuntimeError("Processing submissions require a PostgresRepository.")
         self.context = context
         self.repository = context.repository
+        self._next_reservation_sweep = 0.0
 
     def submit(
         self,
@@ -368,11 +371,15 @@ class ProcessingSubmissionService:
     def dispatch(self, *, limit: int = 1) -> int:
         """Run a bounded number of claims; safe in every API process."""
         reconcile = getattr(self.repository, "reconcile_processing_submissions", None)
-        if reconcile is not None:
-            reconcile(limit=100)
+        terminal_count = reconcile(limit=100) if reconcile is not None else 0
         release = getattr(self.repository, "release_terminal_processing_submission_reservations", None)
-        if release is not None:
-            release(limit=50_000)
+        if release is not None and (terminal_count or monotonic() >= self._next_reservation_sweep):
+            self._next_reservation_sweep = monotonic() + PROCESSING_RESERVATION_SWEEP_SECONDS
+            released = release(limit=50_000)
+            # Keep draining a full batch on the next pass. A partial batch can
+            # still have skipped locked rows, so retain a periodic retry.
+            if released >= 50_000:
+                self._next_reservation_sweep = 0.0
         ready_series = getattr(self.repository, "list_ready_processing_submission_series", None)
         if ready_series is not None:
             for ready in ready_series(limit=25):

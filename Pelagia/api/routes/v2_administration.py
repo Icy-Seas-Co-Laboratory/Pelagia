@@ -1,4 +1,4 @@
-"""Bounded, privilege-checked system administration reads for the v2 UI."""
+"""Privilege-checked system administration operations and status for the v2 API."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from uuid import UUID
 
 try:
     from fastapi import APIRouter, HTTPException, Query, Request
-    from pydantic import BaseModel
+    from pydantic import BaseModel, Field
 except ImportError:  # pragma: no cover
     router = None
 else:
@@ -26,6 +26,60 @@ else:
         exported_at: datetime
         availability: Literal["available", "offline", "unknown"]
         checked_at: datetime | None
+
+    class ProjectRemovalRequest(BaseModel):
+        confirm_project_key: str = Field(min_length=1, max_length=256)
+        reason: str = Field(min_length=1, max_length=1000)
+        archive_id: UUID | None = None
+        delete_without_archive: bool = False
+
+    @router.post("/projects/{project_id}/removal", status_code=202)
+    def begin_project_removal(request: Request, project_id: UUID, body: ProjectRemovalRequest) -> dict[str, Any]:
+        auth = require_admin(request)
+        from psycopg.errors import LockNotAvailable, QueryCanceled
+        from ...storage.project_purge import start_project_removal
+        from ...storage.skerrykv import SkerryKVError
+
+        if body.delete_without_archive == (body.archive_id is not None):
+            raise HTTPException(status_code=422, detail="Choose a verified archive or confirm deletion without an archive.")
+        try:
+            return as_response(start_project_removal(
+                get_repository(request), project_id, expected_key=body.confirm_project_key,
+                actor_id=str(auth.user_id), reason=body.reason, archive_id=body.archive_id,
+            ))
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except LockNotAvailable as error:
+            raise HTTPException(status_code=409, detail="The project writer barrier is busy. Retry the removal request.") from error
+        except (QueryCanceled, SkerryKVError) as error:
+            raise HTTPException(status_code=503, detail="Database or payload store verification did not complete.") from error
+
+    @router.get("/projects/{project_id}/removal")
+    def project_removal_status(request: Request, project_id: UUID) -> dict[str, Any]:
+        require_admin(request)
+        from ...storage.project_purge import get_project_removal
+
+        operation = get_project_removal(get_repository(request), project_id)
+        if operation is None:
+            raise HTTPException(status_code=404, detail="No local removal operation exists.")
+        return as_response(operation)
+
+    @router.post("/projects/{project_id}/removal/step")
+    def advance_project_removal(
+        request: Request, project_id: UUID, batch_size: int = Query(default=50_000, ge=1, le=100_000),
+    ) -> dict[str, Any]:
+        require_admin(request)
+        from psycopg.errors import LockNotAvailable, QueryCanceled
+        from ...storage.project_purge import step_project_removal
+
+        try:
+            return as_response(step_project_removal(get_repository(request), project_id, batch_size=batch_size))
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="No local removal operation exists.") from error
+        except (ValueError, LockNotAvailable) as error:
+            raise HTTPException(status_code=409, detail="The removal batch could not proceed. Inspect its status before retrying.") from error
+        except QueryCanceled as error:
+            raise HTTPException(status_code=503, detail="The removal batch exceeded the database time limit.") from error
 
     @router.get("/projects/{project_id}/archive-preview")
     def project_archive_preview(

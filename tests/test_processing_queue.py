@@ -11,10 +11,50 @@ from Pelagia.services.processing_queue import (
     SEGMENT_INPUT_BYTES_PER_JOB,
     PreprocessQueueRequest,
     ProcessingSeriesRequest,
+    ProcessingSubmissionService,
     ProcessingQueueService,
     batch_processing_units_by_limit,
 )
 from Pelagia.storage.postgres import PostgresRepository, _initial_job_progress
+
+
+def test_dispatcher_releases_due_reservations_and_drains_full_batches(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("Pelagia.services.processing_queue.monotonic", lambda: clock[0])
+
+    class Repository:
+        terminal = 0
+        releases = 0
+        released = 0
+
+        def reconcile_processing_submissions(self, *, limit):
+            return self.terminal
+
+        def release_terminal_processing_submission_reservations(self, *, limit):
+            self.releases += 1
+            return self.released
+
+        def claim_processing_submission(self, *, lease_seconds):
+            return None
+
+    repo = Repository()
+    service = ProcessingSubmissionService(AppContext(config=CoreConfig(), repository=repo))
+    service.dispatch()
+    clock[0] += 59
+    service.dispatch()
+    assert repo.releases == 1
+    clock[0] += 1
+    service.dispatch()
+    assert repo.releases == 2
+
+    repo.terminal = 1
+    repo.released = 50_000
+    service.dispatch()
+    repo.terminal = 0
+    repo.released = 8
+    service.dispatch()
+    service.dispatch()
+    assert repo.releases == 4
 
 
 class QueueRepository:

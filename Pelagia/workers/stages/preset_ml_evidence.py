@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
+from ...observability import get_core_logger
 from ...services.context import AppContext
 from ...services.preset_ml_dispatch import PresetMlEvidenceDispatchService
 from ...storage.preset_ml_handoffs import PresetMlHandoffLeaseLost
@@ -33,6 +35,12 @@ def handle(job: dict[str, Any], context: AppContext) -> dict[str, Any]:
             raise JobLeaseLost(str(exc)) from exc
     finally:
         service.close()
+    if result.get("committed_rois"):
+        get_core_logger("worker").info("ML claim timings %s", json.dumps({
+            "project_id": str(job["project_id"]),
+            "committed_rois": result["committed_rois"],
+            "timings": result["pipeline_timings"],
+        }, separators=(",", ":")))
     completion = dict(result.get("completion") or {})
     closed = bool(completion.get("producer_closed_at"))
     if closed:

@@ -183,3 +183,38 @@ def check_archive_locations(repository, archive_id: UUID) -> list[dict]:
             """, (availability, row["id"])).fetchone()
         results.append(result)
     return results
+
+
+def record_project_archive_restore(repository, receipt) -> None:
+    """Record proof from a completed isolated restore of a registered archive."""
+    if any(value is None for value in (
+        receipt.archive_fence_id, receipt.project_updated_at, receipt.lifecycle_revision, receipt.content_sha256,
+    )):
+        raise ValueError("Only an independently restored frozen snapshot can authorize local detach.")
+    schema = repository.schema
+    with repository.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(f"""INSERT INTO {schema}.project_archive_restore_receipts (
+            archive_id,project_id,fence_id,lifecycle_revision,project_updated_at,
+            manifest_sha256,content_sha256,catalog_sha256,catalog_entry_count,
+            catalog_entries_sha256,verifier_version
+        )
+        SELECT %s,f.project_id,f.id,f.lifecycle_revision,f.project_updated_at,%s,%s,%s,%s,%s,%s
+        FROM {schema}.project_archive_fences f
+        JOIN {schema}.project_archives a ON a.project_id=f.project_id AND a.id=%s AND a.catalog_sha256=%s
+        JOIN {schema}.project_archive_locations l ON l.archive_id=a.id AND l.artifact_kind='directory'
+        WHERE f.project_id=%s AND f.id=%s AND f.lifecycle_revision=%s AND f.project_updated_at=%s
+          AND l.artifact_sha256=%s AND l.availability='available'
+        LIMIT 1
+        ON CONFLICT (archive_id) DO UPDATE SET restored_at=now()
+            WHERE {schema}.project_archive_restore_receipts.fence_id=EXCLUDED.fence_id
+              AND {schema}.project_archive_restore_receipts.manifest_sha256=EXCLUDED.manifest_sha256""",
+            (
+                receipt.archive_id, receipt.manifest_sha256, receipt.content_sha256, receipt.catalog_sha256,
+                receipt.catalog_entry_count, receipt.catalog_entries_sha256, "pelagia.native-restore.v1",
+                receipt.archive_id, receipt.catalog_sha256, receipt.project_id, receipt.archive_fence_id,
+                receipt.lifecycle_revision, receipt.project_updated_at, receipt.manifest_sha256,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("The restored snapshot does not match an available registration and its active archive fence.")
+        connection.commit()

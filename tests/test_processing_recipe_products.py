@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
 import pytest
@@ -99,6 +100,125 @@ def test_publish_registers_complete_unit_and_exact_replay_is_idempotent(postgres
         claimed["id"], f"frame:{binding['frame_id']}", project_id=project_id,
     )
     assert stored["id"] == first["id"]
+
+
+def test_worker_checkpoint_metadata_does_not_hydrate_products(postgres_repo, monkeypatch):
+    project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
+    repository = ProcessingRecipeProductRepository(postgres_repo)
+
+    def fail_if_hydrated(*args, **kwargs):
+        pytest.fail("Metadata-only checkpoint reads must not hydrate product descriptors.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ProcessingRecipeProductRepository, "_hydrate", fail_if_hydrated)
+        created = _publish(postgres_repo, project_id, claimed, binding, include_products=False)
+        replay = _publish(postgres_repo, project_id, claimed, binding, include_products=False)
+        resumed = repository.get_for_job_unit(
+            claimed["id"], f"frame:{binding['frame_id']}", project_id=project_id, include_products=False,
+        )
+        assert created == replay == resumed
+        assert created["product_count"] == 1
+
+    assert len(repository.get(created["id"], project_id=project_id)["products"]) == 1
+
+
+def test_shared_image_mask_metadata_is_normalized_without_changing_read_contract(postgres_repo):
+    project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
+    metadata = {"roi_index": 4, "bbox": [10, 20, 4, 4], "operation_key": "refine.v1"}
+    image = _product(
+        product_key="refined/4/image", payload_ref="staged/refined-image", sha256="b" * 64,
+    )
+    image["role"] = "refined_roi_image"
+    image["metadata"] = metadata
+    mask = _product(
+        product_key="refined/4/mask", payload_ref="staged/refined-mask", sha256="c" * 64,
+    )
+    mask["role"] = "refined_roi_mask"
+    mask["metadata"] = metadata
+
+    saved = _publish(postgres_repo, project_id, claimed, binding, products=[image, mask])
+    assert [item["metadata"] for item in saved["products"]] == [metadata, metadata]
+
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""SELECT product.metadata, product.pair_id, pair.metadata AS pair_metadata
+                FROM {postgres_repo.schema}.processing_recipe_products product
+                JOIN {postgres_repo.schema}.processing_recipe_product_pairs pair
+                  ON pair.id = product.pair_id
+                WHERE product.checkpoint_id = %s ORDER BY product.product_key""",
+            (saved["id"],),
+        )
+        compact_rows = cursor.fetchall()
+    assert len(compact_rows) == 2
+    assert {str(row["pair_id"]) for row in compact_rows} == {str(compact_rows[0]["pair_id"])}
+    assert all(row["metadata"] == {} and row["pair_metadata"] == metadata for row in compact_rows)
+
+    replay = _publish(postgres_repo, project_id, claimed, binding, products=[image, mask])
+    assert replay["publication_fingerprint"] == saved["publication_fingerprint"]
+    assert [item["metadata"] for item in replay["products"]] == [metadata, metadata]
+
+
+def test_pair_metadata_backfill_is_bounded_and_read_compatible(postgres_repo):
+    project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
+    checkpoint = _publish(postgres_repo, project_id, claimed, binding, products=[])
+    metadata = {"roi_index": 8, "bbox": [1, 2, 3, 4]}
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        for product_key in ("refined/8/image", "refined/8/mask"):
+            cursor.execute(
+                f"""INSERT INTO {postgres_repo.schema}.processing_recipe_products
+                    (id, project_id, checkpoint_id, product_key, role, descriptor, metadata)
+                VALUES (%s, %s, %s, %s, %s, '{{}}'::jsonb, %s::jsonb)""",
+                (
+                    uuid4(), project_id, checkpoint["id"], product_key,
+                    "legacy_roi_product", json.dumps(metadata),
+                ),
+            )
+        connection.commit()
+
+    repository = ProcessingRecipeProductRepository(postgres_repo)
+    assert repository.normalize_pair_metadata(batch_size=1) == {
+        "pairs": 1, "products": 2, "has_more": True,
+    }
+    restored = repository.get_product(
+        checkpoint["id"], "refined/8/image", project_id=project_id,
+    )
+    assert restored is not None
+    assert restored["metadata"] == metadata
+    with postgres_repo.connect() as connection:
+        raw = connection.execute(
+            f"""SELECT metadata, pair_id FROM {postgres_repo.schema}.processing_recipe_products
+                WHERE id = %s""", (restored["id"],),
+        ).fetchone()
+    assert raw["metadata"] == {}
+    assert raw["pair_id"] is not None
+    assert repository.normalize_pair_metadata(batch_size=1) == {
+        "pairs": 0, "products": 0, "has_more": False,
+    }
+
+
+def test_product_indexes_are_built_concurrently_and_report_ready(postgres_repo):
+    result = ProcessingRecipeProductRepository(postgres_repo).consolidate_indexes_concurrently()
+
+    assert result == {
+        "scoped_unique_index": "ready", "pair_index": "ready", "legacy_dropped": False,
+    }
+    with postgres_repo.connect() as connection:
+        rows = connection.execute(
+            """SELECT relation.relname, index_row.indisvalid, index_row.indisready
+               FROM pg_index index_row
+               JOIN pg_class relation ON relation.oid = index_row.indexrelid
+               JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+               WHERE namespace.nspname = %s
+                 AND relation.relname = ANY(%s::text[])""",
+            (postgres_repo.schema, [
+                "idx_processing_recipe_products_project_checkpoint_key_unique",
+                "idx_processing_recipe_products_pair",
+            ]),
+        ).fetchall()
+    assert {row["relname"]: (row["indisvalid"], row["indisready"]) for row in rows} == {
+        "idx_processing_recipe_products_project_checkpoint_key_unique": (True, True),
+        "idx_processing_recipe_products_pair": (True, True),
+    }
 
 
 def test_publish_batches_product_inserts_by_bounded_chunk(postgres_repo, monkeypatch):

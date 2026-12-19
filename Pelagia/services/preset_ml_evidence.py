@@ -44,6 +44,9 @@ class PresetMlEvidenceUnavailable(PresetMlEvidenceError):
 
 
 ORACLE_PROTOCOL_MAX_INPUT_BYTES = 32 * 1024 * 1024
+# A host-local guardrail.  The configured value can lower the aggregate
+# resident credits reported by Oracle Builder without changing its admission
+# policy or assuming one process per GPU.
 MAX_CONCURRENT_ML_BATCHES = 8
 
 
@@ -371,9 +374,19 @@ class PresetMlEvidenceService:
                     "Oracle model fingerprint changed after preset revision was saved."
                 )
             warm = client.warm_model(model["artifact_id"], model["fingerprint_sha256"])
-            batch_capacity = warm.get("max_concurrent_batches") if isinstance(warm, Mapping) else None
+            # ``fleet_max_concurrent_batches`` is the aggregate capacity of
+            # the compatible resident GPU fleet.  Older Oracle deployments
+            # expose only the single-resident value, which remains a safe
+            # compatibility fallback.
+            batch_capacity = (
+                warm.get("fleet_max_concurrent_batches", warm.get("max_concurrent_batches"))
+                if isinstance(warm, Mapping) else None
+            )
+            configured_batch_cap = int(getattr(
+                self.context.config.oracle, "max_concurrent_batches", MAX_CONCURRENT_ML_BATCHES,
+            ))
             max_concurrent_batches = (
-                min(batch_capacity, MAX_CONCURRENT_ML_BATCHES)
+                min(batch_capacity, MAX_CONCURRENT_ML_BATCHES, configured_batch_cap)
                 if type(batch_capacity) is int and batch_capacity > 0 else 1
             )
             effective_max_items = (

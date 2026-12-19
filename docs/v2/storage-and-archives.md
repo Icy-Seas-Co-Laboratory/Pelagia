@@ -33,12 +33,11 @@ already leased work to finish and keeps queued jobs for reactivation. A
 deactivated project is still online storage and has not passed an archive
 quiescence check.
 
-The next archive checkpoint is a non-destructive writer with a complete,
-versioned project manifest. It must account for source data, legacy and
-versioned products, annotation history, telemetry, and all shared payload
-references. Validate checksums and restore into a fresh isolated project before
-considering an archive eligible for detachment. Project archive writing,
-restoration, detachment, and shared-object reclamation remain pending.
+A native project snapshot contains compressed PostgreSQL metadata, a local
+UUID catalog, and retained payloads. The archive fence ties the export to a
+drained project revision. Local detachment requires a successful isolated
+restore and an available registered copy. See the [operator rollout and
+commands](postgres-schema-improvement-plan.md#archive-and-detach).
 
 ## Project lifecycle and UUID search
 
@@ -187,28 +186,24 @@ nonmatching replay, and a payload also used by a retained product.
 
 ## Permanently delete project records
 
-The operator CLI can permanently remove an inactive project's PostgreSQL
-records. Back up the database, stop Pelagia writers, and drain worker leases
-before running the command. The project must have an open scientific lifecycle,
-with no registered archive or pending payload migration reference.
+Deactivate the project and drain its worker leases and submission claims.
+A system administrator can permanently remove its PostgreSQL records without
+an archive by confirming the project key and recording a reason.
 
 ```bash
-pelagia purge-project PROJECT_UUID --confirm-project-key PROJECT_KEY
+pelagia purge-project PROJECT_UUID --confirm-project-key PROJECT_KEY --reason "Approved permanent deletion" --online
+pelagia project-removal-status PROJECT_UUID
 ```
 
-Add `--online` to keep other projects running. The selected project stays
-inactive and must have no worker leases or active submission claims. The
-purge holds locks on the selected project's identity and lifecycle until it
-commits.
+Use detachment for projects with a registered archive. Permanent deletion
+removes the project identity, scientific and operational rows, memberships,
+and project sessions. A durable ledger records table and batch progress.
+After an interruption, rerun the same command to resume. Foreign-key effects
+outside the chosen project roll back the current batch.
 
-The purge removes the project identity, scoped scientific and operational
-records, memberships, and project sessions in one transaction. It records known
-content addresses as garbage-collection candidates before deleting their
-references. The exact project key confirms the UUID. Unknown table ownership or
-unexpected foreign-key effects abort the transaction.
-
-Source files, exports on disk, and SkerryKV objects require separate storage
-management. PostgreSQL can reuse deleted row space after vacuuming. Returning
-space to the filesystem may require compacting selected relations, which
-requires additional free space. SkerryKV GC reclaims already-deleted objects.
-Shared objects require a complete reference check before deletion.
+For a dedicated SkerryKV namespace, the ledger records the verified endpoint
+and marker. Physical retirement requires the deployment's store-to-volume
+mapping. Shared namespaces queue known hashes for reference-checked removal.
+SkerryKV garbage collection can reclaim objects after Pelagia issues the
+corresponding deletes. PostgreSQL can reuse freed row space after vacuuming.
+Use filesystem metrics to measure how much disk space was actually returned.

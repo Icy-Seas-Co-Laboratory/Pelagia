@@ -1944,6 +1944,49 @@
         "title": "CurrentFinalization",
         "type": "object"
       },
+      "DashboardBacklog": {
+        "description": "Durable, unit-preserving work waiting outside the visible job page.",
+        "properties": {
+          "active_submission_units": {
+            "title": "Active Submission Units",
+            "type": "integer"
+          },
+          "assets_awaiting_planning": {
+            "title": "Assets Awaiting Planning",
+            "type": "integer"
+          },
+          "blocked_assets": {
+            "title": "Blocked Assets",
+            "type": "integer"
+          },
+          "deferred_successor_dispatches": {
+            "title": "Deferred Successor Dispatches",
+            "type": "integer"
+          },
+          "materialized_jobs": {
+            "$ref": "#/components/schemas/DashboardMaterializedBacklog"
+          },
+          "planned_assets": {
+            "title": "Planned Assets",
+            "type": "integer"
+          },
+          "planning_submissions": {
+            "title": "Planning Submissions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "materialized_jobs",
+          "assets_awaiting_planning",
+          "planned_assets",
+          "blocked_assets",
+          "planning_submissions",
+          "deferred_successor_dispatches",
+          "active_submission_units"
+        ],
+        "title": "DashboardBacklog",
+        "type": "object"
+      },
       "DashboardJobInspection": {
         "properties": {
           "events": {
@@ -1979,6 +2022,39 @@
         "title": "DashboardJobInspection",
         "type": "object"
       },
+      "DashboardMaterializedBacklog": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "integer"
+          },
+          "leased": {
+            "title": "Leased",
+            "type": "integer"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "integer"
+          },
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "working": {
+            "title": "Working",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued",
+          "leased",
+          "working",
+          "paused",
+          "active"
+        ],
+        "title": "DashboardMaterializedBacklog",
+        "type": "object"
+      },
       "DashboardOverview": {
         "additionalProperties": true,
         "properties": {
@@ -1987,6 +2063,9 @@
             "title": "As Of",
             "type": "string"
           },
+          "backlog": {
+            "$ref": "#/components/schemas/DashboardBacklog"
+          },
           "health": {
             "additionalProperties": true,
             "title": "Health",
@@ -1994,6 +2073,9 @@
           },
           "queue": {
             "$ref": "#/components/schemas/DashboardQueueOverview"
+          },
+          "throughput": {
+            "$ref": "#/components/schemas/DashboardThroughput"
           },
           "workers": {
             "additionalProperties": true,
@@ -2005,6 +2087,8 @@
           "as_of",
           "health",
           "workers",
+          "backlog",
+          "throughput",
           "queue"
         ],
         "title": "DashboardOverview",
@@ -2641,6 +2725,84 @@
           "status"
         ],
         "title": "DashboardStorageInstance",
+        "type": "object"
+      },
+      "DashboardThroughput": {
+        "properties": {
+          "ml": {
+            "$ref": "#/components/schemas/DashboardThroughputRate"
+          },
+          "processing": {
+            "$ref": "#/components/schemas/DashboardThroughputRate"
+          }
+        },
+        "required": [
+          "processing",
+          "ml"
+        ],
+        "title": "DashboardThroughput",
+        "type": "object"
+      },
+      "DashboardThroughputRate": {
+        "properties": {
+          "committed_units": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Committed Units"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "unit": {
+            "enum": [
+              "frames",
+              "rois"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "units_per_second": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Units Per Second"
+          },
+          "window_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Seconds"
+          }
+        },
+        "required": [
+          "unit",
+          "units_per_second"
+        ],
+        "title": "DashboardThroughputRate",
         "type": "object"
       },
       "DeleteCollection": {
@@ -8723,6 +8885,45 @@
         "title": "ProjectPostprocessingConfiguration",
         "type": "object"
       },
+      "ProjectRemovalRequest": {
+        "properties": {
+          "archive_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Id"
+          },
+          "confirm_project_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Confirm Project Key",
+            "type": "string"
+          },
+          "delete_without_archive": {
+            "default": false,
+            "title": "Delete Without Archive",
+            "type": "boolean"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm_project_key",
+          "reason"
+        ],
+        "title": "ProjectRemovalRequest",
+        "type": "object"
+      },
       "ProjectSearchMatch": {
         "properties": {
           "archive": {
@@ -12502,6 +12703,164 @@
           }
         },
         "summary": "Project Archive Preview",
+        "tags": [
+          "v2",
+          "v2-administration"
+        ]
+      }
+    },
+    "/v2/administration/projects/{project_id}/removal": {
+      "get": {
+        "operationId": "project_removal_status_v2_administration_projects__project_id__removal_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Project Removal Status V2 Administration Projects  Project Id  Removal Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Project Removal Status",
+        "tags": [
+          "v2",
+          "v2-administration"
+        ]
+      },
+      "post": {
+        "operationId": "begin_project_removal_v2_administration_projects__project_id__removal_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectRemovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Begin Project Removal V2 Administration Projects  Project Id  Removal Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Begin Project Removal",
+        "tags": [
+          "v2",
+          "v2-administration"
+        ]
+      }
+    },
+    "/v2/administration/projects/{project_id}/removal/step": {
+      "post": {
+        "operationId": "advance_project_removal_v2_administration_projects__project_id__removal_step_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "batch_size",
+            "required": false,
+            "schema": {
+              "default": 50000,
+              "maximum": 100000,
+              "minimum": 1,
+              "title": "Batch Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Advance Project Removal V2 Administration Projects  Project Id  Removal Step Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Advance Project Removal",
         "tags": [
           "v2",
           "v2-administration"

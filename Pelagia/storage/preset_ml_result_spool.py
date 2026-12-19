@@ -23,6 +23,7 @@ from ..processing.oracle_evidence import json_image_output
 
 RAW_CHUNK_TARGET_BYTES = 8 * 1024 * 1024
 _MAGIC = b"PELAGIA_ML_ARCHIVE_V3\0"
+HISTORICAL_RAW_ARCHIVE_FORMAT = "historical-json-v1"
 
 
 @dataclass(frozen=True)
@@ -215,6 +216,30 @@ def _unpack_rows(packet: bytes) -> list[dict]:
     return restored
 
 
+def pack_historical_rows(rows: list[dict]) -> bytes:
+    """Losslessly archive existing JSONB evidence without claim-path semantics.
+
+    The native V3 format stores numerical vectors as float32, which is correct
+    for newly attested Oracle responses but cannot prove round-trip equality
+    for historical JSONB doubles.  Historical compaction therefore uses a
+    canonical JSON packet under zstd instead of manufacturing a claim ID.
+    """
+    return json.dumps(
+        {"format": HISTORICAL_RAW_ARCHIVE_FORMAT, "rows": rows},
+        sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()
+
+
+def unpack_historical_rows(packet: bytes) -> list[dict]:
+    value = json.loads(packet)
+    if not isinstance(value, dict) or value.get("format") != HISTORICAL_RAW_ARCHIVE_FORMAT:
+        raise ValueError("Historical Oracle archive has an invalid format.")
+    rows = value.get("rows")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("Historical Oracle archive has invalid rows.")
+    return rows
+
+
 class PresetMlResultSpool:
     """Keep at most one prepared Oracle response in memory while staging."""
 
@@ -283,10 +308,14 @@ class PresetMlResultSpool:
 def restore_raw_results(cursor, schema: str, project_id: str, rows: list[dict]) -> None:
     """Restore full Oracle output when making a portable evidence snapshot."""
     grouped: dict[str, list[tuple[dict, int]]] = {}
+    historical: dict[str, list[tuple[dict, int]]] = {}
     for row in rows:
         pointer = (row.get("oracle_result") or {}).get("pelagia_raw_archive")
         if row.get("ml_claim_id") and pointer:
             grouped.setdefault(pointer["chunk_id"], []).append((row, int(pointer["index"])))
+        pointer = (row.get("oracle_result") or {}).get("pelagia_historical_raw_archive")
+        if pointer:
+            historical.setdefault(pointer["archive_id"], []).append((row, int(pointer["index"])))
     for chunk, members in grouped.items():
         cursor.execute(f"""SELECT raw_bytes,payload_zstd FROM {schema}.preset_ml_result_chunks WHERE id=%s AND project_id=%s AND inference_run_id=%s AND claim_id=%s""", (chunk, project_id, members[0][0]["inference_run_id"], members[0][0]["ml_claim_id"]))
         archive = cursor.fetchone()
@@ -297,6 +326,25 @@ def restore_raw_results(cursor, schema: str, project_id: str, rows: list[dict]) 
             raise ValueError(f"Archived Oracle output has an invalid size for chunk {chunk}.")
         raw = _unpack_rows(packet)
         for row, index in members:
+            row.update(raw[index])
+    for archive_id, members in historical.items():
+        cursor.execute(
+            f"""SELECT raw_bytes,payload_zstd FROM {schema}.preset_ml_historical_result_archives
+                WHERE id=%s AND project_id=%s""",
+            (archive_id, project_id),
+        )
+        archive = cursor.fetchone()
+        if archive is None:
+            raise ValueError(f"Archived historical Oracle output is missing for archive {archive_id}.")
+        packet = zstandard.ZstdDecompressor().decompress(
+            archive["payload_zstd"], max_output_size=archive["raw_bytes"],
+        )
+        if len(packet) != archive["raw_bytes"]:
+            raise ValueError(f"Archived historical Oracle output has an invalid size for archive {archive_id}.")
+        raw = unpack_historical_rows(packet)
+        for row, index in members:
+            if index < 0 or index >= len(raw):
+                raise ValueError(f"Historical Oracle archive has an invalid row index for archive {archive_id}.")
             row.update(raw[index])
 
 

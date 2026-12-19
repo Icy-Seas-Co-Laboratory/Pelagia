@@ -18,7 +18,6 @@ from Pelagia.services.processing_presets import (
 )
 from Pelagia.services.processing_readiness import ProcessingReadinessService
 from Pelagia.services.processing_queue import ProcessingSubmissionService
-from Pelagia.services.processing_recipe_io import read_recipe_product
 from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
 from Pelagia.storage.recipe_stage_reuse import RecipeStageReuseRepository
 from Pelagia.workers.registry import default_handler_registry
@@ -406,12 +405,9 @@ def test_preset_population_executes_raw_video_with_frozen_settings_and_keeps_pri
     assert first["result_metadata"]["correction_window_indices"] == (
         [0] if correction == "none" else [0, 1, 2]
     )
-    mask = read_recipe_product(
-        env.context, env.project_id, str(first["id"]), "threshold_mask"
-    )
-    assert mask.shape == (32, 40)
-    if correction == "none":
-        assert 0 < np.count_nonzero(mask) < mask.size // 2
+    product_keys = {product["product_key"] for product in first["products"]}
+    assert "threshold_mask" not in product_keys
+    assert "augmented_mask" not in product_keys
 
 
 def test_source_change_after_membership_freeze_blocks_without_writes(
@@ -800,9 +796,9 @@ def test_recorded_product_reads_are_project_scoped_and_paged(postgres_repo, tmp_
     products = client.get(
         product_path + "?role=threshold_mask&limit=1", headers=viewer
     ).json()["products"]
-    assert [product["product_key"] for product in products] == ["threshold_mask"]
+    assert products == []
     image = client.get(product_path + "/image?key=threshold_mask", headers=viewer)
-    assert image.status_code == 200 and image.headers["content-type"] == "image/png"
+    assert image.status_code == 404
     assert (
         client.get(
             product_path + "/image?key=threshold_mask", headers=outsider
@@ -812,7 +808,7 @@ def test_recorded_product_reads_are_project_scoped_and_paged(postgres_repo, tmp_
     assert client.get(product_path, headers=outsider).json()["products"] == []
 
 
-def test_api_only_codec_override_is_frozen_without_changing_project(
+def test_frame_codec_override_is_frozen_without_changing_project_or_packed_roi_formats(
     postgres_repo, tmp_path
 ):
     env, preset = _setup(postgres_repo, tmp_path)
@@ -835,10 +831,9 @@ def test_api_only_codec_override_is_frozen_without_changing_project(
         },
     )
     frozen = submitted["request"]["_preset_snapshot"]["storage_policy"]
-    assert (
-        frozen["frame"]["encoding"] == "png"
-        and frozen["small_roi"]["encoding"] == "png"
-    )
+    assert frozen["frame"]["encoding"] == "png"
+    assert frozen["packed_roi"] is True
+    assert frozen["small_roi"]["encoding"] == frozen["large_roi"]["encoding"] == "zstd"
     assert (
         population._preset_snapshot(
             env.project_id, str(preset["current_revision"]["id"])

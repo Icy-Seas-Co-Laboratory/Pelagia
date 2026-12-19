@@ -113,6 +113,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v2/administration/projects/{project_id}/removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Project Removal Status */
+        get: operations["project_removal_status_v2_administration_projects__project_id__removal_get"];
+        put?: never;
+        /** Begin Project Removal */
+        post: operations["begin_project_removal_v2_administration_projects__project_id__removal_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/administration/projects/{project_id}/removal/step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Advance Project Removal */
+        post: operations["advance_project_removal_v2_administration_projects__project_id__removal_step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/administration/workers": {
         parameters: {
             query?: never;
@@ -3018,6 +3053,25 @@ export interface components {
             finalization: components["schemas"]["Finalization"] | null;
             lifecycle: components["schemas"]["Lifecycle"];
         };
+        /**
+         * DashboardBacklog
+         * @description Durable, unit-preserving work waiting outside the visible job page.
+         */
+        DashboardBacklog: {
+            /** Active Submission Units */
+            active_submission_units: number;
+            /** Assets Awaiting Planning */
+            assets_awaiting_planning: number;
+            /** Blocked Assets */
+            blocked_assets: number;
+            /** Deferred Successor Dispatches */
+            deferred_successor_dispatches: number;
+            materialized_jobs: components["schemas"]["DashboardMaterializedBacklog"];
+            /** Planned Assets */
+            planned_assets: number;
+            /** Planning Submissions */
+            planning_submissions: number;
+        };
         /** DashboardJobInspection */
         DashboardJobInspection: {
             /** Events */
@@ -3031,6 +3085,19 @@ export interface components {
             /** Next Event After Id */
             next_event_after_id: number | null;
         };
+        /** DashboardMaterializedBacklog */
+        DashboardMaterializedBacklog: {
+            /** Active */
+            active: number;
+            /** Leased */
+            leased: number;
+            /** Paused */
+            paused: number;
+            /** Queued */
+            queued: number;
+            /** Working */
+            working: number;
+        };
         /** DashboardOverview */
         DashboardOverview: {
             /**
@@ -3038,11 +3105,13 @@ export interface components {
              * Format: date-time
              */
             as_of: string;
+            backlog: components["schemas"]["DashboardBacklog"];
             /** Health */
             health: {
                 [key: string]: unknown;
             };
             queue: components["schemas"]["DashboardQueueOverview"];
+            throughput: components["schemas"]["DashboardThroughput"];
             /** Workers */
             workers: {
                 [key: string]: unknown;
@@ -3258,6 +3327,27 @@ export interface components {
              * @enum {string}
              */
             status: "available" | "degraded" | "unavailable" | "unknown" | "starting" | "restricted" | "not_configured" | "unsupported";
+        };
+        /** DashboardThroughput */
+        DashboardThroughput: {
+            ml: components["schemas"]["DashboardThroughputRate"];
+            processing: components["schemas"]["DashboardThroughputRate"];
+        };
+        /** DashboardThroughputRate */
+        DashboardThroughputRate: {
+            /** Committed Units */
+            committed_units?: number | null;
+            /** Method */
+            method?: string | null;
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "frames" | "rois";
+            /** Units Per Second */
+            units_per_second: number | null;
+            /** Window Seconds */
+            window_seconds?: number | null;
         };
         /** DeleteCollection */
         DeleteCollection: {
@@ -5294,6 +5384,20 @@ export interface components {
              */
             project_id: string;
         };
+        /** ProjectRemovalRequest */
+        ProjectRemovalRequest: {
+            /** Archive Id */
+            archive_id?: string | null;
+            /** Confirm Project Key */
+            confirm_project_key: string;
+            /**
+             * Delete Without Archive
+             * @default false
+             */
+            delete_without_archive: boolean;
+            /** Reason */
+            reason: string;
+        };
         /** ProjectSearchMatch */
         ProjectSearchMatch: {
             archive?: components["schemas"]["ProjectArchiveMatch"] | null;
@@ -6749,6 +6853,111 @@ export interface operations {
         parameters: {
             query?: {
                 dependency_sample_limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_removal_status_v2_administration_projects__project_id__removal_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    begin_project_removal_v2_administration_projects__project_id__removal_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectRemovalRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    advance_project_removal_v2_administration_projects__project_id__removal_step_post: {
+        parameters: {
+            query?: {
+                batch_size?: number;
             };
             header?: never;
             path: {

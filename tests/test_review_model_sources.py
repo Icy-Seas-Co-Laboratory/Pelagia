@@ -214,6 +214,18 @@ def test_model_source_aggregates_runs_and_resolves_one_evidence_per_roi(postgres
     assert automatic_by_id[observations[0]["id"]]["model_evidence"]["inference_run_id"] == str(second_run)
     assert automatic_by_id[observations[3]["id"]]["model_evidence"]["model_source_id"] == str(artifact_b)
 
+    # Recorded Review pagination resolves membership before hydrating its ML
+    # sidecars. Its cursor remains exact when the evidence filter is active.
+    first_page = repository.query_outputs(
+        project_id=project, population="retained", evidence_state="with", limit=2,
+    )
+    second_page = repository.query_outputs(
+        project_id=project, population="retained", evidence_state="with", limit=2,
+        after=(first_page[-1]["created_at"], first_page[-1]["id"]),
+    )
+    assert {row["id"] for row in first_page + second_page} == {row["id"] for row in observations}
+    assert all(row["model_evidence"] is not None for row in first_page + second_page)
+
     frozen = ScientificSelectionRepository(postgres_repo).freeze_observations(
         project_id=project, owner_user_id=None, request_id=uuid4(),
         scope={

@@ -57,7 +57,7 @@ def test_grouped_dispatch_batches_multiple_checkpoints(monkeypatch, per_checkpoi
             next_read.set()
         return iter([payload] * len(requests))
 
-    monkeypatch.setattr(store, "get_many", get_many)
+    monkeypatch.setattr(store, "get_many_prefetched", lambda objects, **kw: enumerate(get_many(objects, **kw)))
     read_arrays = preset_ml_dispatch.read_arrays_prefetched
 
     def reverse_arrivals(*args, **kwargs):
@@ -90,6 +90,53 @@ def test_grouped_dispatch_batches_multiple_checkpoints(monkeypatch, per_checkpoi
     assert packed == [str(observation["id"]) for _, observations in entries for observation in observations]
 
 
+def test_grouped_dispatch_reads_a_storage_window_independent_of_wire_batches(monkeypatch):
+    """A resident batch of one must not force one-object SkerryKV reads."""
+    payload = b"\x01\x01\x01\x01"
+    digest = hashlib.sha256(payload).hexdigest()
+    read_calls, predictions = [], []
+
+    def read_prefetched(_store, descriptors, **kwargs):
+        read_calls.append((len(descriptors), kwargs))
+        for index in range(len(descriptors)):
+            yield index, np.ones((2, 2), dtype=np.uint8)
+
+    monkeypatch.setattr(preset_ml_dispatch, "read_arrays_prefetched", read_prefetched)
+    service = object.__new__(PresetMlEvidenceDispatchService)
+    service.context = SimpleNamespace(config=SimpleNamespace(oracle=SimpleNamespace(
+        max_items_per_request=1, max_payload_bytes=1024 * 1024,
+        storage_read_window_items=5, storage_read_request_items=3,
+        storage_read_request_bytes=4096, storage_read_concurrency=2,
+        max_concurrent_batches=1,
+    )))
+    service.evidence = SimpleNamespace(
+        _client=lambda: (SimpleNamespace(predict_batch=lambda _m, rows, **_: (
+            predictions.append(rows) or [SimpleNamespace(result={}) for _ in rows]
+        )), False),
+        _store=lambda: object(),
+        _descriptor=lambda _: {"payload_ref": "b" * 64, "encoding": "raw", "format": "raw_ndarray_c_order",
+            "dtype": "|u1", "shape": [2, 2], "byte_count": 4, "payload_byte_count": 4, "sha256": digest},
+        _classification_inputs=lambda *_: ({"image": np.ones((2, 2), dtype=np.uint8)}, {}),
+        _evidence=lambda _row, **kwargs: {"recipe_product_sha256": kwargs["descriptor"]["sha256"]},
+    )
+    rows = [{"id": str(uuid4())} for _ in range(6)]
+    prepared = PreparedPresetMlModel("project", "consumer", str(uuid4()), {
+        "artifact_id": "model", "fingerprint_sha256": "b" * 64, "task": "classification", "default_outputs": [],
+    }, {}, None, effective_max_items=1, max_concurrent_batches=8)
+
+    service._process_grouped_observations(
+        project_id="project", prepared=prepared,
+        entries=[({"checkpoint_id": str(uuid4())}, rows)],
+        spool=SimpleNamespace(write=lambda _: None), checkpoint=None,
+    )
+
+    assert [size for size, _ in read_calls] == [5, 1]
+    assert all(call["request_max_items"] == 3 for _, call in read_calls)
+    assert all(call["request_max_bytes"] == 4096 for _, call in read_calls)
+    assert all(call["max_concurrent_requests"] == 2 for _, call in read_calls)
+    assert [len(batch) for batch in predictions] == [1] * 6
+
+
 def test_grouped_dispatch_refills_oracle_capacity_after_any_response(monkeypatch):
     started = Queue()
     expected = [str(uuid4()) for _ in range(10)]
@@ -97,7 +144,7 @@ def test_grouped_dispatch_refills_oracle_capacity_after_any_response(monkeypatch
     committed = []
     payload = b"\x01\x01\x01\x01"
     store = SkerryKVStore("http://skerry.test")
-    monkeypatch.setattr(store, "get_many", lambda objects, **_: iter([payload] * len(list(objects))))
+    monkeypatch.setattr(store, "get_many_prefetched", lambda objects, **_: enumerate(payload for _ in objects))
 
     def predict(_model, items, **_):
         (item,) = items
@@ -165,7 +212,7 @@ def test_grouped_dispatch_stops_bounded_lookahead_after_prediction_failure(monke
         assert producer_waiting.wait(2)
         raise RuntimeError("inference unavailable")
 
-    monkeypatch.setattr(store, "get_many", read)
+    monkeypatch.setattr(store, "get_many_prefetched", lambda objects, **kw: enumerate(read(objects, **kw)))
     oracle = SimpleNamespace(
         predict_batch=fail_prediction,
     )
@@ -178,7 +225,7 @@ def test_grouped_dispatch_stops_bounded_lookahead_after_prediction_failure(monke
     )
     service = object.__new__(PresetMlEvidenceDispatchService)
     service.context = SimpleNamespace(config=SimpleNamespace(
-        oracle=SimpleNamespace(max_items_per_request=1, max_payload_bytes=1024 * 1024)))
+        oracle=SimpleNamespace(max_items_per_request=1, max_payload_bytes=1024 * 1024, storage_read_window_items=1)))
     service.evidence = evidence
     entries = [({"checkpoint_id": str(uuid4())}, [{"id": str(uuid4())} for _ in range(64)])]
     prepared = PreparedPresetMlModel("project", "consumer", str(uuid4()), {

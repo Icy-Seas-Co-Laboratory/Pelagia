@@ -179,6 +179,27 @@ def test_get_many_prefetched_bounds_requests_and_reports_input_indexes(monkeypat
     assert [len(batch) for batch in calls] == [1, 1, 1, 1, 1, 1]
 
 
+def test_get_many_prefetched_preserves_requested_batch_limit(monkeypatch):
+    """The inner reader must not silently fall back to the store's 250 cap."""
+    keys = [f"{index:064x}" for index in range(251)]
+    calls = []
+    store = SkerryKVStore("http://skerry.test")
+
+    def batch_get(objects, **_):
+        batch = list(objects)
+        calls.append(batch)
+        yield from enumerate(b"x" for _ in batch)
+
+    monkeypatch.setattr(store, "_batch_get", batch_get)
+    results = list(store.get_many_prefetched(
+        ((key, 1) for key in keys), request_max_items=251,
+        request_max_bytes=1024, max_concurrent_requests=1,
+    ))
+
+    assert len(results) == 251
+    assert [len(batch) for batch in calls] == [251]
+
+
 def test_get_many_prefetched_yields_before_the_batch_finishes(monkeypatch):
     from contextlib import closing
     from threading import Event

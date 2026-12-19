@@ -1,10 +1,8 @@
-"""Write a non-destructive, explicitly non-restorable project snapshot.
+"""Write a native project archive with a compact UUID catalog.
 
-The snapshot is an archive-format foundation, not a detach safety gate.  It
-captures the currently declared PostgreSQL ownership closure in one consistent
-read transaction, writes searchable UUID breadcrumbs, and optionally streams
-known content-addressed payloads.  It never mutates project data or the online
-archive registry.
+A consistent read captures the declared scientific tables, available payloads
+and optionally bundled local dependencies. Frozen archives can be restored
+into isolation and verified separately before local removal.
 """
 
 from __future__ import annotations
@@ -25,8 +23,8 @@ from uuid import UUID, uuid4
 
 import zstandard
 
+from ..processing.ingest_analysis import bounded_source_identity, is_bounded_source_identity
 from ..storage.archive_catalog import write_sidecar
-from ..storage.observation_visibility import visible_observation_sql
 from ..storage.project_archive_inventory import (
     INVENTORY_FORMAT,
     _DEPENDENCY_RULES,
@@ -59,18 +57,24 @@ def write_project_archive_snapshot(
     project_id: UUID | str,
     *,
     archive_id: UUID | str | None = None,
+    archive_fence_id: UUID | str | None = None,
     include_payloads: bool = True,
+    bundle_local_dependencies: bool | None = None,
     dependency_sample_limit: int = 20,
 ) -> dict[str, Any]:
     """Atomically publish a read-only directory snapshot under the archive root.
 
     The project must already be inactive and have no unexpired worker claims.
-    The returned snapshot is always detach-ineligible and has no restore path.
+    A complete frozen snapshot can be restored into isolation. Detach always
+    requires a separate receipt from that restore.
     """
 
     repository = context.repository
     project = str(UUID(str(project_id)))
     archive = UUID(str(archive_id)) if archive_id is not None else uuid4()
+    archive_fence = UUID(str(archive_fence_id)) if archive_fence_id is not None else None
+    require_dependency_coverage = archive_fence is not None
+    bundle_dependencies = require_dependency_coverage if bundle_local_dependencies is None else bool(bundle_local_dependencies)
     exported_at = datetime.now(UTC)
     exported_text = exported_at.isoformat().replace("+00:00", "Z")
     root = _archive_root(context.config)
@@ -91,12 +95,39 @@ def write_project_archive_snapshot(
                 dependency_sample_limit=dependency_sample_limit,
             )
             _assert_snapshot_eligible(cursor, repository.schema, inventory)
+            cursor.execute(
+                f"""SELECT project.updated_at, lifecycle.revision AS lifecycle_revision
+                    FROM {repository.schema}.projects project
+                    JOIN {repository.schema}.project_asset_lifecycle lifecycle
+                      ON lifecycle.project_id=project.id
+                    WHERE project.id=%s""",
+                (project,),
+            )
+            source_fence = cursor.fetchone()
+            if source_fence is None:
+                raise RuntimeError("Project lifecycle state is unavailable for archive snapshot.")
+            if archive_fence is not None:
+                cursor.execute(
+                    f"""SELECT id, project_updated_at, lifecycle_revision
+                        FROM {repository.schema}.project_archive_fences
+                        WHERE project_id=%s AND id=%s""",
+                    (project, archive_fence),
+                )
+                persisted_fence = cursor.fetchone()
+                if (
+                    persisted_fence is None
+                    or persisted_fence["project_updated_at"] != source_fence["updated_at"]
+                    or int(persisted_fence["lifecycle_revision"])
+                    != int(source_fence["lifecycle_revision"])
+                ):
+                    raise RuntimeError("The archive fence does not match the frozen project state.")
             unknown = inventory["tables"]["unknown_ownership"]
             if unknown:
                 names = ", ".join(row["table"] for row in unknown)
                 raise RuntimeError(f"Archive ownership is undeclared for: {names}")
 
             columns = _ordered_columns(cursor, repository.schema)
+            uuid_columns = _uuid_columns(cursor, repository.schema)
             existing = set(columns)
             table_counts = {
                 row["table"]: int(row["row_count"])
@@ -150,16 +181,21 @@ def write_project_archive_snapshot(
             write_sidecar(
                 catalog_path,
                 archive,
-                _catalog_entries(connection, repository.schema, project, catalog_counts),
+                _catalog_entries(
+                    connection, repository.schema, project, active_rules,
+                    uuid_columns, catalog_counts,
+                ),
             )
             catalog_entry = _file_entry(staging, catalog_path, kind="uuid_catalog")
             files.append(catalog_entry)
 
             dependencies = _write_dependencies(
                 connection, repository.schema, project, existing, staging,
+                bundle_local_files=bundle_dependencies,
+                require_complete=require_dependency_coverage,
+                allowed_roots=_dependency_roots(context.config),
             )
-            if dependencies["file"] is not None:
-                files.append(dependencies.pop("file"))
+            files.extend(dependencies.pop("files"))
 
             payloads = _write_payloads(
                 connection,
@@ -198,6 +234,7 @@ def write_project_archive_snapshot(
             "files": files,
         }
         content_sha256 = hashlib.sha256(_canonical_json(content_binding)).hexdigest()
+        restore_supported = bool(payloads["complete"] and dependencies["complete"])
         manifest = {
             "format": SNAPSHOT_FORMAT,
             "archive_id": str(archive),
@@ -205,7 +242,7 @@ def write_project_archive_snapshot(
             "exported_at": exported_text,
             "state": "snapshot",
             "detach_eligible": False,
-            "restore_supported": False,
+            "restore_supported": restore_supported,
             "content_sha256": content_sha256,
             "files": files,
             "metadata": {
@@ -218,6 +255,14 @@ def write_project_archive_snapshot(
                 "sha256": catalog_entry["sha256"],
                 "entry_count": sum(catalog_counts.values()),
                 "kinds": dict(sorted(catalog_counts.items())),
+                "uuid_columns": {
+                    rule.table: sorted(
+                        uuid_columns.get(rule.table, set())
+                        - _OMITTED_COLUMNS.get(rule.table, frozenset())
+                    )
+                    for rule in active_rules
+                    if uuid_columns.get(rule.table, set())
+                },
             },
             "payloads": payloads,
             "external_dependencies": dependencies,
@@ -228,11 +273,14 @@ def write_project_archive_snapshot(
                 "complete": False,
                 "archive_ready": False,
                 "detach_eligible": False,
-                "restore_supported": False,
+                "restore_supported": restore_supported,
             },
             "provenance": {
                 "database_schema": repository.schema,
                 "schema_migrations": migrations,
+                "project_updated_at": source_fence["updated_at"].isoformat(),
+                "lifecycle_revision": int(source_fence["lifecycle_revision"]),
+                "archive_fence_id": None if archive_fence is None else str(archive_fence),
                 "project_was_inactive": True,
                 "unexpired_worker_claims": 0,
                 "unexpired_submission_claims": 0,
@@ -328,12 +376,32 @@ def _assert_still_inactive_and_idle(repository: Any, project_id: str) -> None:
 def _ordered_columns(cursor: Any, schema: str) -> dict[str, list[str]]:
     cursor.execute(
         """SELECT table_name, column_name FROM information_schema.columns
-           WHERE table_schema=%s ORDER BY table_name, ordinal_position""",
+           WHERE table_schema=%s AND is_generated='NEVER'
+           ORDER BY table_name, ordinal_position""",
         (schema,),
     )
     result: dict[str, list[str]] = {}
     for row in cursor.fetchall():
         result.setdefault(str(row["table_name"]), []).append(str(row["column_name"]))
+    return result
+
+
+def _uuid_columns(cursor: Any, schema: str) -> dict[str, set[str]]:
+    """Return UUID-valued columns in archiveable tables.
+
+    The sidecar indexes every UUID exported in metadata rather than a
+    hand-picked entity subset.  This keeps the archive inspectable as new
+    project relationships are added over time.
+    """
+    cursor.execute(
+        """SELECT table_name, column_name FROM information_schema.columns
+           WHERE table_schema=%s AND data_type='uuid' AND is_generated='NEVER'
+           ORDER BY table_name, ordinal_position""",
+        (schema,),
+    )
+    result: dict[str, set[str]] = {}
+    for row in cursor.fetchall():
+        result.setdefault(str(row["table_name"]), set()).add(str(row["column_name"]))
     return result
 
 
@@ -374,36 +442,48 @@ def _catalog_entries(
     connection: Any,
     schema: str,
     project_id: str,
+    rules: list[Any],
+    uuid_columns: dict[str, set[str]],
     counts: Counter[str],
 ) -> Iterator[tuple[UUID, str]]:
-    visible = visible_observation_sql(schema)
-    branches = [
-        f"SELECT id, 'project'::text AS kind FROM {schema}.projects WHERE id=%s",
-        f"SELECT id, 'asset' FROM {schema}.raw_assets WHERE project_id=%s",
-        f"SELECT id, 'acquisition_run' FROM {schema}.runs WHERE project_id=%s",
-        f"SELECT id, 'processing_run' FROM {schema}.processing_runs WHERE project_id=%s",
-        f"SELECT id, 'generation' FROM {schema}.refinement_generations WHERE project_id=%s",
-        (f"SELECT rois.id, 'observation' FROM {schema}.versioned_refined_rois rois "
-         f"WHERE rois.project_id=%s AND {visible}"),
-        (f"SELECT frame.id, 'frame' FROM {schema}.frames frame "
-         f"JOIN {schema}.raw_assets asset ON asset.id=frame.asset_id "
-         f"WHERE asset.project_id=%s AND "
-         "frame.metadata #>> '{live_preview,is_sandbox}' IS DISTINCT FROM 'true'"),
-        (f"SELECT item.id, 'candidate_roi' FROM {schema}.detection_candidate item "
-         f"JOIN {schema}.frames frame ON frame.id=item.frame_id "
-         f"JOIN {schema}.raw_assets asset ON asset.id=frame.asset_id "
-         f"WHERE asset.project_id=%s AND "
-         "frame.metadata #>> '{live_preview,is_sandbox}' IS DISTINCT FROM 'true'"),
-        (f"SELECT item.id, 'legacy_refined_roi' FROM {schema}.detections_refined item "
-         f"JOIN {schema}.frames frame ON frame.id=item.frame_id "
-         f"JOIN {schema}.raw_assets asset ON asset.id=frame.asset_id "
-         f"WHERE asset.project_id=%s AND "
-         "frame.metadata #>> '{live_preview,is_sandbox}' IS DISTINCT FROM 'true'"),
-    ]
-    query = f"SELECT id, kind FROM ({' UNION ALL '.join(branches)}) records ORDER BY id, kind"
+    branches: list[str] = []
+    parameters: list[str] = []
+    primary_kinds = {
+        "projects": "project",
+        "raw_assets": "asset",
+        "runs": "acquisition_run",
+        "processing_runs": "processing_run",
+        "refinement_generations": "generation",
+        "versioned_refined_rois": "observation",
+        "frames": "frame",
+        "detection_candidate": "candidate_roi",
+        "detections_refined": "legacy_refined_roi",
+    }
+    for rule in rules:
+        # Omitted transient columns are intentionally not part of exported
+        # metadata and therefore must not be indexed in its UUID catalog.
+        columns = uuid_columns.get(rule.table, set()) - _OMITTED_COLUMNS.get(rule.table, frozenset())
+        if not columns:
+            continue
+        values = []
+        for column in sorted(columns):
+            kind = primary_kinds.get(rule.table, rule.table) if column == "id" else f"{rule.table}.{column}"
+            values.append(f"(item.{_quoted(column)}, %s::text)")
+            parameters.append(kind)
+        # Project tables can have several UUID fields, so read each table
+        # once and expand its exported values within the query.
+        branches.append(
+            f"SELECT entries.id, entries.kind FROM {rule.from_sql(schema)} "
+            f"CROSS JOIN LATERAL (VALUES {', '.join(values)}) entries(id,kind) "
+            f"WHERE entries.id IS NOT NULL AND ({rule.predicate})"
+        )
+        parameters.append(project_id)
+    if not branches:
+        return
+    query = f"SELECT DISTINCT id, kind FROM ({' UNION ALL '.join(branches)}) records ORDER BY id, kind"
     name = f"archive_catalog_{uuid4().hex}"
     with connection.cursor(name=name) as cursor:
-        cursor.execute(query, tuple(project_id for _ in branches))
+        cursor.execute(query, tuple(parameters))
         while rows := cursor.fetchmany(1_000):
             for row in rows:
                 kind = str(row["kind"])
@@ -417,10 +497,14 @@ def _write_dependencies(
     project_id: str,
     existing: set[str],
     staging: Path,
+    *,
+    bundle_local_files: bool,
+    require_complete: bool,
+    allowed_roots: tuple[Path, ...],
 ) -> dict[str, Any]:
     rules = [rule for rule in _DEPENDENCY_RULES if set(rule.required_tables) <= existing]
     if not rules:
-        return {"reference_count": 0, "verification": "not_performed", "file": None}
+        return {"reference_count": 0, "verification": "complete", "bundled": True, "complete": True, "files": []}
     branches = [
         (f"SELECT '{rule.kind}'::text AS kind, '{rule.role}'::text AS role, "
          "dependency.record_id, dependency.locator, dependency.declared_bytes, dependency.checksum "
@@ -435,34 +519,102 @@ def _write_dependencies(
     destination = staging / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
     count = 0
+    unresolved = 0
+    files: list[dict[str, Any]] = []
     with destination.open("xb") as output:
         with connection.cursor(name=f"archive_dependencies_{uuid4().hex}") as cursor:
             cursor.execute(query, tuple(project_id for _ in rules))
             while rows := cursor.fetchmany(1_000):
                 for row in rows:
+                    locator = str(row["locator"])
                     record = {
                         "kind": str(row["kind"]),
                         "role": str(row["role"]),
                         "record_id": row["record_id"],
-                        "locator": row["locator"],
+                        "locator": locator,
                         "declared_bytes": row["declared_bytes"],
                         "checksum": row["checksum"],
                         "availability": "unverified",
                         "bundled": False,
                     }
+                    if bundle_local_files:
+                        source = _local_dependency_source(locator, allowed_roots)
+                        if source is not None:
+                            size = source.stat().st_size
+                            declared = row["declared_bytes"]
+                            if declared is not None and int(declared) != size:
+                                raise ValueError(f"External dependency size differs for {locator!r}.")
+                            digest = _sha256_path(source)
+                            _verify_dependency_identity(source, row["checksum"], digest)
+                            relative_source = Path("dependencies") / "files" / digest
+                            destination_source = staging / relative_source
+                            if not destination_source.exists():
+                                destination_source.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copyfile(source, destination_source)
+                                with destination_source.open("rb") as copied:
+                                    os.fsync(copied.fileno())
+                                copied_entry = _file_entry(staging, destination_source, kind="external_dependency")
+                                if copied_entry["sha256"] != digest or copied_entry["size_bytes"] != size:
+                                    raise ValueError(f"External dependency changed during export: {locator!r}.")
+                                files.append(copied_entry)
+                            record.update({
+                                "availability": "verified", "bundled": True,
+                                "archive_path": relative_source.as_posix(),
+                                "sha256": digest, "size_bytes": size,
+                            })
+                        else:
+                            unresolved += 1
+                    else:
+                        unresolved += 1
                     output.write(_json_line(record))
                     count += 1
         output.flush()
         os.fsync(output.fileno())
+    if require_complete and unresolved:
+        raise RuntimeError("Archive fence requires every external dependency to be a bundled verified local file.")
     entry = _file_entry(staging, destination, kind="external_dependency_ledger")
+    files.append(entry)
     return {
         "reference_count": count,
-        "verification": "not_performed",
-        "bundled": False,
+        "verification": "complete" if unresolved == 0 else "incomplete",
+        "bundled": unresolved == 0,
+        "complete": unresolved == 0,
         "ledger_path": relative.as_posix(),
         "ledger_sha256": entry["sha256"],
-        "file": entry,
+        "files": files,
     }
+
+
+def _dependency_roots(config: Any) -> tuple[Path, ...]:
+    browser = config.file_browser
+    roots = [browser.root_path_import_dir, *browser.allowed_root_paths, config.artifacts.local_root]
+    return tuple(Path(root).expanduser().resolve() for root in roots)
+
+
+def _verify_dependency_identity(source: Path, declared: str | None, sha256: str) -> None:
+    if declared is None:
+        return
+    digest = declared.removeprefix("sha256:")
+    if re.fullmatch(r"[a-fA-F0-9]{64}", digest) and digest.lower() != sha256:
+        raise ValueError(f"External dependency SHA-256 differs for {source!s}.")
+    # Only regular files reach this check, so use the single-file variant of
+    # the acquisition identity, which does not depend on a frame decoder.
+    if is_bounded_source_identity(declared) and bounded_source_identity(source, "video") != declared:
+        raise ValueError(f"External dependency source identity differs for {source!s}.")
+
+
+def _local_dependency_source(locator: str, allowed_roots: tuple[Path, ...]) -> Path | None:
+    """Resolve an approved regular local file without interpreting URI schemes."""
+    if not locator or "://" in locator:
+        return None
+    source = Path(locator)
+    if not source.is_absolute() or source.is_symlink():
+        return None
+    try:
+        resolved = source.resolve(strict=True)
+    except OSError:
+        return None
+    return resolved if any(resolved.is_relative_to(root) for root in allowed_roots) and resolved.is_file() else None
 
 
 def _payload_reference_query(schema: str, existing: set[str]) -> tuple[str, tuple[str, ...]]:

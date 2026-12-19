@@ -81,17 +81,41 @@ class PresetMlEvidenceRepository:
         with self.repository.connect() as connection, connection.cursor() as cursor:
             cursor.execute("SET LOCAL jit = off")
             cursor.execute(
-                f"""SELECT checkpoint.id AS ml_checkpoint_id, roi.*
+                f"""SELECT checkpoint.id AS ml_checkpoint_id, roi.*,
+                           CASE
+                             WHEN image_product.id IS NOT NULL AND mask_product.id IS NOT NULL
+                              AND image_product.checkpoint_id = mask_product.checkpoint_id
+                              AND image_product.checkpoint_id::text = roi.metadata->>'recipe_checkpoint_id'
+                             THEN jsonb_set(roi.metadata, '{{recipe_product_descriptors}}',
+                                 jsonb_build_object('roi', image_product.descriptor,
+                                                    'mask', mask_product.descriptor), true)
+                             ELSE roi.metadata
+                           END AS hydrated_recipe_metadata
                     FROM unnest(%s::text[]) WITH ORDINALITY checkpoint(id, position)
                     CROSS JOIN LATERAL (
                         SELECT roi.* FROM {self.schema}.versioned_refined_rois roi
                         WHERE roi.project_id = %s AND roi.metadata->>'recipe_checkpoint_id'=checkpoint.id
                         ORDER BY roi.roi_index, roi.id OFFSET 0
                     ) roi
+                    LEFT JOIN {self.schema}.processing_recipe_products image_product
+                      ON image_product.project_id = roi.project_id
+                     AND image_product.id = CASE
+                        WHEN roi.metadata #>> '{{recipe_product_ids,roi}}' ~*
+                             '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$'
+                        THEN (roi.metadata #>> '{{recipe_product_ids,roi}}')::uuid
+                     END
+                    LEFT JOIN {self.schema}.processing_recipe_products mask_product
+                      ON mask_product.project_id = roi.project_id
+                     AND mask_product.id = CASE
+                        WHEN roi.metadata #>> '{{recipe_product_ids,mask}}' ~*
+                             '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$'
+                        THEN (roi.metadata #>> '{{recipe_product_ids,mask}}')::uuid
+                     END
                     ORDER BY checkpoint.position, roi.roi_index, roi.id""",
                 (list(grouped), project_id),
             )
             for row in cursor:
+                row["metadata"] = row.pop("hydrated_recipe_metadata")
                 grouped[row.pop("ml_checkpoint_id")].append(row)
         return grouped
 

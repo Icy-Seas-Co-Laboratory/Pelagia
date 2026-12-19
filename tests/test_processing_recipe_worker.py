@@ -1,7 +1,7 @@
 """Frozen frame recipes run through the existing worker, lease, and queue."""
 
 from Pelagia.domain import PipelineStage
-from Pelagia.services.processing_recipe_io import plan_frame_recipe, read_recipe_product
+from Pelagia.services.processing_recipe_io import plan_frame_recipe
 from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
 from Pelagia.workers.registry import default_handler_registry
 from Pelagia.workers.worker import Worker
@@ -30,14 +30,12 @@ def test_existing_segment_worker_executes_complete_frozen_recipe(postgres_repo):
     )
     assert saved is not None
     keys = {product["product_key"] for product in saved["products"]}
-    assert {"preprocessed", "threshold_mask", "augmented_mask"} <= keys
+    assert "preprocessed" in keys
+    assert "threshold_mask" not in keys
+    assert "augmented_mask" not in keys
     assert any(key.startswith("candidate/") for key in keys)
     assert any(key.startswith("refined/") for key in keys)
     assert environment.source_store.reads == 1
-    mask = read_recipe_product(
-        environment.context, environment.project_id, str(saved["id"]), "threshold_mask",
-    )
-    assert mask.shape == environment.source.shape
 
 
 def test_recipe_worker_honors_cancellation_at_publication_boundary(postgres_repo, monkeypatch):

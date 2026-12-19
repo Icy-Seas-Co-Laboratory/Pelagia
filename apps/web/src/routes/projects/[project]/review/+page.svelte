@@ -1029,7 +1029,7 @@
 					<div hidden={viewMode !== 'plot'} class="plot-strip"><PlotFilters {modelSources} {analysisProducts} {analysisProductId} {lifecycleState} {finalizationStatus} onanalysis={chooseAnalysis} bind:clusterFilter client={workspace.client} signal={workspace.signal} {scope} geometry={geometryRanges} active={viewMode === 'plot'} refresh={plotRevision} bind:plots onfocus={focusObservation} /></div>
 				{/if}
 				{#if resultsStatus === 'partial'}
-					<p class="notice" role="status">Showing a limited area search. Narrow the scope or add a filter to get a complete page.</p>
+					<p class="notice" role="status">{sortOrder === 'area' ? 'Showing a limited area search.' : 'Showing results from a limited evidence search.'} Narrow the scope or add a filter to get a complete page.</p>
 				{/if}
 				{#if error}
 					<p class="notice error" role="alert">{error}</p>
@@ -1038,9 +1038,9 @@
 				{:else if loading}
 					<p class="notice" role="status">Loading observations…</p>
 				{:else if observations.length === 0 && resultsStatus === 'partial'}
-					<p class="empty">No matches in the area range checked.</p>
+					<p class="empty">{sortOrder === 'area' ? 'No matches in the area range checked.' : 'No matches in the evidence checked.'}</p>
 				{:else if observations.length === 0}
-					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' || activeAnalysis || geometryRanges.length || plots.some((plot) => plot.bounds) ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : population === 'production' ? 'No production-preferred observations in this scope. Choose All completed retained results to inspect completed historical generations.' : 'No completed retained observations in this scope.'}</p>
+					<p class="empty">{searchTerm || methodFilter || labelFilter || annotationState !== 'any' || evidenceState !== 'any' || confidenceMin !== undefined || confidenceMax !== undefined || prototypeMin !== undefined || prototypeMax !== undefined || evidenceDisagreement || activeAnalysis || geometryRanges.length || plots.some((plot) => plot.bounds) ? 'No observations match these filters.' : generationId || runId ? 'This scope has no published observations.' : population === 'production' ? 'No production-preferred observations in this scope. Choose All completed retained results to inspect completed historical generations.' : 'No completed retained observations in this scope.'}</p>
 				{/if}
 				{#if viewMode !== 'table'}
 					<div class="renderer">

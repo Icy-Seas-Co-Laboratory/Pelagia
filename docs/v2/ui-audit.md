@@ -1,5 +1,18 @@
 # Pelagia v2 UI audit and Review acceptance
 
+## Status backlog and throughput — 2026-12-18
+
+Status shows queued job records, selected asset entries awaiting planning,
+planning runs, and deferred follow-up work as separate counts. It reports the
+current processing rate estimated from active job progress and the recent rate
+of ML evidence commits. Playwright exercised the summary and checked overflow at
+1440, 1280, and 390 pixels. Light and dark captures were inspected.
+
+Review resolves recorded pages before loading per-ROI annotation and model
+details. When an exact broad evidence query times out, Review can display a
+bounded set of matching evidence-backed ROIs and mark the search as limited.
+An exact total or next page requires an exact query.
+
 The parity matrix records the source state before remediation. The normative sources are
 the supplied `PELAGIA_V2_UI_STANDARD.md` (visual/interaction requirements) and
 `PELAGIA_V2_IMPLEMENTATION.md` (architecture and mode contracts). The legacy
@@ -372,7 +385,7 @@ along its sequence. See [Available workflows](workspace.md#available-workflows).
 | Annotation, storage, and provenance | The PostgreSQL-backed v2 flow exposes preferred and retained generation UUIDs, run lineage, and human annotations. Registry migration, unified evidence and taxonomy, and explicit SQLite interchange from the workspace remain open. [Implementation status](implementation-status.md) |
 | Multi-instance connectivity | The login form exposes a URL field and the default instance reported available. The server supplies configured URLs, and the browser keeps manually entered addresses. Hosted v1 discovery now adds named descriptions/access hints, an advertised default and explicit public demo-credential fill; see the 2026-12-07 record below. Live multi-host deployment and administrator editing remain open. |
 | Compatibility and modularity | The modular monorepo has an optional web app and a generated `/v2` client alongside legacy endpoints. This browser pass used one local v2 instance. Legacy and multi-instance compatibility require separate verification. [API contract](api-contract.md) |
-| Archival | Review exposes retained payload verification. Complete project manifests, verified isolated restoration, and cold-storage detachment still require implementation and validation. [Storage and archives](storage-and-archives.md) |
+| Archival | Review exposes retained payload verification. Operators can export, verify and detach through the CLI. Browser controls and production-volume acceptance remain open. [Storage and archives](storage-and-archives.md) |
 | Responsiveness | The local fixture was responsive in the browser, and the earlier 240-ROI measurement is documented above. Large operational catalogs still need server-side query and selection tests with production-like storage and network conditions. |
 
 ## Account, administration, and project creation milestone — 2026-12-02

@@ -137,6 +137,7 @@ def test_recipe_projection_reuses_exact_products_and_initializes_first_preferenc
     assert {item["id"] for item in preferred_observations} == {
         item["id"] for item in observations
     }
+
     with postgres_repo.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             f"""SELECT promoted_by_user_id, promotion_reason
@@ -171,6 +172,49 @@ def test_recipe_projection_reuses_exact_products_and_initializes_first_preferenc
         str(observations[0]["id"]), project_id=environment.project_id
     )[0]["id"] == annotation["id"]
     assert environment.output_store.writes == writes_before
+
+
+def test_recipe_descriptor_metadata_is_compact_at_rest_and_hydrated_on_read(
+    postgres_repo, tmp_path,
+):
+    environment, job = _completed_recipe(postgres_repo, tmp_path)
+    service = RecipeObservationProjectionService(postgres_repo)
+    service.project_job(project_id=environment.project_id, job_id=str(job["id"]))
+    outputs = RefinementGenerationRepository(postgres_repo).list_outputs(
+        projected_ids(environment.project_id, job["id"])["generation_id"],
+        project_id=environment.project_id,
+    )
+    output = outputs[0]
+    # Detailed reads preserve the old descriptor view without persisting it.
+    descriptors = output["metadata"]["recipe_product_descriptors"]
+    with postgres_repo.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT metadata FROM {postgres_repo.schema}.versioned_refined_rois WHERE id=%s",
+            (output["id"],),
+        )
+        assert "recipe_product_descriptors" not in cursor.fetchone()["metadata"]
+        # Seed one exact legacy copy to exercise the bounded, proof-carrying
+        # historical compactor rather than merely the new projection writer.
+        cursor.execute(
+            f"""UPDATE {postgres_repo.schema}.versioned_refined_rois
+                SET metadata = metadata || %s::jsonb WHERE id=%s""",
+            (json.dumps({"recipe_product_descriptors": descriptors}), output["id"]),
+        )
+        connection.commit()
+
+    compacted = service.compact_projected_descriptor_metadata(batch_size=1)
+    assert compacted["compacted"] == 1
+    with postgres_repo.connect() as connection:
+        metadata = connection.execute(
+            f"SELECT metadata FROM {postgres_repo.schema}.versioned_refined_rois WHERE id=%s",
+            (output["id"],),
+        ).fetchone()["metadata"]
+    assert "recipe_product_descriptors" not in metadata
+    restored = RefinementGenerationRepository(postgres_repo).get_output(
+        output["id"], project_id=environment.project_id,
+    )
+    assert restored is not None
+    assert restored["metadata"]["recipe_product_descriptors"] == descriptors
 
 
 def test_recipe_projection_conflict_rolls_back_checkpoint_marker_and_is_project_scoped(

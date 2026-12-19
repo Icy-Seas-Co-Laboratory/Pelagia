@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid5
 
-from .processing_recipe_products import RECIPE_JOB_STAGE
+from .processing_recipe_products import RECIPE_JOB_STAGE, ProcessingRecipeProductRepository
 
 
 PROJECTION_VERSION = "recipe-observation-projection.v1"
@@ -99,6 +99,36 @@ class RecipeObservationProjectionRepository:
 
     def __init__(self, repository: Any) -> None:
         self.repository = repository
+
+    def compact_projected_descriptor_metadata(
+        self, *, batch_size: int = 250, project_id: UUID | str | None = None,
+    ) -> dict[str, Any]:
+        """Remove one verified batch of duplicate recipe descriptors.
+
+        Canonical product descriptors are immutable and are addressed by the
+        product IDs already retained in each projected observation. The SQL
+        routine only compacts rows whose embedded descriptor JSON exactly
+        equals both scoped canonical records, so interrupted runs are safe to
+        repeat and non-recipe observations remain untouched. Calls always
+        rescan eligible rows from the beginning: this is intentional because a
+        locked row skipped by one concurrent pass must remain eligible later.
+        """
+        if not 1 <= int(batch_size) <= 10_000:
+            raise ValueError("batch_size must be between 1 and 10000.")
+        project = None if project_id is None else UUID(str(project_id))
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT id FROM {self.repository.schema}.compact_recipe_observation_descriptors(
+                    %s::uuid, %s::integer
+                )""",
+                (project, int(batch_size)),
+            )
+            rows = cursor.fetchall()
+            connection.commit()
+        return {
+            "compacted": len(rows),
+            "has_more": len(rows) == int(batch_size),
+        }
 
     def project_checkpoint(
         self,
@@ -520,8 +550,13 @@ class RecipeObservationProjectionRepository:
         # Immutable completed markers already retain the verified cardinality.
         # Retry must not deserialize every ROI descriptor for a finished frame.
         cursor.execute(
-            f"""SELECT * FROM {self.repository.schema}.processing_recipe_products
-            WHERE checkpoint_id = %s AND project_id = %s ORDER BY product_key""",
+            f"""SELECT {ProcessingRecipeProductRepository._product_columns()}
+            FROM {self.repository.schema}.processing_recipe_products product
+            LEFT JOIN {self.repository.schema}.processing_recipe_product_pairs pair
+              ON pair.id = product.pair_id
+             AND pair.project_id = product.project_id
+             AND pair.checkpoint_id = product.checkpoint_id
+            WHERE product.checkpoint_id = %s AND product.project_id = %s ORDER BY product.product_key""",
             (checkpoint["id"], checkpoint["project_id"]),
         )
         products = cursor.fetchall()
@@ -783,10 +818,6 @@ class RecipeObservationProjectionRepository:
             "recipe_product_keys": {
                 "roi": image_product["product_key"],
                 "mask": mask_product["product_key"],
-            },
-            "recipe_product_descriptors": {
-                "roi": image_descriptor,
-                "mask": mask_descriptor,
             },
             "recipe_result_metadata": metadata.get("refinement_metadata") or {},
             "source_seed_id": metadata.get("seed_id"),
@@ -1118,7 +1149,7 @@ class RecipeObservationProjectionRepository:
                     FROM {self.repository.schema}.processing_recipe_checkpoints
                     WHERE project_id = %s AND job_id = %s
                 ), products AS (
-                    SELECT product.id, product.product_key
+                    SELECT product.product_key
                     FROM {self.repository.schema}.processing_recipe_products product
                     JOIN checkpoints checkpoint
                       ON checkpoint.id = product.checkpoint_id
@@ -1126,9 +1157,9 @@ class RecipeObservationProjectionRepository:
                 )
                 SELECT (SELECT count(*) FROM checkpoints)::bigint AS checkpoint_count,
                        (SELECT coalesce(sum(product_count), 0) FROM checkpoints)::bigint AS declared_product_count,
-                       count(id)::bigint AS actual_product_count,
-                       count(id) FILTER (WHERE product_key ~ '^refined/[0-9]+/image$')::bigint AS refined_image_count,
-                       count(id) FILTER (WHERE product_key ~ '^refined/[0-9]+/mask$')::bigint AS refined_mask_count
+                       count(*)::bigint AS actual_product_count,
+                       count(*) FILTER (WHERE product_key ~ '^refined/[0-9]+/image$')::bigint AS refined_image_count,
+                       count(*) FILTER (WHERE product_key ~ '^refined/[0-9]+/mask$')::bigint AS refined_mask_count
                 FROM products""",
             (project, job_id),
         )

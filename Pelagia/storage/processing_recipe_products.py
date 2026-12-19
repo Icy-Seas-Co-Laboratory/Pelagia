@@ -18,6 +18,8 @@ from typing import Any
 from uuid import UUID, uuid5
 
 import numpy as np
+import psycopg
+from psycopg import sql
 
 from ..domain import PipelineStage
 from ..processing.roi_codec import roi_plane_dtype, roi_plane_index
@@ -266,6 +268,40 @@ def _publication_fingerprint(document: Mapping[str, Any]) -> str:
     return hashlib.sha256(b"pelagia-processing-recipe-publication:v1\0" + encoded).hexdigest()
 
 
+def _metadata_pairs(
+    products: Sequence[Mapping[str, Any]], *, checkpoint_id: UUID,
+) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """Return lossless metadata records shared by logical image/mask siblings.
+
+    This is intentionally conservative: a product remains self-contained unless
+    its matching ``/image`` and ``/mask`` product have byte-for-byte equivalent
+    JSON metadata.  The immutable publication fingerprint continues to use the
+    original product document, not this storage representation.
+    """
+    by_key = {str(product["product_key"]): product for product in products}
+    pairs: list[dict[str, str]] = []
+    pair_ids: dict[str, str] = {}
+    for image_key, image in by_key.items():
+        if not image_key.endswith("/image"):
+            continue
+        pair_key = image_key.removesuffix("/image")
+        mask_key = f"{pair_key}/mask"
+        mask = by_key.get(mask_key)
+        if mask is None or image["metadata"] != mask["metadata"]:
+            continue
+        pair_id = str(uuid5(checkpoint_id, f"metadata-pair:{pair_key}"))
+        pairs.append({
+            "id": pair_id,
+            "project_id": "",  # filled by the caller, beside its project fence
+            "checkpoint_id": str(checkpoint_id),
+            "pair_key": pair_key,
+            "metadata_json": json.dumps(image["metadata"], sort_keys=True),
+        })
+        pair_ids[image_key] = pair_id
+        pair_ids[mask_key] = pair_id
+    return pairs, pair_ids
+
+
 class ProcessingRecipeProductRepository:
     """Publish and read complete, immutable generalized-recipe work units."""
 
@@ -285,6 +321,7 @@ class ProcessingRecipeProductRepository:
         storage_policy: Mapping[str, Any],
         products: Sequence[Mapping[str, Any]],
         result_metadata: Mapping[str, Any] | None = None,
+        include_products: bool = True,
     ) -> dict[str, Any]:
         """Atomically register one fully staged work unit under its job lease."""
         project = _uuid(project_id, name="project_id")
@@ -352,7 +389,7 @@ class ProcessingRecipeProductRepository:
                             "This recipe work unit was already published with different frozen inputs, "
                             "settings, policy, products, or results."
                         )
-                    checkpoint = self._hydrate(cursor, existing)
+                    checkpoint = self._read_checkpoint(cursor, existing, include_products=include_products)
                     connection.commit()
                     return checkpoint
                 cursor.execute(
@@ -375,7 +412,7 @@ class ProcessingRecipeProductRepository:
                     cursor, project=project, checkpoint_id=checkpoint_id,
                     products=normalized_products,
                 )
-                checkpoint = self._hydrate(cursor, checkpoint_row)
+                checkpoint = self._hydrate(cursor, checkpoint_row) if include_products else checkpoint_row
             connection.commit()
         return checkpoint
 
@@ -387,6 +424,10 @@ class ProcessingRecipeProductRepository:
         checkpoint_id: UUID,
         products: list[dict[str, Any]],
     ) -> None:
+        pair_records, pair_ids = _metadata_pairs(products, checkpoint_id=checkpoint_id)
+        for pair in pair_records:
+            pair["project_id"] = str(project)
+        self._insert_metadata_pairs(cursor, pair_records)
         records = [
             {
                 "id": str(uuid5(checkpoint_id, product["product_key"])),
@@ -395,7 +436,10 @@ class ProcessingRecipeProductRepository:
                 "product_key": product["product_key"],
                 "role": product["role"],
                 "descriptor_json": json.dumps(product["descriptor"], sort_keys=True),
-                "metadata_json": json.dumps(product["metadata"], sort_keys=True),
+                "metadata_json": json.dumps(
+                    {} if product["product_key"] in pair_ids else product["metadata"], sort_keys=True,
+                ),
+                "pair_id": pair_ids.get(product["product_key"]),
             }
             for product in products
         ]
@@ -404,13 +448,33 @@ class ProcessingRecipeProductRepository:
                 f"""WITH source AS (
                     SELECT * FROM jsonb_to_recordset(%s::jsonb) AS row(
                         id text, project_id text, checkpoint_id text, product_key text,
-                        role text, descriptor_json text, metadata_json text
+                        role text, descriptor_json text, metadata_json text, pair_id text
                     )
                 )
                 INSERT INTO {self.repository.schema}.processing_recipe_products
-                    (id, project_id, checkpoint_id, product_key, role, descriptor, metadata)
+                    (id, project_id, checkpoint_id, product_key, role, descriptor, metadata, pair_id)
                 SELECT id::uuid, project_id::uuid, checkpoint_id::uuid, product_key, role,
-                       descriptor_json::jsonb, metadata_json::jsonb
+                       descriptor_json::jsonb, metadata_json::jsonb, pair_id::uuid
+                FROM source""",
+                (self._product_records_json(batch),),
+            )
+            if cursor.rowcount != len(batch):
+                raise RuntimeError("Processing recipe checkpoint has an incomplete product set.")
+
+    def _insert_metadata_pairs(self, cursor, pairs: list[dict[str, str]]) -> None:
+        """Insert pair metadata before members so the scoped FK is immediately valid."""
+        for batch in self._product_insert_batches(pairs):
+            cursor.execute(
+                f"""WITH source AS (
+                    SELECT * FROM jsonb_to_recordset(%s::jsonb) AS row(
+                        id text, project_id text, checkpoint_id text, pair_key text,
+                        metadata_json text
+                    )
+                )
+                INSERT INTO {self.repository.schema}.processing_recipe_product_pairs
+                    (id, project_id, checkpoint_id, pair_key, metadata)
+                SELECT id::uuid, project_id::uuid, checkpoint_id::uuid, pair_key,
+                       metadata_json::jsonb
                 FROM source""",
                 (self._product_records_json(batch),),
             )
@@ -441,6 +505,209 @@ class ProcessingRecipeProductRepository:
             batches.append(batch)
         return batches
 
+    def normalize_pair_metadata(
+        self, *, batch_size: int = 250, project_id: UUID | str | None = None,
+        checkpoint_start: UUID | None = None, checkpoint_stop: UUID | None = None,
+        after: tuple[UUID, str] | None = None,
+    ) -> dict[str, Any]:
+        """Losslessly normalize one bounded batch of historical ROI product pairs.
+
+        It is deliberately an operator-invoked, resumable operation rather than
+        migration SQL: installations can have terabytes of immutable product
+        history, and an interrupted batch remains valid because the pair record
+        is committed before both member records are compressed.
+        """
+        if not 1 <= int(batch_size) <= 10_000:
+            raise ValueError("batch_size must be between 1 and 10000.")
+        project = None if project_id is None else _uuid(project_id, name="project_id")
+        ranged = checkpoint_start is not None
+        if (checkpoint_stop is not None or after is not None) and not ranged:
+            raise ValueError("A checkpoint range requires a start.")
+        scope = "AND image.project_id = %s" if ranged else "AND (%s::uuid IS NULL OR image.project_id = %s)"
+        parameters: list[Any] = [project] if ranged else [project, project]
+        lock = "FOR UPDATE OF image, mask SKIP LOCKED"
+        if ranged:
+            if project is None:
+                raise ValueError("A checkpoint range must be scoped to a project.")
+            scope += " AND image.checkpoint_id >= %s"
+            parameters.append(checkpoint_start)
+            if checkpoint_stop is not None:
+                scope += " AND image.checkpoint_id < %s"
+                parameters.append(checkpoint_stop)
+            if after is not None:
+                scope += " AND (image.checkpoint_id, image.product_key) > (%s, %s)"
+                parameters.extend(after)
+            lock = "FOR UPDATE OF image, mask"
+        parameters.append(int(batch_size))
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT image.id AS image_id, mask.id AS mask_id,
+                           image.project_id, image.checkpoint_id,
+                           left(image.product_key, length(image.product_key) - 6) AS pair_key,
+                           image.metadata
+                    FROM {self.repository.schema}.processing_recipe_products image
+                    JOIN {self.repository.schema}.processing_recipe_products mask
+                      ON mask.project_id = image.project_id
+                     AND mask.checkpoint_id = image.checkpoint_id
+                     AND mask.product_key = left(image.product_key, length(image.product_key) - 6) || '/mask'
+                    WHERE image.pair_id IS NULL
+                      AND mask.pair_id IS NULL
+                      AND right(image.product_key, 6) = '/image'
+                      AND image.metadata = mask.metadata
+                      {scope}
+                      AND NOT EXISTS (
+                        SELECT 1 FROM {self.repository.schema}.project_archive_fences fence
+                        WHERE fence.project_id = image.project_id
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM {self.repository.schema}.project_removal_operations operation
+                        WHERE operation.project_id = image.project_id
+                      )
+                    ORDER BY image.checkpoint_id, image.product_key
+                    LIMIT %s
+                    {lock}""",
+                parameters,
+            )
+            candidates = cursor.fetchall()
+            if not candidates:
+                connection.commit()
+                return {"pairs": 0, "products": 0, "has_more": False, **({"next_key": None} if ranged else {})}
+            pairs = [
+                {
+                    "id": str(uuid5(row["checkpoint_id"], f"metadata-pair:{row['pair_key']}")),
+                    "project_id": str(row["project_id"]),
+                    "checkpoint_id": str(row["checkpoint_id"]),
+                    "pair_key": row["pair_key"],
+                    "metadata_json": json.dumps(row["metadata"], sort_keys=True),
+                }
+                for row in candidates
+            ]
+            self._insert_metadata_pairs(cursor, pairs)
+            members = [
+                {
+                    "id": str(member_id),
+                    "project_id": str(row["project_id"]),
+                    "checkpoint_id": str(row["checkpoint_id"]),
+                    "pair_id": pair["id"],
+                }
+                for row, pair in zip(candidates, pairs, strict=True)
+                for member_id in (row["image_id"], row["mask_id"])
+            ]
+            cursor.execute(
+                f"""WITH source AS (
+                    SELECT * FROM jsonb_to_recordset(%s::jsonb) AS row(
+                        id text, project_id text, checkpoint_id text, pair_id text
+                    )
+                )
+                UPDATE {self.repository.schema}.processing_recipe_products product
+                SET pair_id = source.pair_id::uuid, metadata = '{{}}'::jsonb
+                FROM source
+                WHERE product.id = source.id::uuid
+                  AND product.project_id = source.project_id::uuid
+                  AND product.checkpoint_id = source.checkpoint_id::uuid
+                  AND product.pair_id IS NULL""",
+                (self._product_records_json(members),),
+            )
+            updated = cursor.rowcount
+            if updated != len(members):
+                raise RuntimeError("A recipe product pair changed during normalization.")
+            connection.commit()
+        result = {
+            "pairs": len(candidates),
+            "products": int(updated),
+            "has_more": len(candidates) == int(batch_size),
+        }
+        if ranged:
+            last = candidates[-1]
+            result["next_key"] = (str(last["checkpoint_id"]), last["pair_key"] + "/image")
+        return result
+
+    def consolidate_indexes_concurrently(
+        self, *, drop_legacy_indexes: bool = False, lock_timeout_ms: int = 2_000,
+    ) -> dict[str, Any]:
+        """Build the scoped uniqueness index outside a migration transaction.
+
+        ``CREATE INDEX CONCURRENTLY`` is required on large live product tables,
+        so this method uses a dedicated autocommit session.  The compatibility
+        constraint is retained unless explicitly requested; after the new index
+        is valid, its short metadata-only removal can be retried safely during a
+        quiet period if the configured lock timeout expires.
+        """
+        if not 0 <= int(lock_timeout_ms) <= 60_000:
+            raise ValueError("lock_timeout_ms must be between 0 and 60000.")
+        table = sql.Identifier(self.repository.schema, "processing_recipe_products")
+        scoped_index_name = "idx_processing_recipe_products_project_checkpoint_key_unique"
+        scoped_index = sql.Identifier(scoped_index_name)
+        legacy_index = sql.Identifier(
+            self.repository.schema, "idx_processing_recipe_products_project_checkpoint",
+        )
+        pair_index_name = "idx_processing_recipe_products_pair"
+        pair_index = sql.Identifier(pair_index_name)
+        with psycopg.connect(
+            self.repository.config.database.dsn,
+            connect_timeout=self.repository.config.database.connect_timeout_s,
+            autocommit=True,
+        ) as connection, connection.cursor() as cursor:
+            for index_name in (scoped_index_name, pair_index_name):
+                cursor.execute(
+                    """SELECT index_row.indisvalid, index_row.indisready
+                       FROM pg_index index_row
+                       JOIN pg_class relation ON relation.oid = index_row.indexrelid
+                       JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+                       WHERE namespace.nspname = %s AND relation.relname = %s""",
+                    (self.repository.schema, index_name),
+                )
+                state = cursor.fetchone()
+                if state is not None and not (state[0] and state[1]):
+                    cursor.execute(
+                        sql.SQL("DROP INDEX CONCURRENTLY {}").format(
+                            sql.Identifier(self.repository.schema, index_name),
+                        ),
+                    )
+            cursor.execute(
+                sql.SQL("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {} ON {} "
+                        "(project_id, checkpoint_id, product_key)").format(scoped_index, table),
+            )
+            cursor.execute(
+                sql.SQL("CREATE INDEX CONCURRENTLY IF NOT EXISTS {} ON {} "
+                        "(project_id, checkpoint_id, pair_id) WHERE pair_id IS NOT NULL").format(
+                    pair_index, table,
+                ),
+            )
+            cursor.execute(
+                """SELECT relation.relname, index_row.indisvalid, index_row.indisready
+                   FROM pg_index index_row
+                   JOIN pg_class relation ON relation.oid = index_row.indexrelid
+                   JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+                   WHERE namespace.nspname = %s AND relation.relname = ANY(%s::text[])""",
+                (self.repository.schema, [scoped_index_name, pair_index_name]),
+            )
+            states = {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
+            if any(states.get(name) != (True, True) for name in (scoped_index_name, pair_index_name)):
+                raise RuntimeError("Concurrent recipe-product index build did not become valid and ready.")
+            result: dict[str, Any] = {
+                "scoped_unique_index": "ready", "pair_index": "ready", "legacy_dropped": False,
+            }
+            if not drop_legacy_indexes:
+                return result
+            cursor.execute("SELECT set_config('lock_timeout', %s, false)", (f"{int(lock_timeout_ms)}ms",))
+            cursor.execute(
+                """SELECT conname FROM pg_constraint
+                   WHERE conrelid = %s::regclass AND contype = 'u'
+                     AND pg_get_constraintdef(oid) LIKE 'UNIQUE (checkpoint_id, product_key)%'""",
+                (f"{self.repository.schema}.processing_recipe_products",),
+            )
+            constraint = cursor.fetchone()
+            if constraint is not None:
+                cursor.execute(
+                    sql.SQL("ALTER TABLE {} DROP CONSTRAINT {}").format(
+                        table, sql.Identifier(constraint[0]),
+                    ),
+                )
+            cursor.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {}").format(legacy_index))
+            result["legacy_dropped"] = True
+            return result
+
     def list_checkpoints(self, job_id: str, *, project_id: str, after_frame: int = -1, limit: int = 20) -> list[dict[str, Any]]:
         with self.repository.connect() as connection, connection.cursor() as cursor:
             cursor.execute(f"""SELECT checkpoint.id, frame.frame_index, checkpoint.product_count,
@@ -453,18 +720,26 @@ class ProcessingRecipeProductRepository:
 
     def list_products(self, checkpoint_id: str, *, project_id: str, after_key: str = "", limit: int = 48, role: str | None = None) -> list[dict[str, Any]]:
         with self.repository.connect() as connection, connection.cursor() as cursor:
-            cursor.execute(f"""SELECT id, product_key, role, descriptor, metadata
-                FROM {self.repository.schema}.processing_recipe_products
-                WHERE project_id = %s AND checkpoint_id = %s AND product_key > %s
+            cursor.execute(f"""SELECT {self._product_columns()}
+                FROM {self.repository.schema}.processing_recipe_products product
+                LEFT JOIN {self.repository.schema}.processing_recipe_product_pairs pair
+                  ON pair.id = product.pair_id
+                 AND pair.project_id = product.project_id
+                 AND pair.checkpoint_id = product.checkpoint_id
+                WHERE product.project_id = %s AND product.checkpoint_id = %s AND product.product_key > %s
                   AND (%s::text IS NULL OR role = %s)
-                ORDER BY product_key LIMIT %s""", (project_id, checkpoint_id, after_key, role, role, limit))
+                ORDER BY product.product_key LIMIT %s""", (project_id, checkpoint_id, after_key, role, role, limit))
             return cursor.fetchall()
 
     def get_product(self, checkpoint_id: str, product_key: str, *, project_id: str) -> dict[str, Any] | None:
         with self.repository.connect() as connection, connection.cursor() as cursor:
-            cursor.execute(f"""SELECT id, product_key, role, descriptor, metadata
-                FROM {self.repository.schema}.processing_recipe_products
-                WHERE project_id = %s AND checkpoint_id = %s AND product_key = %s""", (project_id, checkpoint_id, product_key))
+            cursor.execute(f"""SELECT {self._product_columns()}
+                FROM {self.repository.schema}.processing_recipe_products product
+                LEFT JOIN {self.repository.schema}.processing_recipe_product_pairs pair
+                  ON pair.id = product.pair_id
+                 AND pair.project_id = product.project_id
+                 AND pair.checkpoint_id = product.checkpoint_id
+                WHERE product.project_id = %s AND product.checkpoint_id = %s AND product.product_key = %s""", (project_id, checkpoint_id, product_key))
             return cursor.fetchone()
 
     def get(
@@ -482,7 +757,7 @@ class ProcessingRecipeProductRepository:
             return None if row is None else self._hydrate(cursor, row)
 
     def get_for_job_unit(
-        self, job_id: UUID | str, unit_key: str, *, project_id: UUID | str,
+        self, job_id: UUID | str, unit_key: str, *, project_id: UUID | str, include_products: bool = True,
     ) -> dict[str, Any] | None:
         job = _uuid(job_id, name="job_id")
         project = _uuid(project_id, name="project_id")
@@ -494,7 +769,21 @@ class ProcessingRecipeProductRepository:
                 (project, job, unit),
             )
             row = cursor.fetchone()
-            return None if row is None else self._hydrate(cursor, row)
+            return None if row is None else self._read_checkpoint(cursor, row, include_products=include_products)
+
+    def _read_checkpoint(
+        self, cursor, checkpoint: Mapping[str, Any], *, include_products: bool,
+    ) -> dict[str, Any]:
+        if include_products:
+            return self._hydrate(cursor, checkpoint)
+        cursor.execute(
+            f"""SELECT count(*) AS product_count FROM {self.repository.schema}.processing_recipe_products
+            WHERE checkpoint_id = %s AND project_id = %s""",
+            (checkpoint["id"], checkpoint["project_id"]),
+        )
+        if cursor.fetchone()["product_count"] != int(checkpoint["product_count"]):
+            raise RuntimeError("Processing recipe checkpoint has an incomplete product set.")
+        return dict(checkpoint)
 
     def _validate_job_and_input(
         self, cursor, *, project_id: UUID, job_id: UUID, binding: Mapping[str, Any],
@@ -546,11 +835,23 @@ class ProcessingRecipeProductRepository:
 
     def _hydrate(self, cursor, checkpoint: Mapping[str, Any]) -> dict[str, Any]:
         cursor.execute(
-            f"""SELECT * FROM {self.repository.schema}.processing_recipe_products
-            WHERE checkpoint_id = %s AND project_id = %s ORDER BY product_key""",
+            f"""SELECT {self._product_columns()}
+            FROM {self.repository.schema}.processing_recipe_products product
+            LEFT JOIN {self.repository.schema}.processing_recipe_product_pairs pair
+              ON pair.id = product.pair_id
+             AND pair.project_id = product.project_id
+             AND pair.checkpoint_id = product.checkpoint_id
+            WHERE product.checkpoint_id = %s AND product.project_id = %s ORDER BY product.product_key""",
             (checkpoint["id"], checkpoint["project_id"]),
         )
         products = cursor.fetchall()
         if len(products) != int(checkpoint["product_count"]):
             raise RuntimeError("Processing recipe checkpoint has an incomplete product set.")
         return {**dict(checkpoint), "products": products}
+
+    @staticmethod
+    def _product_columns() -> str:
+        """The historical product result shape, with pair metadata transparently restored."""
+        return """product.id, product.project_id, product.checkpoint_id, product.product_key,
+                  product.role, product.descriptor, COALESCE(pair.metadata, product.metadata) AS metadata,
+                  product.created_at, product.pair_id"""

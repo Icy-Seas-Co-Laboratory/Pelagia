@@ -26,7 +26,7 @@
 	type Job = { id: string; summary?: string; stage?: string; status: string; job_kind?: string | null; producer_job_id?: string | null; ml_stage?: MlStage | null; asset_id?: string | null; asset_filename?: string | null; control_reason?: string | null; progress?: { percent?: number | null; stage?: string; phase?: string | null; unit?: string | null; current?: { frame_index?: number }; rate?: { available?: boolean; units_per_second?: number | null }; message?: string | null; attempt_current?: boolean; total?: number | null; completed?: number | null }; error_message?: string | null; failure_category?: string | null; attempt_count?: number; max_attempts?: number; available_at?: string | null; created_at?: string | null; started_at?: string | null; finished_at?: string | null; updated_at?: string | null; archived?: boolean; generation_id?: string | null; generation_completed_at?: string | null; processing_warnings?: string[] | null; source_frame_count_reported?: number | null; source_frame_count_decoded?: number | null };
 	type ResultPage<T> = { items: T[]; next_cursor?: string | null; stage_catalog?: string[]; column_catalog?: { id: string; label: string; type: string; field?: string; editable?: boolean; sort_key?: string }[]; comparison_target?: ProductionTarget | null; target_assessment_scope?: 'loaded_assets' | 'asset_pages_only' | null };
 	type Probe = { status: string; checked: boolean; configured?: boolean };
-	type Overview = { as_of: string; health: { status: string; reasons: string[]; api: Probe; database: Probe }; workers: { scope: string; online: number; busy: number }; queue: { total: Record<string, number | unknown>; by_stage: { stage: string; job_count: number }[]; health: Record<string, unknown>; recent_failures: Job[]; retrying_jobs?: Job[]; dependency_waiting_jobs?: Job[] } };
+	type Overview = { as_of: string; health: { status: string; reasons: string[]; api: Probe; database: Probe }; workers: { scope: string; online: number; busy: number }; queue: { total: Record<string, number | unknown>; by_stage: { stage: string; job_count: number }[]; health: Record<string, unknown>; recent_failures: Job[]; retrying_jobs?: Job[]; dependency_waiting_jobs?: Job[] }; backlog?: Schema['DashboardOverview']['backlog']; throughput?: Schema['DashboardOverview']['throughput'] };
 	type OracleRecovery = { dependency: 'oracle_builder'; processing_open?: boolean; waiting: number; manual_retry_eligible: number; total_recoverable: number; retried?: number; auto_recovery: { enabled: boolean; poll_seconds: number } };
 	type Inspection = { job: Job; events: Record<string, unknown>[]; next_event_after_id: number | null };
 	type Action = 'pause' | 'resume' | 'retry' | 'stop' | 'archive' | 'unarchive';
@@ -151,6 +151,9 @@
 	const hiddenSelectionCount = $derived(selectedJobIds.filter((id) => !sortedJobs.some((job) => job.id === id)).length);
 	const workingCount = $derived(Number(overview?.queue.total.working ?? 0) + Number(overview?.queue.total.leased ?? 0));
 	const waitingCount = $derived(Number(overview?.queue.total.queued ?? 0));
+	const queuedJobCount = $derived(overview?.backlog?.materialized_jobs.queued ?? waitingCount);
+	const rate = (value: number | null | undefined, unit: string) =>
+		value == null ? 'Unavailable' : `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unit}/s`;
 	const queueJobCount = $derived(queuedOnly ? waitingCount : waitingCount + workingCount + Number(overview?.queue.total.paused ?? 0));
 	const shownJobCount = $derived(activities?.items.length ?? 0);
 	const jobCountLabel = $derived(view === 'queue' && overview && activities
@@ -639,7 +642,12 @@
 			{#if overview}
 				<dl class="indices" aria-label="Current project queue">
 					<div><dt>Working</dt><dd>{workingCount.toLocaleString()}</dd></div>
-					<div><dt>Waiting</dt><dd>{waitingCount.toLocaleString()}</dd></div>
+					<div><dt>Queued jobs</dt><dd>{queuedJobCount.toLocaleString()}</dd></div>
+					{#if overview.backlog}
+						<div title="Asset entries awaiting planning across submitted runs"><dt>Assets awaiting planning</dt><dd>{overview.backlog.assets_awaiting_planning.toLocaleString()}</dd></div>
+						{#if overview.backlog.planning_submissions}<div><dt>Runs being planned</dt><dd>{overview.backlog.planning_submissions.toLocaleString()}</dd></div>{/if}
+						{#if overview.backlog.deferred_successor_dispatches}<div><dt>Deferred follow-up jobs</dt><dd>{overview.backlog.deferred_successor_dispatches.toLocaleString()}</dd></div>{/if}
+					{/if}
 					{#if oracleWaitingCount}<div><dt>Waiting for Oracle Builder</dt><dd>{oracleWaitingCount.toLocaleString()}</dd></div>{/if}
 					{#if retryingCount}<div><dt>Retrying</dt><dd>{retryingCount.toLocaleString()}</dd></div>{/if}
 					<div><dt>Paused</dt><dd>{Number(overview.queue.total.paused ?? 0).toLocaleString()}</dd></div>
@@ -650,6 +658,13 @@
 					<div><dt>API</dt><dd>{overview.health.api.status === 'available' ? 'Connected' : overview.health.api.status}</dd></div>
 					<div class="workers"><dt>Workers</dt><dd>{overview.workers.online.toLocaleString()} online · {overview.workers.busy.toLocaleString()} active <small title="Worker activity covers the server; job counts above are limited to this project.">(server)</small></dd></div>
 				</dl>
+				{#if overview.throughput}
+					<dl class="indices throughput" aria-label="Recent project throughput">
+						<div title={overview.throughput.processing.window_seconds ? 'Estimated from recently committed processing frames' : 'Estimated from recent progress reported by active processing jobs'}><dt>Processing</dt><dd>{rate(overview.throughput.processing.units_per_second, 'frames')}</dd></div>
+						<div title="ROIs with evidence committed during the measurement window"><dt>ML classification</dt><dd>{rate(overview.throughput.ml.units_per_second, 'ROIs')}</dd></div>
+						{#if overview.throughput.ml.window_seconds}<div><dt>ML measurement window</dt><dd>{(overview.throughput.ml.window_seconds / 60).toLocaleString(undefined, { maximumFractionDigits: 1 })} min</dd></div>{/if}
+					</dl>
+				{/if}
 				{#if oracleRecovery && oracleRecovery.total_recoverable > 0}
 					<section class="oracle-recovery" aria-label="Oracle Builder recovery">
 						<div><strong>Oracle Builder jobs</strong><span>{oracleRecovery.waiting.toLocaleString()} waiting for Oracle Builder · {oracleRecovery.manual_retry_eligible.toLocaleString()} eligible to retry</span><HelpChip topic="oracle-recovery" label="Help with Oracle Builder recovery" /></div>

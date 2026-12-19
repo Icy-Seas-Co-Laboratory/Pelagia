@@ -41,6 +41,16 @@ class ArchiveCatalogIntegrityError(ArchiveCatalogError):
 
 
 @dataclass(frozen=True, slots=True)
+class ArchiveCatalogSidecarSummary:
+    """Verified identity and coverage of one archive-local SQLite sidecar."""
+
+    archive_id: uuid.UUID
+    entry_count: int
+    entries_sha256: str
+    file_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class ArchiveCatalogSource:
     """A sidecar selected by name from one reserved archive-catalog directory.
 
@@ -308,6 +318,29 @@ def _read_sidecar(
     if expected_sha256 is not None and _sha256_path(path) != file_digest_before:
         raise ArchiveCatalogIntegrityError("archive catalog sidecar changed while it was read")
     return archive_id, count, metadata["entries_sha256"]
+
+
+def verify_sidecar(
+    path: Path | str,
+    *,
+    expected_sha256: str | None = None,
+    expected_archive_id: uuid.UUID | str | None = None,
+) -> ArchiveCatalogSidecarSummary:
+    """Validate an archive-local UUID sidecar and return its durable summary.
+
+    Archive verification and a future isolated restore can share this small
+    receipt without reaching into the catalog's private SQLite implementation.
+    """
+    source = Path(path)
+    archive_id, entry_count, entries_sha256 = _read_sidecar(
+        source, expected_sha256, expected_archive_id,
+    )
+    return ArchiveCatalogSidecarSummary(
+        archive_id=archive_id,
+        entry_count=entry_count,
+        entries_sha256=entries_sha256,
+        file_sha256=_sha256_path(source),
+    )
 
 
 def _copy_sidecar_records(

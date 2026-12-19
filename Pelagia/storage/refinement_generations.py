@@ -12,6 +12,7 @@ from .blob_store import project_hot_store
 import json
 import math
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Sequence
 from uuid import UUID
@@ -333,6 +334,8 @@ class RefinementGenerationRepository:
                         raw = (archived["oracle_result"].get("output") or {}).get("prototype_similarity")
                         if isinstance(summary, dict) and isinstance(raw, dict) and "similarities" in raw:
                             summary.setdefault("similarities", raw["similarities"])
+                if row is not None:
+                    self._hydrate_recipe_product_descriptors(cursor, project, [row])
         if row is not None:
             row["candidate_detection_id"] = row["input_candidate_id"]
         return row
@@ -375,7 +378,75 @@ class RefinementGenerationRepository:
                     ORDER BY rois.id LIMIT %s""",
                     (*self._model_evidence_source_params(None, None), generation, project, after, after, limit),
                 )
-                return cursor.fetchall()
+                rows = cursor.fetchall()
+                self._hydrate_recipe_product_descriptors(cursor, project, rows)
+                return rows
+
+    def _hydrate_recipe_product_descriptors(
+        self, cursor, project_id: UUID, outputs: Sequence[dict[str, Any]],
+    ) -> None:
+        """Restore the legacy descriptor view from canonical immutable products.
+
+        Projection metadata stores product IDs rather than another copy of each
+        descriptor. This read-time adapter keeps detailed-output callers
+        compatible while leaving broad Review result paths free of descriptor
+        joins and large JSON response fields.
+        """
+        requested: dict[UUID, tuple[UUID | None, str | None, list[tuple[dict[str, Any], str]]]] = {}
+        for output in outputs:
+            metadata = output.get("metadata")
+            if not isinstance(metadata, Mapping):
+                continue
+            ids = metadata.get("recipe_product_ids")
+            keys = metadata.get("recipe_product_keys")
+            if not isinstance(ids, Mapping):
+                continue
+            descriptors = metadata.get("recipe_product_descriptors")
+            checkpoint = metadata.get("recipe_checkpoint_id")
+            try:
+                checkpoint_id = None if checkpoint is None else UUID(str(checkpoint))
+            except (TypeError, ValueError):
+                continue
+            for kind in ("roi", "mask"):
+                if isinstance(descriptors, Mapping) and isinstance(descriptors.get(kind), Mapping):
+                    continue
+                try:
+                    product_id = UUID(str(ids[kind]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                product_key = keys.get(kind) if isinstance(keys, Mapping) else None
+                if product_key is not None and not isinstance(product_key, str):
+                    continue
+                expected_checkpoint, expected_key, targets = requested.setdefault(
+                    product_id, (checkpoint_id, product_key, []),
+                )
+                if expected_checkpoint != checkpoint_id or expected_key != product_key:
+                    continue
+                targets.append((output, kind))
+        if not requested:
+            return
+        cursor.execute(
+            f"""SELECT id, checkpoint_id, product_key, descriptor
+                FROM {self.repository.schema}.processing_recipe_products
+                WHERE project_id = %s AND id = ANY(%s::uuid[])""",
+            (project_id, list(requested)),
+        )
+        products = {row["id"]: row for row in cursor.fetchall()}
+        for product_id, (checkpoint_id, expected_key, targets) in requested.items():
+            product = products.get(product_id)
+            if (
+                product is None
+                or (checkpoint_id is not None and product["checkpoint_id"] != checkpoint_id)
+                or (expected_key is not None and product["product_key"] != expected_key)
+                or not isinstance(product["descriptor"], Mapping)
+            ):
+                continue
+            for output, kind in targets:
+                metadata = dict(output["metadata"])
+                descriptors = dict(metadata.get("recipe_product_descriptors") or {})
+                descriptors[kind] = dict(product["descriptor"])
+                metadata["recipe_product_descriptors"] = descriptors
+                output["metadata"] = metadata
 
     def query_outputs(
         self,
@@ -404,6 +475,7 @@ class RefinementGenerationRepository:
         evidence_disagreement: bool = False,
         analysis_product_id: UUID | str | None = None, analysis_cluster_labels: Sequence[int] = (),
         collection_id: UUID | str | None = None,
+        candidate_observation_ids: Sequence[UUID | str] = (),
         limit: int = 100,
         statement_timeout_ms: int | None = None,
         area_window: bool = False,
@@ -438,6 +510,9 @@ class RefinementGenerationRepository:
         if method:
             conditions.append("rois.refinement_method = %s")
             params.append(method)
+        if candidate_observation_ids:
+            conditions.append("rois.id = ANY(%s::uuid[])")
+            params.append([_uuid(value, name="candidate_observation_id") for value in candidate_observation_ids])
 
         # A raster's canvas is deliberately distinct from the object's mask
         # area.  Keep this expression aligned with ``_observation_view``: a
@@ -537,9 +612,13 @@ class RefinementGenerationRepository:
         with self.repository.connect() as connection, connection.cursor() as cursor:
             if statement_timeout_ms is not None:
                 cursor.execute("SELECT set_config('statement_timeout', %s, true)", (str(statement_timeout_ms),))
-            if sort == "area":
+            if sort in {"area", "recorded"}:
                 # Resolve the page before loading per-ROI annotations, tags or
-                # inference evidence. Scope filters use their own subqueries.
+                # inference evidence.  This is especially important for the
+                # normal recorded Review order: a broad project must not run
+                # those per-ROI sidecar lookups before LIMIT, or a populated
+                # ML-evidence view can time out and appear empty.
+                # Scope filters retain their own membership subqueries.
                 schema = self.repository.schema
                 asset_join = f"""LEFT JOIN {schema}.raw_assets AS asset
                     ON asset.id = rois.asset_id AND asset.project_id = rois.project_id"""
@@ -640,6 +719,65 @@ class RefinementGenerationRepository:
                 ) + order_params + [limit],
             )
             return cursor.fetchall()
+
+    def evidence_candidate_observation_ids(
+        self,
+        *,
+        project_id: UUID | str,
+        inference_run_id: UUID | str | None = None,
+        model_source_id: UUID | str | None = None,
+        limit: int = 1_024,
+        statement_timeout_ms: int | None = None,
+    ) -> list[UUID]:
+        """Return a bounded, immediately-readable evidence candidate set.
+
+        This is deliberately not a replacement for the exact Review query. It
+        is an emergency browse fallback when a broad evidence-filtered page
+        exhausts its UI deadline: IDs come directly from the durable evidence
+        ledger's project index, and the caller re-applies the full Review scope
+        before showing them.  It never supplies a cursor or an exact count.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10_000:
+            raise ValueError("candidate limit must be between 1 and 10,000.")
+        project = _uuid(project_id, name="project_id")
+        run = None if inference_run_id is None else _uuid(inference_run_id, name="inference_run_id")
+        source = None if model_source_id is None else _uuid(model_source_id, name="model_source_id")
+        schema = self.repository.schema
+        conditions = [
+            "evidence.project_id = %s",
+            "evidence.versioned_observation_id IS NOT NULL",
+            "evidence.ml_claim_id IS NOT NULL",
+        ]
+        params: list[Any] = [project]
+        joins = ""
+        if run is not None:
+            conditions.append("evidence.inference_run_id = %s")
+            params.append(run)
+        if source is not None:
+            joins = f"""JOIN {schema}.classification_inference_runs AS inference
+                          ON inference.id = evidence.inference_run_id
+                         AND inference.project_id = evidence.project_id
+                        JOIN {schema}.model_artifacts AS artifact
+                          ON artifact.id = inference.model_artifact_id
+                         AND artifact.project_id = inference.project_id
+                         AND artifact.task = inference.evidence_kind"""
+            conditions.append("artifact.id = %s")
+            params.append(source)
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            if statement_timeout_ms is not None:
+                cursor.execute("SELECT set_config('statement_timeout', %s, true)", (str(statement_timeout_ms),))
+            cursor.execute(
+                f"""SELECT evidence.versioned_observation_id
+                    FROM {schema}.classification_evidence AS evidence
+                    {joins}
+                    WHERE {' AND '.join(conditions)}
+                    LIMIT %s""",
+                [*params, limit],
+            )
+            # Repeated inference runs can legitimately cover one observation.
+            # Preserve the cheap indexed fetch while removing duplicates before
+            # the exact scope query below.
+            return list(dict.fromkeys(row["versioned_observation_id"] for row in cursor.fetchall()))
 
     def production_roi_count(self, *, project_id: UUID | str) -> int:
         """Count the unfiltered Production population on explicit request."""

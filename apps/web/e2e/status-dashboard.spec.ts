@@ -33,6 +33,44 @@ async function theme(page: Page, value: 'light' | 'dark') {
 	await page.getByRole('button', { name: 'Close preferences' }).click();
 }
 
+test('Status shows the project backlog and recent processing rates', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.route('**/api/v2/dashboard/overview', async (route) => {
+		const response = await route.fetch();
+		await route.fulfill({ response, json: {
+			...await response.json(),
+			backlog: {
+				materialized_jobs: { queued: 55, leased: 5, working: 16, paused: 0, active: 76 },
+				assets_awaiting_planning: 577, planning_submissions: 3, deferred_successor_dispatches: 1,
+			},
+			throughput: {
+				processing: { units_per_second: 42.5 },
+				ml: { units_per_second: 315, window_seconds: 300 },
+			},
+		} });
+	});
+	await signIn(page);
+	const queue = page.locator('dl[aria-label="Current project queue"]');
+	await expect(queue).toContainText('Queued jobs55');
+	await expect(queue).toContainText('Assets awaiting planning577');
+	await expect(queue).toContainText('Runs being planned3');
+	await expect(queue).toContainText('Deferred follow-up jobs1');
+	const throughput = page.locator('dl[aria-label="Recent project throughput"]');
+	await expect(throughput).toContainText('42.5 frames/s');
+	await expect(throughput).toContainText('315 ROIs/s');
+	await expect(throughput).toContainText('5 min');
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'status-backlog-light-1440x900');
+	await theme(page, 'dark');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await expect(throughput).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await capture(page, 'status-backlog-dark-1280x800');
+	await page.setViewportSize({ width: 390, height: 820 });
+	await expect(throughput).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+});
+
 test('Process Job Queue shares inspection, history and all three selection views', async ({ page }) => {
 	const errors: Error[] = [];
 	page.on('pageerror', (error) => errors.push(error));

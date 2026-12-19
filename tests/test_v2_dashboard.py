@@ -319,6 +319,92 @@ def test_dashboard_overview_prioritizes_project_scoped_retry_and_terminal_failur
     assert "private failure" not in serialized
 
 
+def test_dashboard_overview_reports_materialized_and_population_backlog_separately(postgres_repo):
+    project = postgres_repo.create_project(f"dashboard-backlog-{uuid4()}")
+    headers = _authorization(postgres_repo, project["id"], role="viewer")
+    run_id, pending_asset, _ = _asset(postgres_repo, project["id"])
+    planned_run, planned_asset, planned_frame = _asset(postgres_repo, project["id"])
+    root = postgres_repo.create_job(
+        PipelineStage.SEGMENT, project_id=str(project["id"]),
+        run_id=run_id, asset_id=planned_asset,
+    )
+    submission_id = uuid4()
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"""INSERT INTO {postgres_repo.schema}.processing_submissions
+            (id, project_id, request_id, kind, request, request_hash, status, progress)
+            VALUES (%s, %s, %s, 'versioned_population', '{{}}'::jsonb, %s, 'planning',
+                    '{{"more_jobs_being_prepared":true}}'::jsonb)""",
+            (submission_id, project["id"], uuid4(), f"request-{uuid4()}"),
+        )
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                f"""INSERT INTO {postgres_repo.schema}.processing_population_assets
+                (submission_id, project_id, position, asset_id, acquisition_run_id,
+                 source_checksum, source_size_bytes, filename, asset_kind, state, child_job_id)
+                SELECT %s, asset.project_id, %s, asset.id, asset.run_id,
+                       asset.checksum, asset.size_bytes, asset.filename, asset.kind::text, %s, %s
+                FROM {postgres_repo.schema}.raw_assets asset WHERE asset.id = %s""",
+                [
+                    (submission_id, 1, "pending", None, pending_asset),
+                    (submission_id, 2, "planned", root["id"], planned_asset),
+                ],
+            )
+        connection.execute(
+            f"""INSERT INTO {postgres_repo.schema}.processing_submission_units
+            (submission_id, project_id, stage, unit_id, job_id)
+            VALUES (%s, %s, 'segment', %s, %s)""",
+            (submission_id, project["id"], planned_frame, root["id"]),
+        )
+        connection.execute(
+            f"""INSERT INTO {postgres_repo.schema}.processing_job_dispatches
+            (project_id, parent_job_id, idempotency_key, job_spec, status)
+            VALUES (%s, %s, %s, '{{}}'::jsonb, 'pending')""",
+            (project["id"], root["id"], f"dispatch-{uuid4()}"),
+        )
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                f"""INSERT INTO {postgres_repo.schema}.processing_recipe_checkpoints
+                (id, project_id, job_id, frame_id, asset_id, run_id, unit_key,
+                 recipe_hash, publication_fingerprint, input_binding, storage_policy,
+                 result_metadata, product_count, completed_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'recipe-v1', %s,
+                        '{{}}'::jsonb, '{{}}'::jsonb, '{{}}'::jsonb, 0, NOW())""",
+                [
+                    (uuid4(), project["id"], root["id"], planned_frame, planned_asset,
+                     planned_run, "source-frame:0", "a" * 64),
+                    (uuid4(), project["id"], root["id"], planned_frame, planned_asset,
+                     planned_run, "source-frame:0:secondary", "b" * 64),
+                ],
+            )
+        connection.commit()
+
+    response = _client(postgres_repo).get("/v2/dashboard/overview", headers=headers)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["backlog"] == {
+        "materialized_jobs": {
+            "queued": 1, "leased": 0, "working": 0, "paused": 0, "active": 1,
+        },
+        "assets_awaiting_planning": 1,
+        "planned_assets": 1,
+        "blocked_assets": 0,
+        "planning_submissions": 1,
+        "deferred_successor_dispatches": 1,
+        "active_submission_units": 1,
+    }
+    assert payload["throughput"]["processing"] == {
+        "unit": "frames", "units_per_second": 1 / 300,
+        "method": "committed_recipe_checkpoints", "window_seconds": 300,
+        "committed_units": 1,
+    }
+    assert payload["throughput"]["ml"] == {
+        "unit": "rois", "units_per_second": 0.0,
+        "method": "committed_handoff_units", "window_seconds": 300, "committed_units": 0,
+    }
+
+
 def test_archive_and_retry_race_cannot_create_archived_queued_job(postgres_repo):
     project = postgres_repo.create_project(f"dashboard-race-{uuid4()}")
     project_id = str(project["id"])

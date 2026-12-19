@@ -8,7 +8,7 @@ from typing import Any
 
 from ..utils.serialization import json_ready
 from .preset_ml_result_spool import checkpoint_evidence_sql
-from .processing_recipe_products import RECIPE_JOB_STAGE
+from .processing_recipe_products import RECIPE_JOB_STAGE, ProcessingRecipeProductRepository
 
 REUSE_CONTRACT = "pelagia-recipe-analysis-reuse-v1"
 
@@ -242,9 +242,14 @@ class RecipeStageReuseRepository:
             rows = list(cursor.fetchall())
             if rows:
                 cursor.execute(
-                    f"""SELECT * FROM {self.schema}.processing_recipe_products
-                        WHERE project_id=%s AND checkpoint_id=ANY(%s::uuid[])
-                        ORDER BY checkpoint_id, product_key""",
+                    f"""SELECT {ProcessingRecipeProductRepository._product_columns()}
+                        FROM {self.schema}.processing_recipe_products product
+                        LEFT JOIN {self.schema}.processing_recipe_product_pairs pair
+                          ON pair.id = product.pair_id
+                         AND pair.project_id = product.project_id
+                         AND pair.checkpoint_id = product.checkpoint_id
+                        WHERE product.project_id=%s AND product.checkpoint_id=ANY(%s::uuid[])
+                        ORDER BY product.checkpoint_id, product.product_key""",
                     (project_id, [row["id"] for row in rows]),
                 )
                 by_checkpoint: dict[str, list[dict[str, Any]]] = {}

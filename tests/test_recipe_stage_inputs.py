@@ -26,7 +26,7 @@ def test_v2b_source_changes_invalidate_processing_implementation(monkeypatch):
             assert processing_implementation_digest() != baseline
     finally:
         processing_implementation_digest.cache_clear()
-from Pelagia.services.processing_recipe_io import execute_frame_recipe, plan_frame_recipe
+from Pelagia.services.processing_recipe_io import _recipe_hash, execute_frame_recipe, plan_frame_recipe
 from Pelagia.services.recipe_stage_inputs import RecipeStageInputError, load_checkpoint_prefix, product_keys_for_stage
 from test_processing_recipe_io_integration import _claim_recipe_job, _environment, _execution_source_metadata, _settings
 from test_postgres import postgres_repo  # noqa: F401 -- shared isolated PostgreSQL fixture
@@ -96,15 +96,17 @@ def test_checkpoint_prefix_reads_original_source_and_candidate_arrays(postgres_r
 
     np.testing.assert_array_equal(loaded.source, environment.source)
     assert loaded.source.shape != loaded.preprocessed.shape
-    assert loaded.threshold_mask is not None
-    assert loaded.augmented_mask is not None
+    assert loaded.threshold_mask is None
+    assert loaded.augmented_mask is None
     assert len(loaded.candidates) == 1
     assert loaded.candidates[0].transient_roi is not None
     assert loaded.candidates[0].transient_mask is not None
     needed = product_keys_for_stage(
         "segmentation", {item["product_key"]: item for item in checkpoint["products"]},
     )
-    assert {"preprocessed", "threshold_mask", "augmented_mask"} <= needed
+    assert "preprocessed" in needed
+    assert "threshold_mask" not in needed
+    assert "augmented_mask" not in needed
     assert any(key.startswith("candidate/") and key.endswith("/image") for key in needed)
     assert any(key.startswith("candidate/") and key.endswith("/mask") for key in needed)
 
@@ -113,6 +115,47 @@ def test_checkpoint_prefix_reads_original_source_and_candidate_arrays(postgres_r
         reuse_segmentation=loaded,
     )
     assert len(resumed.refinements) == len(loaded.candidates)
+
+
+def test_legacy_checkpoint_masks_remain_readable_for_prefix_reuse(postgres_repo):
+    environment = _environment(postgres_repo)
+    manifest = plan_frame_recipe(
+        environment.context, environment.project_id, str(environment.frame["id"]), _settings(),
+    )
+    # This is the exact pre-retention-profile serialization used by published
+    # checkpoints.  It must still select legacy mask retention when retried.
+    legacy = {
+        **manifest,
+        "storage_policy": {
+            key: value
+            for key, value in manifest["storage_policy"].items()
+            if key != "recipe_product_retention"
+        },
+    }
+    legacy["recipe_hash"] = _recipe_hash({
+        key: value for key, value in legacy.items() if key != "recipe_hash"
+    })
+    claimed = _claim_recipe_job(postgres_repo, environment)
+    checkpoint = execute_frame_recipe(
+        environment.context, environment.project_id, legacy, claimed,
+    )
+
+    loaded = load_checkpoint_prefix(
+        environment.context, environment.project_id, checkpoint, "segmentation",
+    )
+
+    assert loaded.threshold_mask is not None
+    assert loaded.augmented_mask is not None
+
+    # A retry of a legacy frozen manifest must match the already-published
+    # document byte-for-byte; rehydration must not add a retention field and
+    # thereby change its publication fingerprint.
+    replay = execute_frame_recipe(
+        environment.context, environment.project_id, legacy, claimed,
+    )
+    assert replay["id"] == checkpoint["id"]
+    assert replay["publication_fingerprint"] == checkpoint["publication_fingerprint"]
+    assert replay["storage_policy"] == legacy["storage_policy"]
 
 
 def test_checkpoint_prefix_rejects_missing_source_hash(postgres_repo):

@@ -286,8 +286,10 @@ def test_full_fenced_recipe_uses_packed_lossless_roi_pairs(postgres_repo):
     assert manifest["storage_policy"]["large_roi"]["encoding"] == "zstd"
     assert manifest["storage_policy"]["mask"]["encoding"] == "zstd"
     assert manifest["storage_policy"]["packed_roi"] is True
+    assert manifest["storage_policy"]["recipe_product_retention"] == "roi_products_v2"
     assert products["preprocessed"]["descriptor"]["encoding"] == "jpg"
-    assert products["threshold_mask"]["descriptor"]["encoding"] == "zstd"
+    assert "threshold_mask" not in products
+    assert "augmented_mask" not in products
     pairs = (
         (_products_with_role(checkpoint, "candidate_roi_image")[0],
          _products_with_role(checkpoint, "candidate_roi_mask")[0]),
@@ -332,8 +334,6 @@ def test_png_policy_round_trips_every_image_product_exactly(postgres_repo):
     candidate_key = f"candidate/{direct.candidates[0].roi_index}"
     expected = {
         "preprocessed": direct.preprocessed,
-        "threshold_mask": direct.threshold_mask,
-        "augmented_mask": direct.augmented_mask,
         f"{candidate_key}/image": direct.candidates[0].transient_roi,
         f"{candidate_key}/mask": direct.candidates[0].transient_mask,
         "refined/0/image": direct.refinements[0].roi,
@@ -534,7 +534,9 @@ def test_positive_and_zero_roi_units_publish_complete_checkpoints(
     assert checkpoint["result_metadata"]["counts"]["refined_detection_count"] == expected_candidates
     assert any(key.startswith("candidate/") for key in keys) is bool(expected_candidates)
     assert any(key.startswith("refined/") for key in keys) is bool(expected_candidates)
-    assert {"preprocessed", "threshold_mask", "augmented_mask"} <= keys
+    assert "preprocessed" in keys
+    assert "threshold_mask" not in keys
+    assert "augmented_mask" not in keys
 
 
 def test_execution_uses_frozen_policy_after_project_settings_change(postgres_repo):

@@ -53,6 +53,9 @@ REQUIRED_SCHEMA_TABLES = (
     "users",
     "projects",
     "project_memberships",
+    "project_removal_operations",
+    "project_archive_fences",
+    "project_archive_restore_receipts",
     "user_sessions",
     "runs",
     "raw_assets",
@@ -76,6 +79,8 @@ REQUIRED_SCHEMA_TABLES = (
     "preset_ml_handoff_requests",
     "preset_ml_handoff_units",
     "preset_ml_result_chunks",
+    "preset_ml_historical_result_archives",
+    "preset_ml_historical_result_archive_members",
     "classification_evidence",
     "clustering_evidence",
     "embedding_evidence",
@@ -109,6 +114,7 @@ REQUIRED_SCHEMA_TABLES = (
     "versioned_refined_rois",
     "processing_recipe_checkpoints",
     "processing_recipe_products",
+    "processing_recipe_product_pairs",
     "scientific_selections",
     "scientific_selection_observations",
     "preferred_refinement_revisions",
@@ -9774,6 +9780,8 @@ class PostgresRepository:
                 )
                 row = cursor.fetchone()
             connection.commit()
+        if terminal and row is not None:
+            self.release_terminal_processing_submission_reservations(submission_id=str(row["id"]))
         return row
 
     def reconcile_processing_submissions(self, *, limit: int = 100) -> int:
@@ -9833,6 +9841,7 @@ class PostgresRepository:
                             'waiting_for_submission_id', NULL
                         ), finished_at = NOW()
                     FROM candidates WHERE submissions.id = candidates.id
+                      AND submissions.status = 'processing'
                       AND candidates.pending_dispatches = 0
                     RETURNING submissions.id""",
                     (min(max(1, int(limit)), 1000),),
@@ -9864,9 +9873,13 @@ class PostgresRepository:
                 )
                 return cursor.fetchall()
 
-    def release_terminal_processing_submission_reservations(self, *, limit: int = 50_000) -> int:
+    def release_terminal_processing_submission_reservations(
+        self, *, limit: int = 50_000, submission_id: str | None = None,
+    ) -> int:
         """Release terminal reservations in bounded cleanup passes."""
         bounded_limit = min(max(1, int(limit)), 100_000)
+        submission_filter = "" if submission_id is None else "AND submissions.id = %s"
+        parameters = (bounded_limit,) if submission_id is None else (submission_id, bounded_limit)
         with self.connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -9876,13 +9889,14 @@ class PostgresRepository:
                         JOIN {self.schema}.processing_submissions submissions ON submissions.id = units.submission_id
                         WHERE units.released_at IS NULL
                           AND submissions.status IN ('succeeded','failed','cancelled')
+                          {submission_filter}
                         ORDER BY units.created_at, units.id LIMIT %s
                         FOR UPDATE OF units SKIP LOCKED
                     )
                     UPDATE {self.schema}.processing_submission_units units
                     SET released_at = NOW() FROM releasable
                     WHERE units.ctid = releasable.ctid""",
-                    (bounded_limit,),
+                    parameters,
                 )
                 count = int(cursor.rowcount or 0)
             connection.commit()
@@ -9987,7 +10001,7 @@ class PostgresRepository:
                     (submission_id,),
                 )
             connection.commit()
-        self.release_terminal_processing_submission_reservations(limit=50_000)
+        self.release_terminal_processing_submission_reservations(submission_id=submission_id)
         return self.get_processing_submission(submission_id, project_id=resolved_project_id)
 
     def fail_processing_submission(self, submission_id: str, *, claim_token: str, error: str) -> dict[str, Any] | None:
@@ -10058,7 +10072,7 @@ class PostgresRepository:
                     )
             connection.commit()
         if row is not None:
-            self.release_terminal_processing_submission_reservations(limit=50_000)
+            self.release_terminal_processing_submission_reservations(submission_id=submission_id)
         return row
 
     def create_processing_series(
