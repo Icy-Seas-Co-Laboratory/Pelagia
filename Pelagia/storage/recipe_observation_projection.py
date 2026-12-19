@@ -102,6 +102,7 @@ class RecipeObservationProjectionRepository:
 
     def compact_projected_descriptor_metadata(
         self, *, batch_size: int = 250, project_id: UUID | str | None = None,
+        observation_start: UUID | None = None, observation_last: UUID | None = None,
     ) -> dict[str, Any]:
         """Remove one verified batch of duplicate recipe descriptors.
 
@@ -109,26 +110,39 @@ class RecipeObservationProjectionRepository:
         product IDs already retained in each projected observation. The SQL
         routine only compacts rows whose embedded descriptor JSON exactly
         equals both scoped canonical records, so interrupted runs are safe to
-        repeat and non-recipe observations remain untouched. Calls always
-        rescan eligible rows from the beginning: this is intentional because a
-        locked row skipped by one concurrent pass must remain eligible later.
+        repeat and non-recipe observations remain untouched. A worker that
+        owns a range uses the returned ID to seek to the next batch.
         """
         if not 1 <= int(batch_size) <= 10_000:
             raise ValueError("batch_size must be between 1 and 10000.")
         project = None if project_id is None else UUID(str(project_id))
+        ranged = observation_start is not None or observation_last is not None
+        if ranged and (project is None or observation_start is None or observation_last is None):
+            raise ValueError("A descriptor range requires a project and both ID bounds.")
         with self.repository.connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                f"""SELECT id FROM {self.repository.schema}.compact_recipe_observation_descriptors(
-                    %s::uuid, %s::integer
-                )""",
-                (project, int(batch_size)),
-            )
+            if ranged:
+                cursor.execute(
+                    f"""SELECT id FROM {self.repository.schema}.compact_recipe_observation_descriptor_range(
+                        %s::uuid, %s::integer, %s::uuid, %s::uuid
+                    ) ORDER BY id""",
+                    (project, int(batch_size), observation_start, observation_last),
+                )
+            else:
+                cursor.execute(
+                    f"""SELECT id FROM {self.repository.schema}.compact_recipe_observation_descriptors(
+                        %s::uuid, %s::integer
+                    )""",
+                    (project, int(batch_size)),
+                )
             rows = cursor.fetchall()
             connection.commit()
-        return {
+        result = {
             "compacted": len(rows),
             "has_more": len(rows) == int(batch_size),
         }
+        if ranged:
+            result["next_key"] = str(rows[-1]["id"]) if rows else None
+        return result
 
     def project_checkpoint(
         self,

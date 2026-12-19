@@ -175,9 +175,13 @@ class HistoricalClassificationEvidenceCompactor:
                 raise HistoricalEvidenceCompactionError("Historical evidence changed during compaction.")
             connection.commit()
         if ranged:
-            return HistoricalEvidenceRangeResult(archive_id= str(archive_id), compacted_rows=len(selected),
-                                                 raw_bytes=len(raw), compressed_bytes=len(compressed),
-                                                 next_key=str(selected[-1]["id"]))
+            return HistoricalEvidenceRangeResult(
+                archive_id=str(archive_id),
+                compacted_rows=len(selected),
+                raw_bytes=len(raw),
+                compressed_bytes=len(compressed),
+                next_key=str(selected[-1]["id"]),
+            )
         return HistoricalEvidenceCompactionResult(
             archive_id=str(archive_id), compacted_rows=len(selected),
             raw_bytes=len(raw), compressed_bytes=len(compressed),

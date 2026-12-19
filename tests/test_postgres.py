@@ -637,6 +637,7 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0086_processing_recipe_product_pairs",
             "0087_historical_ml_evidence_archives",
             "0088_recipe_observation_descriptor_compaction",
+            "0089_recipe_observation_descriptor_ranges",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered
