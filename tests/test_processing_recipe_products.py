@@ -232,6 +232,21 @@ def test_product_indexes_are_built_concurrently_and_report_ready(postgres_repo):
     }
 
 
+    result = ProcessingRecipeProductRepository(postgres_repo).consolidate_indexes_concurrently(
+        drop_legacy_indexes=True,
+    )
+    assert result["legacy_dropped"] is True
+    with postgres_repo.connect() as connection:
+        row = connection.execute(
+            "SELECT to_regclass(%s) AS old_unique, to_regclass(%s) AS old_lookup",
+            (
+                f"{postgres_repo.schema}.processing_recipe_products_checkpoint_id_product_key_key",
+                f"{postgres_repo.schema}.idx_processing_recipe_products_project_checkpoint",
+            ),
+        ).fetchone()
+    assert row == {"old_unique": None, "old_lookup": None}
+
+
 def test_publish_batches_product_inserts_by_bounded_chunk(postgres_repo, monkeypatch):
     project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
     executed: list[str] = []

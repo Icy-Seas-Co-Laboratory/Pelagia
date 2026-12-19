@@ -1023,6 +1023,27 @@ if typer is not None:
         finally:
             context.close()
 
+    @app.command("relocate-skerry-store")
+    def relocate_skerry_store_command(
+        source: Path,
+        destination: Path,
+        finalize: bool = typer.Option(False, help="Finalize with both SkerryKV instances stopped."),
+        bandwidth_mib: Optional[int] = typer.Option(None, min=1, help="Copy bandwidth cap in MiB/s."),
+    ) -> None:
+        """Stage or finalize a copy of a whole SkerryKV store."""
+        import subprocess
+
+        from ..services.skerry_store_relocation import relocate_skerry_store
+
+        try:
+            status = relocate_skerry_store(
+                source, destination, finalize=finalize, bandwidth_mib=bandwidth_mib,
+            )
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        _echo_json({"status": status})
+
     @app.command("migrate-project-storage")
     def migrate_project_storage_command(
         offline: bool = typer.Option(False, help="Confirm that Pelagia and other writers to these stores are stopped."),

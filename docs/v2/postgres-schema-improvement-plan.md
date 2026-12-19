@@ -102,6 +102,8 @@ Run the backfills in bounded windows and measure space and query latency after e
 4. Run `pelagia compact-project-ml-evidence PROJECT_UUID` for a sizing estimate, then repeat with `--apply --batch-size 250 --max-batches 10` for bounded historical evidence compaction. It preserves full evidence on demand. Historical masks remain part of checkpoints published under the earlier retention policy.
 5. Run `pelagia prepare-project-removal-indexes` to see missing foreign-key probes on large relations. Select the required `--constraint TABLE.CONSTRAINT` values after reviewing relation sizes. The helper builds them concurrently.
 
+For a large retained project, `scripts/pelagia_historical_backfill_worker.py` divides the UUID key space into disjoint ranges for each backfill. Use checkpoint IDs for product pairs, observation IDs for descriptor copies, and evidence IDs for historical model evidence. Keep the worker count and the state directory fixed for each run. Workers save the next key after each commit, and their state is independent of the legacy unpartitioned commands. The observation worker requires migration `0089`. Stop the legacy backfill jobs before starting the range workers.
+
 ### Archive and detach
 
 Configure `artifacts.project_archive_root` on independently retained storage. Deactivate the project and drain its work before exporting. Use `preview-project-archive` to inspect scope and dependency samples.

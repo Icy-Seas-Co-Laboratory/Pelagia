@@ -694,7 +694,7 @@ class ProcessingRecipeProductRepository:
             cursor.execute(
                 """SELECT conname FROM pg_constraint
                    WHERE conrelid = %s::regclass AND contype = 'u'
-                     AND pg_get_constraintdef(oid) LIKE 'UNIQUE (checkpoint_id, product_key)%'""",
+                     AND pg_get_constraintdef(oid) LIKE 'UNIQUE (checkpoint_id, product_key)%%'""",
                 (f"{self.repository.schema}.processing_recipe_products",),
             )
             constraint = cursor.fetchone()

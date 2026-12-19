@@ -57,3 +57,39 @@ For a maintenance-window backup, stop Pelagia, snapshot PostgreSQL and each
 SkerryKV root, then run `skerry verify --path <copied-root>` before accepting
 the copy. Restore both the database and matching object-store snapshots before
 restarting Pelagia.
+
+## Move a store to another filesystem
+
+Use the Linux host that can see both store directories and has rsync 3.2 or
+newer. Run as the SkerryKV service user or ensure that user can read and write
+the destination. Check that the destination filesystem is mounted and has room
+for the entire store, including its index and journals. Start with an empty
+destination on that filesystem.
+
+```bash
+pelagia relocate-skerry-store /old/skerry/data /new/skerry --bandwidth-mib 260
+```
+
+SkerryKV can serve during this initial copy. Repeating the command reuses files
+already copied. A `staged_with_source_changes` result means files vanished
+during the live copy. Finalization reconciles those changes. Keep the
+relocation marker beside the destination until cutover is complete.
+
+When the bulk copy is ready, pause Pelagia and other clients that write to the
+store, and stop SkerryKV cleanly. Check the destination mount again, then run:
+
+```bash
+pelagia relocate-skerry-store /old/skerry/data /new/skerry --finalize
+```
+
+Finalization takes exclusive locks on both stores. It compares mutable store
+files by checksum, copies remaining segment changes, and removes files in the
+staging copy that disappeared from the source. The mutable-file comparison
+reads both copies of the index and journal and can take time on large stores.
+
+Point SkerryKV's `storage.root` or container mount at the finalized directory.
+Keep the same endpoint and credentials. Check startup and read representative
+existing objects before resuming Pelagia. Use `skerry verify --path /new/skerry`
+with SkerryKV stopped for a full payload verification. Keep the source until
+you have verified the move. After the destination accepts writes, a rollback
+requires copying those changes back through another relocation.
