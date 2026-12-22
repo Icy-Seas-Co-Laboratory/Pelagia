@@ -51,11 +51,27 @@ def test_policy_test_is_isolated_and_uses_ci_proven_rust() -> None:
 
 def test_every_action_reference_is_immutable() -> None:
     workflow = WORKFLOW.read_text()
-    for line in workflow.splitlines():
-        if "uses: " in line:
-            reference = line.split("uses: ", 1)[1].strip()
-            assert "@" in reference
-            assert len(reference.rsplit("@", 1)[1]) == 40
+    action = Path(".github/actions/stage-desktop-python-runtime/action.yml")
+    references = [
+        line.split("uses: ", 1)[1].strip()
+        for line in (workflow + action.read_text()).splitlines()
+        if "uses: " in line
+    ]
+    for reference in references:
+        if reference == f"./{action.parent.as_posix()}":
+            continue
+        assert "@" in reference
+        assert len(reference.rsplit("@", 1)[1]) == 40
+
+
+def test_registry_debian_package_is_smoked_before_attestation() -> None:
+    workflow = WORKFLOW.read_text()
+    assert "application: registry\n            path: apps/pelagic-registry" in workflow
+    start = workflow.index("Smoke-test the Registry service from the Debian package")
+    attest = workflow.index("Attest exact Linux installer subjects")
+    assert start < attest
+    assert "dpkg-deb --extract" in workflow[start:attest]
+    assert "--smoke-only --executable" in workflow[start:attest]
 
 
 def test_attestation_does_not_publish_or_create_releases() -> None:

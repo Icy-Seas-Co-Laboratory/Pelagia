@@ -1,0 +1,131 @@
+name: Sign and notarize Pelagia macOS installers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  environment-preflight:
+    uses: ./.github/workflows/desktop-release-preflight.yml
+
+  signed-macos:
+    needs: environment-preflight
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 120
+    environment: ${{ needs.environment-preflight.outputs.environment-name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        application: [client, server, registry]
+        platform:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+        include:
+          - application: client
+            path: apps/desktop-client
+            product: Pelagia Client
+            identifier: org.pelagia.client
+          - application: server
+            path: apps/desktop-server
+            product: Pelagia Server
+            identifier: org.icyseas.pelagia.server
+          - application: registry
+            path: apps/pelagic-registry
+            product: Pelagic Registry
+            identifier: org.pelagia.registry
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version: '24.23.0', cache: npm }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: { python-version: '3.12' }
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+        if: matrix.application == 'server'
+        with: { version: '0.13.13' }
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with: { toolchain: '1.100.1' }
+      - run: npm ci
+      - name: Stage Client private Node runtime
+        if: matrix.application == 'client'
+        run: npm run desktop:client:prepare
+      - name: Stage and test private Python runtime
+        if: matrix.application != 'client'
+        uses: ./.github/actions/stage-desktop-python-runtime
+        with:
+          application: ${{ matrix.application }}
+          contracts-token: ${{ secrets.ORACLE_CONTRACTS_READ_TOKEN || github.token }}
+      - name: Build application before importing signing credentials
+        run: node scripts/desktop_tauri_build.mjs "${{ matrix.path }}" build --bundles app --no-sign
+      - name: Sign and notarize the application and disk image
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APP_BUNDLE: ${{ matrix.path }}/src-tauri/target/release/bundle/macos/${{ matrix.product }}.app
+          APP_IDENTIFIER: ${{ matrix.identifier }}
+          DMG_OUTPUT: distribution/macos/pelagia-${{ matrix.application }}-macos-${{ matrix.platform.arch }}.dmg
+        run: |
+          : "${APPLE_CERTIFICATE:?Missing Developer ID certificate}"
+          : "${APPLE_CERTIFICATE_PASSWORD:?Missing Developer ID certificate password}"
+          : "${APPLE_API_ISSUER:?Missing App Store Connect API issuer}"
+          : "${APPLE_API_KEY:?Missing App Store Connect API key ID}"
+          : "${APPLE_API_PRIVATE_KEY:?Missing App Store Connect API private key}"
+
+          # Follow Courier's temporary-keychain setup on an ephemeral runner.
+          umask 077
+          credentials="$(mktemp -d "$RUNNER_TEMP/pelagia-signing.XXXXXXXX")"
+          keychain="$credentials/signing.keychain-db"
+          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -rf -- "$credentials"' EXIT
+          certificate="$credentials/application.p12"
+          export APPLE_API_KEY_PATH="$credentials/notary.p8"
+          printf '%s' "$APPLE_CERTIFICATE" | openssl base64 -d -A -out "$certificate"
+          printf '%s' "$APPLE_API_PRIVATE_KEY" | openssl base64 -d -A -out "$APPLE_API_KEY_PATH"
+
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+
+          fingerprint="$(security find-identity -v -p codesigning "$keychain" |
+            awk '/"Developer ID Application:/ { print $2 }')"
+          [[ "$fingerprint" =~ ^[[:xdigit:]]{40}$ ]] || {
+            echo "Expected exactly one valid Developer ID Application identity." >&2
+            exit 1
+          }
+          rm -- "$certificate"
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_PRIVATE_KEY password
+          mkdir -p "$(dirname "$DMG_OUTPUT")"
+          python scripts/sign_macos_desktop.py --app "$APP_BUNDLE" --app-identifier "$APP_IDENTIFIER" \
+            --identity "$fingerprint" --dmg-output "$DMG_OUTPUT" --notarize
+
+          (cd "$(dirname "$DMG_OUTPUT")" && shasum -a 256 "$(basename "$DMG_OUTPUT")" > SHA256SUMS)
+      - name: Smoke-test the signed Registry service inside the application
+        if: matrix.application == 'registry'
+        run: |
+          python apps/pelagic-registry/scripts/build_service_sidecar.py --smoke-only --executable \
+            'apps/pelagic-registry/src-tauri/target/release/bundle/macos/Pelagic Registry.app/Contents/Resources/service/pelagic-registry-service/pelagic-registry-service'
+      - name: Preserve notarized disk image and verification evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pelagia-signed-${{ matrix.application }}-macos-${{ matrix.platform.arch }}-${{ github.sha }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            distribution/macos/*.dmg
+            distribution/macos/*.notary.json
+            distribution/macos/SHA256SUMS

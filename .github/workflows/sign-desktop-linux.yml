@@ -19,7 +19,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        application: [client, server]
+        include:
+          - application: client
+            path: apps/desktop-client
+          - application: server
+            path: apps/desktop-server
+          - application: registry
+            path: apps/pelagic-registry
     defaults:
       run:
         shell: bash
@@ -55,35 +61,41 @@ jobs:
       - name: Run Server frontend checks
         if: matrix.application == 'server'
         run: npm run build -w @pelagia/desktop-server
-      - name: Fetch pinned compatible contracts source
-        if: matrix.application == 'server'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Run Registry frontend checks
+        if: matrix.application == 'registry'
+        run: npm run check -w @pelagia/pelagic-registry
+      - name: Stage and test private Python runtime
+        if: matrix.application != 'client'
+        uses: ./.github/actions/stage-desktop-python-runtime
         with:
-          repository: Icy-Seas-Co-Laboratory/oracle-builder
-          ref: 76163d493695acabfe5e99894f9d52b0bb2f1035
-          path: .desktop-contracts
-          token: ${{ secrets.ORACLE_CONTRACTS_READ_TOKEN || github.token }}
-          persist-credentials: false
-      - name: Assemble and test Server private runtime
-        if: matrix.application == 'server'
-        run: |
-          python -m pip wheel --no-deps ./.desktop-contracts/oracle_data_contracts --wheel-dir ./dist/desktop-contracts
-          python scripts/assemble_desktop_runtime.py --contracts-wheel-directory dist/desktop-contracts --output apps/desktop-server/src-tauri/resources
-          python scripts/test_packaged_desktop_runtime.py --resources apps/desktop-server/src-tauri/resources
+          application: ${{ matrix.application }}
+          contracts-token: ${{ secrets.ORACLE_CONTRACTS_READ_TOKEN || github.token }}
       - name: Run native tests
-        run: cargo test --locked --manifest-path apps/desktop-${{ matrix.application }}/src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path ${{ matrix.path }}/src-tauri/Cargo.toml
       - name: Build Linux installers
-        run: npm run desktop:${{ matrix.application }}:build
+        run: node scripts/desktop_tauri_build.mjs "${{ matrix.path }}" build --bundles deb,rpm,appimage
         env:
           CI: 'true'
+      - name: Smoke-test the Registry service from the Debian package
+        if: matrix.application == 'registry'
+        run: |
+          shopt -s nullglob
+          deb=("${{ matrix.path }}"/src-tauri/target/release/bundle/deb/*.deb)
+          (( ${#deb[@]} == 1 )) || { echo "Expected one Registry Debian package." >&2; exit 1; }
+          extracted="$(mktemp -d "$RUNNER_TEMP/registry-package.XXXXXXXX")"
+          trap 'rm -rf -- "$extracted"' EXIT
+          dpkg-deb --extract "${deb[0]}" "$extracted"
+          mapfile -d '' -t sidecars < <(find "$extracted" -type f -path '*/service/pelagic-registry-service/pelagic-registry-service' -print0)
+          (( ${#sidecars[@]} == 1 )) || { echo "Expected one packaged Registry sidecar." >&2; exit 1; }
+          python apps/pelagic-registry/scripts/build_service_sidecar.py --smoke-only --executable "${sidecars[0]}"
       - name: Stage exact installer evidence
         run: |
           stage="distribution/linux/${{ matrix.application }}"
           mkdir -p "$stage"
           shopt -s nullglob
-          deb=(apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle/deb/*.deb)
-          appimage=(apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle/appimage/*.AppImage)
-          rpm=(apps/desktop-${{ matrix.application }}/src-tauri/target/release/bundle/rpm/*.rpm)
+          deb=(${{ matrix.path }}/src-tauri/target/release/bundle/deb/*.deb)
+          appimage=(${{ matrix.path }}/src-tauri/target/release/bundle/appimage/*.AppImage)
+          rpm=(${{ matrix.path }}/src-tauri/target/release/bundle/rpm/*.rpm)
           ((${#deb[@]} == 1)) || { echo "Expected one .deb; found ${#deb[@]}." >&2; exit 1; }
           ((${#appimage[@]} == 1)) || { echo "Expected one .AppImage; found ${#appimage[@]}." >&2; exit 1; }
           ((${#rpm[@]} == 1)) || { echo "Expected one .rpm; found ${#rpm[@]}." >&2; exit 1; }

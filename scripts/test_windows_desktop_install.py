@@ -125,6 +125,7 @@ def main() -> None:
     parser.add_argument("--node-relative")
     parser.add_argument("--python-relative")
     parser.add_argument("--python-import", action="append", default=[])
+    parser.add_argument("--registry-service-relative")
     parser.add_argument("--log-directory", required=True, type=Path)
     args = parser.parse_args()
     require_ci_windows()
@@ -133,6 +134,10 @@ def main() -> None:
     app_exe = safe_relative(args.app_exe, "--app-exe")
     node_relative = None if args.node_relative is None else safe_relative(args.node_relative, "--node-relative")
     python_relative = None if args.python_relative is None else safe_relative(args.python_relative, "--python-relative")
+    registry_relative = (
+        None if args.registry_service_relative is None
+        else safe_relative(args.registry_service_relative, "--registry-service-relative")
+    )
     installer = exact_installer(args.installer_directory.resolve())
     log_directory = args.log_directory.resolve(); log_directory.mkdir(parents=True, exist_ok=True)
     result: dict[str, object] = {"app_id": args.app_id, "installer": str(installer), "passed": False}
@@ -172,6 +177,14 @@ def main() -> None:
                 if not filename: fail(f"Installed private Python import {name} has no module file.")
                 require_under_install(Path(str(filename)), install, f"Installed private Python import {name}")
             result["python_version"] = details["version"]
+        if registry_relative is not None:
+            sidecar = require_under_install(install / registry_relative, install, "Installed Registry service")
+            smoke = Path(__file__).resolve().parents[1] / "apps/pelagic-registry/scripts/build_service_sidecar.py"
+            run_logged(
+                [sys.executable, str(smoke), "--smoke-only", "--executable", str(sidecar)],
+                log_directory / "registry-service.log", cwd=empty, env=environment, timeout=45,
+            )
+            result["registry_service"] = "passed"
         for marker in markers:
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text("created by GitHub Actions installed-app smoke\n", encoding="utf-8")

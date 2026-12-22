@@ -22,6 +22,25 @@ SIGNING = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SIGNING)
 
 
+def test_macos_ci_builds_all_apps_before_signing_and_requires_notarization():
+    workflow = Path(".github/workflows/sign-desktop-macos.yml").read_text(encoding="utf-8")
+    assert "workflow_dispatch:" in workflow
+    assert "uses: ./.github/workflows/desktop-release-preflight.yml" in workflow
+    assert "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)" in workflow
+    assert "environment: ${{ needs.environment-preflight.outputs.environment-name }}" in workflow
+    assert "application: [client, server, registry]" in workflow
+    for identifier in ("org.pelagia.client", "org.icyseas.pelagia.server", "org.pelagia.registry"):
+        assert f"identifier: {identifier}" in workflow
+    assert "runner: macos-15-intel" in workflow
+    signing = workflow.index("Sign and notarize the application and disk image")
+    upload = workflow.index("Preserve notarized disk image and verification evidence")
+    assert "build --bundles app --no-sign" in workflow[:signing]
+    assert "APPLE_CERTIFICATE:" not in workflow[:signing]
+    assert '--dmg-output "$DMG_OUTPUT" --notarize' in workflow[signing:upload]
+    assert "Smoke-test the signed Registry service" in workflow[signing:upload]
+    assert "distribution/macos/*.notary.json" in workflow[upload:]
+
+
 def test_jit_entitlements_are_exactly_least_privilege():
     path = ROOT / "deploy/desktop/macos-jit.entitlements.plist"
     assert plistlib.loads(path.read_bytes()) == SIGNING.EXPECTED_JIT_ENTITLEMENTS

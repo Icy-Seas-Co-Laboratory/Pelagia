@@ -54,13 +54,15 @@ def test_signing_workflow_pins_validated_rust_toolchain() -> None:
 
 def test_signing_workflow_preflights_protected_environment() -> None:
     workflow = Path(".github/workflows/sign-desktop-windows.yml").read_text(encoding="utf-8")
-    assert "actions: read" in workflow
+    preflight = Path(".github/workflows/desktop-release-preflight.yml").read_text(encoding="utf-8")
+    assert "actions: read" in workflow and "actions: read" in preflight
+    assert "uses: ./.github/workflows/desktop-release-preflight.yml" in workflow
     assert "needs: environment-preflight" in workflow
     assert "environment: ${{ needs.environment-preflight.outputs.environment-name }}" in workflow
     assert "environment: desktop-release" not in workflow
-    assert 'echo "environment-name=desktop-release" >> "$GITHUB_OUTPUT"' in workflow
-    assert "/environments/desktop-release/deployment-branch-policies?per_page=100" in workflow
-    assert 'policies.get("total_count") != 1' in workflow
+    assert 'echo "environment-name=desktop-release" >> "$GITHUB_OUTPUT"' in preflight
+    assert "/environments/desktop-release/deployment-branch-policies?per_page=100" in preflight
+    assert 'policies.get("total_count") != 1' in preflight
     assert "DESKTOP_RELEASE_POLICY_ATTESTATION" not in workflow
 
 
@@ -76,6 +78,21 @@ def test_signing_workflow_builds_before_using_signing_credentials() -> None:
     assert " build --bundles nsis" not in workflow[load:verify]
     assert "ESIGNER_PASSWORD" not in workflow[:load] + workflow[verify:]
     assert '--main-exe "$WINDOWS_SIGN_CAPTURE_OUTPUT"' in workflow[verify:]
+
+
+def test_registry_windows_signs_and_checks_the_installed_service() -> None:
+    workflow = Path(".github/workflows/sign-desktop-windows.yml").read_text(encoding="utf-8")
+    assert """application: registry
+            path: apps/pelagic-registry
+            binary: pelagic-registry.exe
+            payload: service
+            app-id: org.pelagia.registry""" in workflow
+    assert '--payload-install-root "${{ matrix.payload }}"' in workflow
+    assert "--registry-service-relative service/pelagic-registry-service/pelagic-registry-service.exe" in workflow
+    checks = workflow.index("Verify installed signed executable inventory before launch")
+    launch = workflow.index("Smoke signed installed NSIS package")
+    upload = workflow.index("uses: actions/upload-artifact")
+    assert checks < launch < upload
     configs = list(Path("apps").glob("desktop*/src-tauri/tauri.conf.json"))
     assert configs
     for config in configs:

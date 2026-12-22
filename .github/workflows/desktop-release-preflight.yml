@@ -1,0 +1,54 @@
+name: Verify desktop signing environment
+
+on:
+  workflow_call:
+    outputs:
+      environment-name:
+        description: The verified default-branch-only signing environment
+        value: ${{ jobs.environment-preflight.outputs.environment-name }}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  environment-preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      environment-name: ${{ steps.policy.outputs.environment-name }}
+    steps:
+      - name: Verify protected desktop-release environment exists
+        id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CURRENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          environment_json="$RUNNER_TEMP/desktop-release-environment.json"
+          policies_json="$RUNNER_TEMP/desktop-release-branch-policies.json"
+          gh api -H "X-GitHub-Api-Version: 2026-03-10" "/repos/$GITHUB_REPOSITORY/environments/desktop-release" > "$environment_json"
+          gh api -H "X-GitHub-Api-Version: 2026-03-10" "/repos/$GITHUB_REPOSITORY/environments/desktop-release/deployment-branch-policies?per_page=100" > "$policies_json"
+          python - "$environment_json" "$policies_json" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          environment = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          policies = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+          default_branch = os.environ["DEFAULT_BRANCH"]
+          if os.environ["CURRENT_REF"] != f"refs/heads/{default_branch}":
+              raise SystemExit("Desktop signing must be dispatched from the repository default branch.")
+          if environment.get("name") != "desktop-release":
+              raise SystemExit("The desktop-release environment is missing.")
+          branch_policy = environment.get("deployment_branch_policy")
+          if not isinstance(branch_policy, dict) or branch_policy.get("protected_branches") is not False or branch_policy.get("custom_branch_policies") is not True:
+              raise SystemExit("desktop-release must use a custom default-branch deployment policy.")
+          entries = policies.get("branch_policies")
+          if not isinstance(entries, list) or policies.get("total_count") != 1 or len(entries) != 1:
+              raise SystemExit("desktop-release must have exactly one deployment branch policy.")
+          if entries[0].get("name") != default_branch or entries[0].get("type") not in (None, "branch"):
+              raise SystemExit("desktop-release deployment policy must name only the default branch.")
+          PY
+          echo "environment-name=desktop-release" >> "$GITHUB_OUTPUT"

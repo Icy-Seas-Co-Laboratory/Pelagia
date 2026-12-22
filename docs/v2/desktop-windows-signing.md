@@ -1,6 +1,6 @@
 # Windows desktop signing
 
-Pelagia Client and Pelagia Server have a separate manual Windows signing
+Pelagia Client, Pelagia Server, and Pelagic Registry have a manual Windows signing
 workflow: `.github/workflows/sign-desktop-windows.yml`. It is not part of pull
 request or beta-build CI. The job runs only when manually dispatched from the
 repository default branch and uses the protected `desktop-release` environment.
@@ -62,7 +62,9 @@ and requires every staged child path, hash, and own-signature/vendor-signature
 classification to remain unchanged. Before the installer is ever executed, its
 current hash and exact release-certificate signature must match that bound
 release proof. A separate installed-inventory pass compares the installed main
-and runtime EXEs against staged hashes and their recorded signature classes. It
+and runtime EXEs against staged hashes and their recorded signature classes.
+The Registry smoke test sends a SQLite fixture through the installed sidecar
+and checks the returned dataset and core vocabulary. The workflow
 records the embedded signed uninstaller’s hash/signature before cleanup; an
 uninstaller that has not passed that verification is never executed. Only a
 fully successful job uploads the signed installer. Failure artifacts contain
@@ -84,8 +86,8 @@ by CI.
    only when required by organization policy.
 3. Dispatch the signing workflow from the default branch and approve the
    environment gate. GitHub’s concurrency lock is repository-scoped; coordinate
-   manually with Oracle Builder because the shared HSM cannot be locked across
-   repositories.
+   manually with Oracle Builder and Icy Seas Courier when using the same
+   signing credential because the HSM cannot be locked across repositories.
 4. Inspect the signed installer, proof JSON, and installed-app smoke log.
 5. Perform the separate human Windows clean-machine acceptance before any
    public distribution.

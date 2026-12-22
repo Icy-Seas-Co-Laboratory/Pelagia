@@ -4,8 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/desktop-signing-policy.yml'
-      - '.github/workflows/sign-desktop-windows.yml'
-      - '.github/workflows/sign-desktop-linux.yml'
+      - '.github/workflows/sign-desktop-*.yml'
+      - '.github/workflows/desktop-release-preflight.yml'
+      - '.github/actions/stage-desktop-python-runtime/**'
       - 'scripts/sign_windows_desktop.py'
       - 'scripts/sign_macos_desktop.py'
       - 'scripts/*desktop*'
@@ -15,12 +16,14 @@ on:
       - 'tests/test_linux_attestation.py'
       - 'tests/test_signed_macos_scientific_runtime.py'
       - 'docs/v2/desktop-windows-signing.md'
+      - 'docs/v2/desktop-macos-signing.md'
   push:
     branches: [main]
     paths:
       - '.github/workflows/desktop-signing-policy.yml'
-      - '.github/workflows/sign-desktop-windows.yml'
-      - '.github/workflows/sign-desktop-linux.yml'
+      - '.github/workflows/sign-desktop-*.yml'
+      - '.github/workflows/desktop-release-preflight.yml'
+      - '.github/actions/stage-desktop-python-runtime/**'
       - 'scripts/sign_windows_desktop.py'
       - 'scripts/sign_macos_desktop.py'
       - 'scripts/*desktop*'

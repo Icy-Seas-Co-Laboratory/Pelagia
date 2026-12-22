@@ -1,5 +1,33 @@
 # macOS distribution signing and notarization
 
+## GitHub Actions
+
+Run **Sign and notarize Pelagia macOS installers** from the repository's default
+branch. It builds Pelagia Client, Pelagia Server, and Pelagic Registry for Apple
+Silicon and Intel. Each successful job uploads a Developer ID signed, notarized
+DMG, its SHA-256 checksum, and the notary evidence. Registry also runs a SQLite
+smoke test through the signed service inside the app. Download the artifacts for
+the intended source commit from that workflow run.
+
+Configure these secrets in the default-branch-only `desktop-release`
+environment. The workflow uses the same secret names and file encodings as Icy
+Seas Courier.
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_CERTIFICATE` | Base64-encoded PKCS#12 with one Developer ID Application identity and its private key |
+| `APPLE_CERTIFICATE_PASSWORD` | Password for the PKCS#12 |
+| `APPLE_API_ISSUER` | App Store Connect API issuer ID |
+| `APPLE_API_KEY` | App Store Connect API key ID |
+| `APPLE_API_PRIVATE_KEY` | Base64-encoded App Store Connect `.p8` key |
+
+The app builds before credential import. Signing and notarization run with a
+temporary keychain, which the runner deletes with the credential files after
+the signing step. Publishing a GitHub Release does not trigger this workflow
+or attach the notarized DMGs.
+
+## Local signing
+
 The distribution helper signs the Tauri application and every embedded Mach-O
 file with one exact Developer ID Application certificate. It requires macOS and
 an existing valid certificate in Keychain. It neither exports private keys nor
@@ -23,6 +51,12 @@ python3 scripts/sign_macos_desktop.py \
   --app "apps/desktop-server/src-tauri/target/release/bundle/macos/Pelagia Server.app" \
   --app-identifier org.icyseas.pelagia.server \
   --dmg-output "dist/desktop-signed/macos/Pelagia Server_0.1.0_aarch64.dmg" \
+  --notarize
+
+python3 scripts/sign_macos_desktop.py \
+  --app "apps/pelagic-registry/src-tauri/target/release/bundle/macos/Pelagic Registry.app" \
+  --app-identifier org.pelagia.registry \
+  --dmg-output "dist/desktop-signed/macos/Pelagic Registry_0.2.0_aarch64.dmg" \
   --notarize
 ```
 

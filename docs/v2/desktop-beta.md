@@ -189,10 +189,20 @@ state the architecture. This does not add an Intel/universal macOS target.
 The matrix produces NSIS EXE/MSI on Windows, DMG on macOS, and DEB/RPM/AppImage
 on Linux. Bundles are named
 `pelagia-{client|server}-vVERSION-{platform}-{architecture}-unsigned.EXT`.
-They have **no distribution signing or Apple notarization**. Existing protected
-Windows signing, Linux attestation and local macOS notarization remain separate
-operations; these automatic builds do not use their credentials or claim their
-verification. See the platform signing guides before trusted distribution.
+These automatically published bundles are unsigned. For verified distribution
+artifacts, dispatch the platform workflows from the default branch. Each covers
+Client, Server, and Registry and retains artifacts and evidence on its Actions
+run.
+
+| Platform | Workflow and artifacts |
+| --- | --- |
+| Windows x64 | [Sign Pelagia Windows desktop artifacts](desktop-windows-signing.md) produces Authenticode-signed NSIS installers. |
+| macOS Apple Silicon and Intel | [Sign and notarize Pelagia macOS installers](desktop-macos-signing.md) produces Developer ID signed and notarized DMGs. |
+| Linux x64 | **Attest Pelagia Linux desktop artifacts** produces DEB, RPM, and AppImage installers with signed Sigstore build provenance, checksums, and a verification bundle. The DEB and RPM have no native package signature. |
+
+To verify a Linux installer against its retained Sigstore bundle, run
+`gh attestation verify <installer> --repo Icy-Seas-Co-Laboratory/Pelagia --bundle attestation.json`.
+Use the evidence from the same run as the installer.
 
 All six build/acceptance jobs must succeed before the publisher runs. Only the
 publisher gets release-write permission; pull requests and ordinary manual CI
