@@ -87,6 +87,8 @@ def test_registry_windows_signs_and_checks_the_installed_service() -> None:
     assert "'registry' && 'service'" in workflow
     assert 'registry) app_id=org.pelagia.registry' in workflow
     assert '--payload-install-root "${{ env.APP_PAYLOAD }}"' in workflow
+    assert "WINDOWS_SIGNER_DELEGATE=$env:WINDOWS_SIGNER" in workflow
+    assert "scripts/windows_desktop_signer.cjs" in workflow
     assert "--registry-service-relative service/pelagic-registry-service/pelagic-registry-service.exe" in workflow
     checks = workflow.index("Verify installed signed executable inventory before launch")
     launch = workflow.index("Smoke signed installed NSIS package")

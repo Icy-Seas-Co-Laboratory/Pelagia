@@ -55,7 +55,8 @@ jobs:
           # Run the current build and verification scripts against the tagged app.
           git restore --source="$GITHUB_SHA" -- \
             apps/pelagic-registry/scripts/build_service_sidecar.py \
-            scripts/sign_windows_desktop.py scripts/test_windows_desktop_install.py
+            scripts/sign_windows_desktop.py scripts/test_windows_desktop_install.py \
+            scripts/windows_desktop_signer.cjs
           echo "PELAGIA_SIGNING_SOURCE_SHA=$source" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with: { node-version: '24.23.0', cache: npm }
@@ -94,6 +95,8 @@ jobs:
           "WINDOWS_SIGNING_CERTIFICATE_THUMBPRINT=$env:WINDOWS_SIGNING_CERTIFICATE_THUMBPRINT" >> $env:GITHUB_ENV
           "WINDOWS_SIGNING_PUBLISHER=$env:WINDOWS_SIGNING_PUBLISHER" >> $env:GITHUB_ENV
           "ESIGNER_MODE_EFFECTIVE=PROD" >> $env:GITHUB_ENV
+          "WINDOWS_SIGNER_DELEGATE=$env:WINDOWS_SIGNER" >> $env:GITHUB_ENV
+          "WINDOWS_SIGNER=$(Resolve-Path -LiteralPath 'scripts/windows_desktop_signer.cjs')" >> $env:GITHUB_ENV
       - name: Pre-sign unsigned bundled payload executables
         env:
           ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}

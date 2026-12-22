@@ -57,7 +57,9 @@ child executables and invokes Tauri’s bundle-only command for NSIS. The pinned
 the already-built application and does not rerun `beforeBuildCommand`; these
 applications do not define a `beforeBundleCommand`.
 
-Tauri invokes CodeSignTool while building the NSIS package. The signing helper
+Tauri invokes CodeSignTool while building the NSIS package. During uninstaller
+signing, the adapter gives NSIS's temporary PE file an `.exe` filename for
+CodeSignTool and copies the signed bytes back after success. The signing helper
 retains the exact signed main executable because Tauri restores the unsigned
 build output after bundling. The installer includes the signed main executable
 and uninstaller. SignTool verifies the main executable and installer against the
