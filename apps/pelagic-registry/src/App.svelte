@@ -11,6 +11,7 @@
   import RasterScaleBar from './RasterScaleBar.svelte';
   import ShortcutSettings from './ShortcutSettings.svelte';
   import ClassHierarchy from './ClassHierarchy.svelte';
+  import LabelDistribution, { type Distribution } from './LabelDistribution.svelte';
   import { classHierarchy } from './classHierarchy';
   import { importSettings, loadProfiles, normalizeSettings, shortcutKey, type Preferences } from './profilePreferences';
 
@@ -153,6 +154,16 @@
   let metadataPreview = $state<JsonRecord | null>(null);
   let metadataError = $state('');
   let metadataPending = $state(false);
+  const metadataTabs = ['Metadata', 'Label distribution'] as const;
+  let metadataTab = $state<string>('Metadata');
+  let distributionScope = $state('');
+  let distribution = $state<Distribution | null>(null);
+  let distributionError = $state('');
+  let distributionRequest = 0;
+  let displayNameDraft = $state('');
+  let displayNameError = $state('');
+  const displayNameKey = 'pelagic-registry.dataset-display-names';
+  let displayNames = $state<Record<string, unknown>>(readDisplayNames());
   let metadataRequest = 0;
   let metadataTimer: ReturnType<typeof setTimeout> | undefined;
   const metadataFields = ['name', 'title', 'description', 'version'];
@@ -234,14 +245,17 @@
       text: key === 'flagged' ? (value ? 'Flagged' : 'Unflagged') : key === 'model_run'
         ? String(evidenceRuns.find((run) => run.inference_run_id === value)?.name ?? value) : String(value).replaceAll('_', ' ') }]));
 
-  const datasetName = $derived(String(dataset?.name ?? dataset?.title ?? dataset?.dataset_id ?? 'No dataset open'));
+  const scientificDatasetName = $derived(String(dataset?.name ?? dataset?.title ?? dataset?.dataset_id ?? 'No dataset open'));
+  const datasetName = $derived(localDatasetName(datasetPath, dataset?.dataset_id) || scientificDatasetName);
   const writeBlocked = $derived(dataset?.editable === false);
   const canFork = $derived(dataset?.can_fork === true);
   const canRelease = $derived(dataset?.can_release === true);
   const projectDatasets = $derived(Array.isArray(project?.datasets) ? (project.datasets as JsonRecord[]).map((entry): JsonRecord => {
     const path = String(entry.path ?? '');
     const absolute = /^(?:[/\\\\]|[A-Za-z]:)/.test(path);
-    return { ...entry, path: !absolute && projectPath && path ? `${projectPath}/${path}` : path, external: absolute };
+    const fullPath = !absolute && projectPath && path ? `${projectPath}/${path}` : path;
+    const displayName = localDatasetName(fullPath, entry.dataset_id) || String(entry.name ?? entry.dataset_id ?? 'Dataset');
+    return { ...entry, path: fullPath, external: absolute, displayName };
   }) : []);
   const authorizedDatasetPaths = new Map<string, string>();
   const coreNodes = $derived(Array.isArray((coreVocabulary?.taxonomy as JsonRecord | undefined)?.nodes) ? ((coreVocabulary?.taxonomy as JsonRecord).nodes as JsonRecord[]) : []);
@@ -1327,7 +1341,55 @@
     clearTimeout(metadataTimer);
     metadataRequest++;
     metadataPending = false;
+    distributionRequest++;
     metadataOpen = false;
+  }
+
+  function readDisplayNames(): Record<string, unknown> {
+    try {
+      const saved = JSON.parse(localStorage.getItem(displayNameKey) ?? '{}');
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) return saved;
+    } catch { /* The scientific dataset name is always available as a fallback. */ }
+    return {};
+  }
+
+  function localDatasetName(path: string | null, id: unknown): string {
+    if (!path || typeof id !== 'string') return '';
+    const name = displayNames[JSON.stringify([path, id])];
+    return typeof name === 'string' ? name : '';
+  }
+
+  function saveDisplayName(): void {
+    if (!datasetPath || typeof dataset?.dataset_id !== 'string') return;
+    const key = JSON.stringify([datasetPath, dataset.dataset_id]);
+    const name = displayNameDraft.trim();
+    const updated = readDisplayNames();
+    if (name) updated[key] = name;
+    else delete updated[key];
+    try {
+      localStorage.setItem(displayNameKey, JSON.stringify(updated));
+      displayNames = updated;
+      displayNameDraft = name;
+      displayNameError = '';
+    } catch (reason) { displayNameError = errorMessage(reason); }
+  }
+
+  async function loadLabelDistribution(): Promise<void> {
+    if (!datasetPath) return;
+    const request = ++distributionRequest;
+    distribution = null;
+    distributionError = '';
+    try {
+      const result = await call('label_distribution', { path: datasetPath, collection_id: distributionScope || null });
+      if (request === distributionRequest) distribution = result as Distribution;
+    } catch (reason) {
+      if (request === distributionRequest) distributionError = errorMessage(reason);
+    }
+  }
+
+  function selectMetadataTab(tab: string): void {
+    metadataTab = tab;
+    if (tab === 'Label distribution' && !distribution) void loadLabelDistribution();
   }
 
   async function showMetadata(): Promise<void> {
@@ -1339,6 +1401,14 @@
       metadataToml = String(result.editor_toml ?? '');
       metadataDocumentsText = JSON.stringify({ documents: result.documents ?? [], events: result.events ?? [] }, null, 2);
       metadataPreview = null;
+      if (!metadataOpen) {
+        metadataTab = 'Metadata';
+        distributionScope = collectionId ?? '';
+        distribution = null;
+        distributionError = '';
+        displayNameDraft = localDatasetName(datasetPath, dataset?.dataset_id);
+        displayNameError = '';
+      }
       metadataOpen = true;
       previewMetadata();
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
@@ -1584,6 +1654,7 @@ onclick={(event) => {
         <button onclick={previewFolderImport} disabled={busy}>Import folder</button>
       </div></details>
       <details class="command-menu"><summary>Dataset</summary><div class="command-list">
+        <button onclick={showMetadata} disabled={busy || !dataset}>Metadata and provenance</button>
         <button onclick={() => { compareOpen = true; compareRows = []; comparePath = ''; }} disabled={busy || !dataset || !projectPath}>Compare datasets</button>
         {#if canFork}<button onclick={() => lifecycleAction = 'fork'} disabled={busy}>Fork working copy</button>{/if}
         {#if canRelease}<button onclick={() => lifecycleAction = 'release'} disabled={busy}>Create training release</button>{/if}
@@ -1611,7 +1682,7 @@ onclick={(event) => {
       <WorkspaceTabs id="navigation" label="Dataset navigation tabs" tabs={navigationTabs} active={navigationTab}
         onselect={(tab) => { navigationTab = tab; navigation?.scrollTo(0, 0); }} />
       <div class="rail-tab-content" role="tabpanel" id="navigation-panel-collections" aria-labelledby="navigation-tab-collections" hidden={navigationTab !== 'Collections'}>
-        <section><button class:active={!collectionId} aria-pressed={!collectionId} onclick={() => selectCollection(null)}>All items <span>{datasetTotal.toLocaleString()}</span></button>{#each sourceCollections as entry (String(entry.collection_id))}<button class:active={collectionId === String(entry.collection_id)} onclick={() => selectCollection(String(entry.collection_id))}>{String(entry.name)}<small>{Number(entry.member_count ?? 0)}</small></button>{/each}<button onclick={() => newCollection()} disabled={busy}>＋ New collection</button>{#if dataset && !writeBlocked}<button onclick={() => newCollection(true)} disabled={busy}>Add group in current SQLite file</button>{/if}{#if project}<h2>Project datasets</h2><p>{String(project.name ?? project.shortname ?? 'Project')}</p>{#each projectDatasets as entry (String(entry.dataset_id ?? entry.path))}<button class:active={String(entry.path) === datasetPath} onclick={() => openCatalogDataset(entry)}>{String(entry.name ?? entry.dataset_id ?? 'Dataset')}<small>{entry.managed === true ? 'managed' : 'reference'}</small></button>{/each}{/if}</section>
+        <section><button class:active={!collectionId} aria-pressed={!collectionId} onclick={() => selectCollection(null)}>All items <span>{datasetTotal.toLocaleString()}</span></button>{#each sourceCollections as entry (String(entry.collection_id))}<button class:active={collectionId === String(entry.collection_id)} onclick={() => selectCollection(String(entry.collection_id))}>{String(entry.name)}<small>{Number(entry.member_count ?? 0)}</small></button>{/each}<button onclick={() => newCollection()} disabled={busy}>＋ New collection</button>{#if dataset && !writeBlocked}<button onclick={() => newCollection(true)} disabled={busy}>Add group in current SQLite file</button>{/if}{#if project}<h2>Project datasets</h2><p>{String(project.name ?? project.shortname ?? 'Project')}</p>{#each projectDatasets as entry (String(entry.dataset_id ?? entry.path))}<button class:active={String(entry.path) === datasetPath} onclick={() => openCatalogDataset(entry)}>{String(entry.displayName)}<small>{entry.managed === true ? 'managed' : 'reference'}</small></button>{/each}{/if}</section>
         <section class="rail-bottom"><h2>Dataset</h2><button onclick={showMetadata} disabled={!dataset}>Metadata and provenance</button><button onclick={() => showDatasetHistory()} disabled={busy || !dataset}>Edit History</button></section>
       </div>
       <div class="rail-tab-content" role="tabpanel" id="navigation-panel-filters" aria-labelledby="navigation-tab-filters" hidden={navigationTab !== 'Filters'}>
@@ -1950,7 +2021,7 @@ onclick={(event) => {
   </div>
 {/if}
 {#if transferOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="transfer-title" use:dialogFocus={() => transferOpen = false}><header><h1 id="transfer-title">Transfer collection members</h1><button onclick={() => transferOpen = false} aria-label="Dismiss dialog">×</button></header><p>{batchCount.toLocaleString()} ROIs from {selectedCollection}.</p><div class="form-fields"><label>Destination collection<select bind:value={transferDestinationId}><option value="">Choose a collection</option>{#each collections.filter((entry) => String(entry.collection_id) !== collectionId && !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><label>Operation<select bind:value={transferMode}><option value="copy">Copy membership</option>{#if collectionId}<option value="move">Move membership</option>{/if}</select></label></div><footer><button onclick={() => transferOpen = false}>Cancel</button><button class="primary" onclick={transferMembers} disabled={busy || !transferDestinationId}>Transfer selected</button></footer></div></div>{/if}
-{#if compareOpen}<div class="modal-backdrop"><div class="modal comparison-modal" role="dialog" aria-modal="true" aria-labelledby="compare-title" use:dialogFocus={() => compareOpen = false}><header><h1 id="compare-title">Compare datasets</h1><button onclick={() => compareOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><div class="button-row"><button onclick={pickComparisonDataset}>Choose comparison dataset</button>{#each projectDatasets.filter((entry) => String(entry.path) !== datasetPath) as entry}<button onclick={() => compareCatalogDataset(entry)}>{String(entry.name ?? entry.dataset_id)}</button>{/each}</div>{#if comparePath}<label>Scope<select aria-label="Comparison scope" bind:value={compareFilter} onchange={() => loadComparison(true)}><option value="all">All records</option><option value="a_only">Only in current dataset</option><option value="b_only">Only in comparison dataset</option><option value="shared">Shared records</option><option value="conflicts">Conflicts</option></select></label><label>Comparison collection<select bind:value={compareCollectionId} onchange={() => loadComparison(true)}><option value="">All ROIs</option>{#each compareCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><p class="muted">Matching basis and field differences are shown per row. No comparison result changes either dataset.</p><div class="comparison-list">{#each compareRows as row (comparisonRowId(row))}<div class="comparison-row"><input type="checkbox" aria-label="Select comparison record" disabled={!comparisonItemId(row, transferSide)} checked={compareSelection.has(comparisonRowId(row))} onchange={() => toggleComparison(row)} /><button onclick={() => showComparisonDetail(row)}><strong>{String(row.match_reason ?? 'Unmatched').replaceAll('_', ' ')}</strong><span>{String(row.summary ?? row.status ?? row.a_item_id ?? '')}</span></button><small>{row.differences && typeof row.differences === 'object' ? Object.keys(row.differences).join(', ') : ''}</small></div>{:else}<p class="muted">No records in this comparison scope.</p>{/each}</div>{#if compareOffset < compareTotal}<button onclick={() => loadComparison(false)} disabled={busy}>Load more comparisons</button>{/if}<details open={compareSelection.size > 0}><summary>Transfer selected comparison records</summary><label>Source side<select bind:value={transferSide} onchange={() => { compareSelection = new Set(); resetTransferPreview(); }}><option value="a">Current dataset</option><option value="b">Comparison dataset</option></select></label><label>Destination dataset<select bind:value={transferDestinationPath} onchange={chooseTransferDestination}><option value="">Choose destination</option><option value={datasetPath ?? ''}>Current dataset</option>{#each projectDatasets as entry}<option value={String(entry.path)}>{String(entry.name ?? entry.dataset_id)}</option>{/each}</select></label>{#each pendingMoves as move (String(move.transfer_id))}<button onclick={() => resumeCollectionMove(move)} disabled={busy}>Resume pending move ({Array.isArray(move.item_ids) ? move.item_ids.length : 0} ROIs)</button>{/each}<label>Mode<select bind:value={transferMode} onchange={resetTransferPreview}><option value="copy">Copy</option>{#if transferSourceCollection}<option value="move">Move collection membership across files</option>{/if}</select></label><label>Destination collection<select bind:value={transferDestinationCollectionId} onchange={resetTransferPreview}><option value="">All ROIs</option>{#each destinationCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><button onclick={previewComparisonTransfer} disabled={busy || !transferDestinationPath}>Preview transfer</button>{#if transferPreview}<p class:warning-text={!transferPreview.safe}>{transferPreview.safe ? 'Transfer preview is safe.' : 'Transfer preview has conflicts.'}</p><pre>{JSON.stringify(transferPreview.conflicts ?? transferPreview, null, 2)}</pre><button class="primary" onclick={executeComparisonTransfer} disabled={busy || !transferPreview.safe}>Execute previewed transfer</button>{/if}</details>{/if}</div><footer><button onclick={() => compareOpen = false}>Close</button></footer></div></div>{/if}
+{#if compareOpen}<div class="modal-backdrop"><div class="modal comparison-modal" role="dialog" aria-modal="true" aria-labelledby="compare-title" use:dialogFocus={() => compareOpen = false}><header><h1 id="compare-title">Compare datasets</h1><button onclick={() => compareOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><div class="button-row"><button onclick={pickComparisonDataset}>Choose comparison dataset</button>{#each projectDatasets.filter((entry) => String(entry.path) !== datasetPath) as entry}<button onclick={() => compareCatalogDataset(entry)}>{String(entry.displayName)}</button>{/each}</div>{#if comparePath}<label>Scope<select aria-label="Comparison scope" bind:value={compareFilter} onchange={() => loadComparison(true)}><option value="all">All records</option><option value="a_only">Only in current dataset</option><option value="b_only">Only in comparison dataset</option><option value="shared">Shared records</option><option value="conflicts">Conflicts</option></select></label><label>Comparison collection<select bind:value={compareCollectionId} onchange={() => loadComparison(true)}><option value="">All ROIs</option>{#each compareCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><p class="muted">Matching basis and field differences are shown per row. No comparison result changes either dataset.</p><div class="comparison-list">{#each compareRows as row (comparisonRowId(row))}<div class="comparison-row"><input type="checkbox" aria-label="Select comparison record" disabled={!comparisonItemId(row, transferSide)} checked={compareSelection.has(comparisonRowId(row))} onchange={() => toggleComparison(row)} /><button onclick={() => showComparisonDetail(row)}><strong>{String(row.match_reason ?? 'Unmatched').replaceAll('_', ' ')}</strong><span>{String(row.summary ?? row.status ?? row.a_item_id ?? '')}</span></button><small>{row.differences && typeof row.differences === 'object' ? Object.keys(row.differences).join(', ') : ''}</small></div>{:else}<p class="muted">No records in this comparison scope.</p>{/each}</div>{#if compareOffset < compareTotal}<button onclick={() => loadComparison(false)} disabled={busy}>Load more comparisons</button>{/if}<details open={compareSelection.size > 0}><summary>Transfer selected comparison records</summary><label>Source side<select bind:value={transferSide} onchange={() => { compareSelection = new Set(); resetTransferPreview(); }}><option value="a">Current dataset</option><option value="b">Comparison dataset</option></select></label><label>Destination dataset<select bind:value={transferDestinationPath} onchange={chooseTransferDestination}><option value="">Choose destination</option><option value={datasetPath ?? ''}>Current dataset</option>{#each projectDatasets as entry}<option value={String(entry.path)}>{String(entry.displayName)}</option>{/each}</select></label>{#each pendingMoves as move (String(move.transfer_id))}<button onclick={() => resumeCollectionMove(move)} disabled={busy}>Resume pending move ({Array.isArray(move.item_ids) ? move.item_ids.length : 0} ROIs)</button>{/each}<label>Mode<select bind:value={transferMode} onchange={resetTransferPreview}><option value="copy">Copy</option>{#if transferSourceCollection}<option value="move">Move collection membership across files</option>{/if}</select></label><label>Destination collection<select bind:value={transferDestinationCollectionId} onchange={resetTransferPreview}><option value="">All ROIs</option>{#each destinationCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><button onclick={previewComparisonTransfer} disabled={busy || !transferDestinationPath}>Preview transfer</button>{#if transferPreview}<p class:warning-text={!transferPreview.safe}>{transferPreview.safe ? 'Transfer preview is safe.' : 'Transfer preview has conflicts.'}</p><pre>{JSON.stringify(transferPreview.conflicts ?? transferPreview, null, 2)}</pre><button class="primary" onclick={executeComparisonTransfer} disabled={busy || !transferPreview.safe}>Execute previewed transfer</button>{/if}</details>{/if}</div><footer><button onclick={() => compareOpen = false}>Close</button></footer></div></div>{/if}
 {#if comparisonDetailOpen && comparisonDetail}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="comparison-detail-title" use:dialogFocus={() => comparisonDetailOpen = false}><header><h1 id="comparison-detail-title">Comparison detail</h1><button onclick={() => comparisonDetailOpen = false} aria-label="Dismiss dialog">×</button></header><pre>{JSON.stringify(comparisonDetail, null, 2)}</pre><footer><button onclick={() => comparisonDetailOpen = false}>Close</button></footer></div></div>{/if}
 {#if folderImportOpen && folderImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-import-title" use:dialogFocus={() => folderImportOpen = false}><header><h1 id="folder-import-title">Import folder preview</h1><button onclick={() => folderImportOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><label>Dataset name<input bind:value={folderImportName} /></label><p>{Number(folderImport.image_count ?? 0).toLocaleString()} images found. Mode {String(folderImport.mode ?? 'auto')}.</p><label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label>{#if Array.isArray(folderImport.classes) && folderImport.classes.length}<p>Classes {folderImport.classes.map(String).join(', ')}</p>{/if}{#if Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length}<p class="warning-text">{folderImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}{#if Array.isArray(folderImport.errors) && folderImport.errors.length}<pre>{folderImport.errors.map(String).join('\n')}</pre>{/if}</div><footer><button onclick={() => folderImportOpen = false}>Cancel</button><button class="primary" onclick={importFolder} disabled={busy || (Array.isArray(folderImport.errors) && folderImport.errors.length > 0) || (folderDuplicatePolicy === 'error' && Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length > 0)}>Choose SQLite location</button></footer></div></div>{/if}
 {#if imageImportOpen && imageImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="image-import-title" use:dialogFocus={() => imageImportOpen = false}><header><h1 id="image-import-title">Import images preview</h1><button onclick={() => imageImportOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><label>Dataset name<input bind:value={imageImportName} /></label><p>{Number(imageImport.image_count ?? 0).toLocaleString()} images found.</p>{#if Array.isArray(imageImport.duplicate_groups) && imageImport.duplicate_groups.length}<p class="warning-text">{imageImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}<label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label></div><footer><button onclick={() => imageImportOpen = false}>Cancel</button><button class="primary" onclick={importImages} disabled={busy}>Choose SQLite location</button></footer></div></div>{/if}
@@ -1958,32 +2029,56 @@ onclick={(event) => {
   <div class="modal-backdrop">
     <div class="modal metadata-modal" role="dialog" aria-modal="true" aria-labelledby="metadata-title" use:dialogFocus={closeMetadata}>
       <header><h1 id="metadata-title">Dataset metadata</h1><button onclick={closeMetadata} aria-label="Dismiss dialog">×</button></header>
-      <div class="metadata-columns">
-        <div class="metadata-column">
-          <label for="metadata-toml">TOML metadata</label>
-          <textarea id="metadata-toml" data-initial-focus bind:value={metadataToml} oninput={previewMetadata} readonly={writeBlocked} spellcheck="false"></textarea>
-          <details><summary>Scientific metadata template and examples</summary>
-            <p>Use tables such as [dataset] and [collection]. Existing fields omitted from the editor are retained.</p>
-            <pre>{scientificMetadataExample}</pre>
-          </details>
-        </div>
-        <div class="metadata-column">
-          <h2>Read-only preview</h2>
-          <p role="status" class:warning-text={!!metadataError}>{metadataPending ? 'Checking TOML…' : metadataError || 'Valid TOML'}</p>
-          {#each metadataFields as key (key)}
-            <label class="metadata-field">{key[0]?.toUpperCase() + key.slice(1)} preview
-              {#if key === 'description'}<textarea readonly value={metadataField(key)}></textarea>
-              {:else}<input readonly value={metadataField(key)} />{/if}
-            </label>
-          {/each}
-          <label class="metadata-field">Structured metadata preview<textarea readonly
-            value={metadataPreview ? JSON.stringify(metadataPreview.details, null, 2) : ''}></textarea></label>
-          <details><summary>Source documents and event history</summary><pre>{metadataDocumentsText}</pre></details>
+      <WorkspaceTabs id="dataset-metadata" label="Dataset details" tabs={metadataTabs} active={metadataTab} onselect={selectMetadataTab} />
+      <div role="tabpanel" id="dataset-metadata-panel-metadata" aria-labelledby="dataset-metadata-tab-metadata" hidden={metadataTab !== 'Metadata'}>
+        <form class="display-name-form" onsubmit={(event) => { event.preventDefault(); saveDisplayName(); }}>
+          <label>Display name<input bind:value={displayNameDraft} maxlength="160" placeholder={scientificDatasetName} aria-describedby="display-name-help" /></label>
+          <button type="submit" disabled={displayNameDraft.trim() === localDatasetName(datasetPath, dataset?.dataset_id)}>Save display name</button>
+        </form>
+        <p id="display-name-help" class="muted distribution-note">Used by Registry on this computer. Clear it to use the dataset name.</p>
+        {#if displayNameError}<p class="warning-text" role="alert">{displayNameError}</p>{/if}
+        <div class="metadata-columns">
+          <div class="metadata-column">
+            <label for="metadata-toml">TOML metadata</label>
+            <textarea id="metadata-toml" data-initial-focus bind:value={metadataToml} oninput={previewMetadata} readonly={writeBlocked} spellcheck="false"></textarea>
+            <details><summary>Scientific metadata template and examples</summary>
+              <p>Use tables such as [dataset] and [collection]. Existing fields omitted from the editor are retained.</p>
+              <pre>{scientificMetadataExample}</pre>
+            </details>
+          </div>
+          <div class="metadata-column">
+            <h2>Read-only preview</h2>
+            <p role="status" class:warning-text={!!metadataError}>{metadataPending ? 'Checking TOML…' : metadataError || 'Valid TOML'}</p>
+            {#each metadataFields as key (key)}
+              <label class="metadata-field">{key[0]?.toUpperCase() + key.slice(1)} preview
+                {#if key === 'description'}<textarea readonly value={metadataField(key)}></textarea>
+                {:else}<input readonly value={metadataField(key)} />{/if}
+              </label>
+            {/each}
+            <label class="metadata-field">Structured metadata preview<textarea readonly
+              value={metadataPreview ? JSON.stringify(metadataPreview.details, null, 2) : ''}></textarea></label>
+            <details><summary>Source documents and event history</summary><pre>{metadataDocumentsText}</pre></details>
+          </div>
         </div>
       </div>
-      <footer><button onclick={attachMetadataDocument} disabled={busy || writeBlocked}>Attach document</button>
+      <div role="tabpanel" id="dataset-metadata-panel-label-distribution" aria-labelledby="dataset-metadata-tab-label-distribution" hidden={metadataTab !== 'Label distribution'}>
+        <div class="distribution-scope">
+          <label for="distribution-scope">Collection scope</label>
+          <select id="distribution-scope" value={distributionScope}
+            onchange={(event) => { distributionScope = event.currentTarget.value; void loadLabelDistribution(); }}>
+            <option value="">All items in {datasetName}</option>
+            {#each sourceCollections as entry (String(entry.collection_id))}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}
+          </select>
+        </div>
+        {#if distributionError}<p class="warning-text" role="alert">{distributionError}</p>
+        {:else if distribution?.supported}<LabelDistribution {distribution} />
+        {:else if distribution}<p class="muted">Label distribution is available for classification datasets.</p>
+        {:else}<p role="status" class="muted">Counting labels…</p>{/if}
+      </div>
+      {#if metadataTab === 'Metadata'}<footer><button onclick={attachMetadataDocument} disabled={busy || writeBlocked}>Attach document</button>
         <div class="button-row"><button onclick={closeMetadata}>Cancel</button>
           <button class="primary" onclick={saveMetadata} disabled={busy || writeBlocked || metadataPending || !metadataHasValues}>Save metadata</button></div></footer>
+      {:else}<footer><button onclick={closeMetadata}>Close</button></footer>{/if}
     </div>
   </div>
 {/if}

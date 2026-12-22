@@ -6,11 +6,15 @@ export type TaxonomyNode = {
   children: TaxonomyNode[];
 };
 
+export function labelParts(name: string): string[] {
+  return name.trim().split(/[_\s]+/).filter(Boolean);
+}
+
 export function classHierarchy(names: string[]): TaxonomyNode[] {
   const roots: TaxonomyNode[] = [];
   const byPath = new Map<string, TaxonomyNode>();
   for (const label of names) {
-    const parts = label.trim().split(/[_\s]+/).filter(Boolean);
+    const parts = labelParts(label);
     let siblings = roots;
     for (let index = 0; index < parts.length; index++) {
       const path = parts.slice(0, index + 1).join(' ');

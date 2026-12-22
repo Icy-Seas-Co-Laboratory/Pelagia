@@ -92,3 +92,15 @@ available at recorded checkpoints.
 the active collection, or the complete database in All items. The curation
 menu also offers **Export Selection as a Copy**. Ordinary copies leave the
 current database open for further edits.
+
+**Metadata and provenance** opens the scientific TOML editor with separate
+tables for nested sections and repeated records. **Save display name** keeps
+a local alias for the dataset on this computer. Clear the alias and save to
+use the database name again.
+
+The **Label distribution** tab defaults to the active collection and can show
+any collection or the whole dataset. It counts current accepted and candidate
+classifications and includes unlabeled ROIs in the percentage denominator.
+Each class's imbalance ratio compares its count with the largest class in the
+same scope. Classes with zero members have no finite ratio. Select a column
+heading to sort the table.

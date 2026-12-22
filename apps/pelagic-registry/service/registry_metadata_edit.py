@@ -75,25 +75,38 @@ def editor_toml(info: dict[str, Any]) -> str:
         else {}
     )
     fields.update({key: info[key] for key in CORE_KEYS if info.get(key) is not None})
-    lines = []
-    for key, value in metadata.items():
-        if key != "dataset":
-            entry = _assignment(key, value)
-            if entry is not None:
-                lines.append(entry)
-    lines.extend(("", "[dataset]"))
-    for key, value in fields.items():
-        entry = _assignment(key, value)
-        if entry is not None:
+    tables = {"dataset": fields, **{key: value for key, value in metadata.items() if key != "dataset"}}
+    lines: list[str] = []
+    _write_table(lines, tables)
+    return "\n".join(lines) + "\n"
+
+
+def _write_table(
+    lines: list[str], values: dict[str, Any], path: tuple[str, ...] = (), *, array: bool = False
+) -> None:
+    if path:
+        if lines:
+            lines.append("")
+        name = ".".join(_key(part) for part in path)
+        lines.append(f"[[{name}]]" if array else f"[{name}]")
+    subtables = []
+    for key, value in values.items():
+        if isinstance(value, dict):
+            subtables.append((key, [value], False))
+        elif isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+            subtables.append((key, value, True))
+        elif (entry := _assignment(key, value)) is not None:
             lines.append(entry)
-    return "\n".join(lines).lstrip() + "\n"
+    for key, tables, is_array in subtables:
+        for table in tables:
+            _write_table(lines, table, (*path, key), array=is_array)
 
 
 def _key(key: str) -> str:
     return (
         key
         if re.fullmatch(r"[a-zA-Z0-9_-]+", key)
-        else json.dumps(key, ensure_ascii=False)
+        else _string(key)
     )
 
 
@@ -115,6 +128,12 @@ def _toml_value(value: Any) -> str:
         return "{ " + ", ".join(fields) + " }"
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(item) for item in value) + "]"
-    if type(value) in (str, bool, int, float):
-        return json.dumps(value, allow_nan=False, ensure_ascii=False)
+    if isinstance(value, str):
+        return _string(value)
+    if type(value) in (bool, int, float):
+        return json.dumps(value, allow_nan=False)
     raise ValueError("Value has no TOML representation")
+
+
+def _string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")

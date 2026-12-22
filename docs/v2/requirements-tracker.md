@@ -8,6 +8,8 @@ The [remaining-feature roadmap](pelagic-registry-roadmap.md) tracks delivery
 order and acceptance checks.
 Oracle V1.5 working classification files support direct and managed-copy edits,
 label history, reviews, image and target descriptors, and core dataset metadata.
+The metadata dialog includes sectioned TOML, a Registry-local dataset display
+name, and sortable label distributions for the whole dataset or a collection.
 Native folder import previews class mappings and duplicate content before
 building a managed SQLite file. Native mask-refinement datasets support
 revisioned truth-mask edits and Oracle training checkpoints. Focused PostgreSQL

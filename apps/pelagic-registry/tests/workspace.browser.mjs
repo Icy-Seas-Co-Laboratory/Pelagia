@@ -27,6 +27,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
   const folderDestination = join(temporary, 'folder-collection.sqlite');
   const newCollectionPath = join(temporary, 'new-collection.sqlite');
   let collectionSaveCalls = 0;
+  let distributionCollection;
   let browser;
   let sidecar;
   let server;
@@ -80,6 +81,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
       }
       if (command === 'pick_metadata_file') return { path: preferencesFile };
       assert.equal(command, 'registry_call');
+      if (args.request.method === 'label_distribution') distributionCollection = args.request.params.collection_id;
       return call(args.request);
     });
     await page.addInitScript(() => {
@@ -198,6 +200,29 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(metadata.getByRole('status')).toHaveText('Valid TOML');
     await expect(metadata.getByLabel('TOML metadata')).toBeFocused();
     if (captures) await metadata.screenshot({ path: join(captures, 'registry-metadata-dark.png') });
+    const beforeAlias = await call({ method: 'inspect_dataset', params: { path: managed } });
+    await metadata.getByLabel('Display name', { exact: true }).fill('Station 03 review');
+    await metadata.getByRole('button', { name: 'Save display name' }).click();
+    await expect(page.locator('.dataset-name')).toHaveText('Station 03 review');
+    const afterAlias = await call({ method: 'inspect_dataset', params: { path: managed } });
+    assert.equal(afterAlias.name, beforeAlias.name);
+    assert.equal(afterAlias.edit_fingerprint, beforeAlias.edit_fingerprint);
+    await metadata.getByRole('tab', { name: 'Label distribution' }).click();
+    const statistics = metadata.getByRole('tabpanel', { name: 'Label distribution' });
+    await expect(statistics).toContainText('10 ROIs');
+    const distributionTable = statistics.getByRole('table');
+    const juvenile = distributionTable.getByRole('row').filter({ hasText: 'juvenile' });
+    await expect(juvenile).toContainText('copepod / calanoid / juvenile');
+    await expect(juvenile.getByRole('cell')).toHaveText(['1', '10%', '6:1']);
+    await distributionTable.getByRole('button', { name: 'Label', exact: true }).click();
+    await expect(distributionTable.getByRole('columnheader', { name: 'Label' })).toHaveAttribute('aria-sort', 'ascending');
+    await expect(distributionTable.getByRole('row').nth(1)).toContainText('copepod');
+    const scopes = await call({ method: 'list_collections', params: { path: managed } });
+    await statistics.getByLabel('Collection scope', { exact: true }).selectOption(scopes.collections[0].collection_id);
+    await expect.poll(() => distributionCollection).toBe(scopes.collections[0].collection_id);
+    await expect(statistics).toContainText('10 ROIs');
+    if (captures) await metadata.screenshot({ path: join(captures, 'registry-distribution-dark.png') });
+    await metadata.getByRole('tab', { name: 'Metadata', exact: true }).click();
     const toml = metadata.getByLabel('TOML metadata', { exact: true });
     await toml.fill('[dataset');
     await expect(metadata.getByRole('status')).toContainText(/Expected|Invalid/);
@@ -301,12 +326,22 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(metadata).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await expect(metadata.locator('header')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     if (captures) await metadata.screenshot({ path: join(captures, 'registry-metadata-light.png') });
+    await expect(metadata.getByLabel('Display name', { exact: true })).toHaveValue('Station 03 review');
+    await metadata.getByRole('tab', { name: 'Label distribution' }).click();
+    await expect(statistics).toContainText('10 ROIs');
+    if (captures) await metadata.screenshot({ path: join(captures, 'registry-distribution-light.png') });
     await page.keyboard.press('Escape');
     await expect(metadata).toBeHidden();
     if (captures) await page.screenshot({ path: join(captures, 'registry-light.png') });
     await page.setViewportSize({ width: 390, height: 850 });
     await page.getByRole('button', { name: 'Browse', exact: true }).click();
     await expect(page.getByRole('complementary', { name: 'Dataset navigation' })).toBeVisible();
+    await page.getByRole('button', { name: 'Metadata and provenance' }).click();
+    await metadata.getByRole('tab', { name: 'Label distribution' }).click();
+    await expect(statistics).toContainText('10 ROIs');
+    assert.ok(await metadata.evaluate((dialog) => dialog.getBoundingClientRect().right <= innerWidth));
+    if (captures) await metadata.screenshot({ path: join(captures, 'registry-distribution-narrow.png') });
+    await metadata.getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByRole('button', { name: 'Close navigation' }).click();
     await page.getByRole('button', { name: 'Inspect', exact: true }).click();
     await expect(page.getByRole('complementary', { name: 'Focused ROI inspector' })).toBeVisible();
@@ -432,6 +467,14 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await page.getByRole('button', { name: 'Open dataset', exact: true }).click();
     await expect(page.locator('.roi-tile')).toHaveCount(150);
     await expect(page.getByRole('region', { name: 'ROI browser' }).locator('.result-tools')).toContainText('650 ROIs');
+    await page.locator('.command-menu summary').filter({ hasText: /^Dataset$/ }).click();
+    await page.locator('.command-menu').getByRole('button', { name: 'Metadata and provenance' }).click();
+    await metadata.getByRole('tab', { name: 'Label distribution' }).click();
+    await expect(statistics).toContainText('650 ROIs');
+    await expect(distributionTable.getByRole('row').filter({
+      has: page.getByRole('rowheader', { name: 'copepod', exact: true }),
+    }).getByRole('cell').last()).toHaveText('1:1');
+    await metadata.getByRole('button', { name: 'Close', exact: true }).click();
     const order = page.getByRole('combobox', { name: 'Sort ROIs' });
     await order.selectOption('random');
     await expect(page.getByRole('button', { name: 'Reshuffle' })).toBeVisible();

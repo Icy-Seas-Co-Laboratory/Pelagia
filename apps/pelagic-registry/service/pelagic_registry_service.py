@@ -1138,6 +1138,42 @@ def _collection_filter(
     )
 
 
+def label_distribution(params: dict[str, Any]) -> dict[str, Any]:
+    """Count current classification labels across the whole selected scope."""
+    with closing(_connection(_path(params["path"]))) as connection:
+        connection.execute("BEGIN")
+        info = _assert_dataset_readable(connection)
+        if info["dataset_type"] != "classification":
+            return {"supported": False}
+        where, values = _collection_filter(connection, params)
+        counts = {
+            row["label_id"]: (row["count"], row["candidates"])
+            for row in connection.execute(
+                f"""SELECT ann.label_id, count(*) AS count,
+                           count(CASE WHEN ann.status='candidate' THEN 1 END) AS candidates
+                    FROM dataset_items i
+                    LEFT JOIN classification_annotations ann ON ann.item_id=i.item_id
+                        AND ann.is_current=1 AND ann.status IN ('accepted','candidate')
+                    WHERE i.dataset_id=? {where}
+                    GROUP BY ann.label_id""",
+                [info["dataset_id"], *values],
+            )
+        }
+        labels = []
+        for row in connection.execute(
+            "SELECT label_id,name,parent_label_id FROM classification_labels WHERE dataset_id=? ORDER BY class_index,name",
+            (info["dataset_id"],),
+        ):
+            count, candidates = counts.get(row["label_id"], (0, 0))
+            labels.append({**dict(row), "count": count, "candidates": candidates})
+        return {
+            "supported": True,
+            "total": sum(count for count, _ in counts.values()),
+            "unlabeled": counts.get(None, (0, 0))[0],
+            "labels": labels,
+        }
+
+
 def browse_items(params: dict[str, Any]) -> dict[str, Any]:
     from registry_evidence import evidence_rows, summarize
     from registry_flags import flag_states
@@ -2506,6 +2542,7 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "assign_descriptor": assign_descriptor,
     "set_roi_flag": set_roi_flag,
     "metadata_history": metadata_history,
+    "label_distribution": label_distribution,
     "preview_metadata": preview_metadata,
     "update_metadata": update_metadata,
     "attach_metadata_document": attach_metadata_document,

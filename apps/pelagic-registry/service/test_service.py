@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import json
 import sqlite3
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -507,3 +509,53 @@ def test_toml_metadata_preview_save_and_existing_fields(tmp_path: Path):
     assert call("preview_metadata", metadata_toml=saved["editor_toml"])["dataset"] == {
         "name": "sample", "title": "Gulf of Alaska imagery",
     }
+
+
+def test_toml_editor_expands_imported_metadata_into_tables(tmp_path: Path):
+    path = make_dataset(tmp_path / "metadata-tables.sqlite")
+    source = {
+        "annotations": {"status": "candidate"},
+        "dataset": {"creators": [
+            {"name": "Curator one", "contact": {"role": "author"}},
+            {"name": "Curator two", "contact": {"role": "editor"}},
+        ]},
+        "source.site": {"label": "North\x7f"},
+    }
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE dataset SET metadata_json=?", (json.dumps({"source_metadata": source}),))
+    document = call("metadata_history", path=path)["editor_toml"]
+    assert "[source_metadata.annotations]\n" in document
+    assert document.count("[[source_metadata.dataset.creators]]") == 2
+    assert '[source_metadata."source.site"]' in document
+    assert tomllib.loads(document)["source_metadata"] == source
+    assert call("preview_metadata", metadata_toml=document)["details"]["source_metadata"] == source
+
+
+def test_label_distribution_uses_current_assignments_and_collection_membership(tmp_path: Path):
+    path = make_dataset(tmp_path / "label-distribution.sqlite")
+    subset = call("create_collection", path=path, name="Subset")["collection_id"]
+    with sqlite3.connect(path) as connection:
+        dataset_id = connection.execute("SELECT dataset_id FROM dataset").fetchone()[0]
+        connection.executemany(
+            "INSERT INTO classification_labels(label_id,dataset_id,class_index,name,parent_label_id) VALUES (?,?,?,?,?)",
+            [("label-b", dataset_id, 1, "copepod_calanoid", "label-a"), ("label-c", dataset_id, 2, "empty", None)],
+        )
+        for item_id in ("item-b", "item-c", "item-d"):
+            connection.execute("INSERT INTO dataset_items(item_id,dataset_id,created_at,updated_at) VALUES (?,?,'now','now')", (item_id, dataset_id))
+            connection.execute("INSERT INTO classification_items(item_id,image_asset_id) VALUES (?,'asset-a')", (item_id,))
+        connection.executemany(
+            """INSERT INTO classification_annotations(annotation_id,item_id,label_id,created_at,source,status,is_current)
+               VALUES (?,?,?,'now','manual',?,?)""",
+            [("old", "item-a", "label-c", "accepted", 0), ("current-a", "item-a", "label-a", "accepted", 1),
+             ("current-b", "item-b", "label-a", "candidate", 1), ("current-c", "item-c", "label-b", "accepted", 1),
+             ("rejected", "item-d", "label-b", "rejected", 1)],
+        )
+    call("add_collection_members", path=path, collection_id=subset, item_ids=["item-b", "item-d"])
+
+    full = call("label_distribution", path=path, limit=1, filters={"label": "empty"})
+    assert (full["total"], full["unlabeled"]) == (4, 1)
+    assert [(row["count"], row["candidates"]) for row in full["labels"]] == [(2, 1), (1, 0), (0, 0)]
+    assert full["labels"][1]["parent_label_id"] == "label-a"
+    scoped = call("label_distribution", path=path, collection_id=subset)
+    assert (scoped["total"], scoped["unlabeled"]) == (2, 1)
+    assert [row["count"] for row in scoped["labels"]] == [1, 0, 0]

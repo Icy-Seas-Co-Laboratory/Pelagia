@@ -1,6 +1,6 @@
 [package]
 name = "pelagic-registry"
-version = "0.3.0"
+version = "0.3.1"
 description = "Local scientific training set curation"
 edition = "2021"
 rust-version = "1.85"

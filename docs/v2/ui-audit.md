@@ -8,6 +8,7 @@
 | Project setup and training set import | Implemented | Project creation, managed SQLite copies, and image-folder preview use native dialog commands. Folder-library mapping and native platform acceptance extend beyond the initial coverage. |
 | Taxonomy, shortcuts, descriptors, and evidence | Incomplete | Dataset label filtering, bundled Pelagia Core mappings, digit shortcuts, review, typed descriptor entry, and a model evidence inspector are present. Descriptor vocabulary suggestions, evidence parity, and named saved views remain open. |
 | Collection organization and cross-dataset comparison | Incomplete | Managed datasets are selectable within a project. Multi-collection membership, cross-file transfers, and intersection views remain open. |
+| Metadata and label distributions | Implemented | The metadata dialog uses editable TOML tables and a local dataset alias. A sortable taxonomy-aware table reports counts, shares, and imbalance over the selected collection or entire dataset. |
 
 The [browser acceptance scenario](../../apps/pelagic-registry/tests/workspace.browser.mjs)
 uses the actual Python service and a test adapter for the native dialogs and IPC.
