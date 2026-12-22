@@ -18,13 +18,13 @@
     event.preventDefault();
     const tab = tabs[destination];
     onselect(tab);
-    document.getElementById(`${id}-tab-${tab}`)?.focus();
+    document.getElementById(`${id}-tab-${tab.toLowerCase().replaceAll(" ", "-")}`)?.focus();
   }
 </script>
 
 <div class="workspace-tabs" role="tablist" aria-label={label}>
   {#each tabs as tab, index (tab)}
-    <button type="button" role="tab" id={`${id}-tab-${tab}`} aria-controls={`${id}-panel-${tab}`}
+    <button type="button" role="tab" id={`${id}-tab-${tab.toLowerCase().replaceAll(" ", "-")}`} aria-controls={`${id}-panel-${tab.toLowerCase().replaceAll(" ", "-")}`}
       aria-selected={active === tab} tabindex={active === tab ? 0 : -1}
       onclick={() => onselect(tab)} onkeydown={(event) => navigate(event, index)}>
       {tab}

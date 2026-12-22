@@ -4,6 +4,8 @@
   import { dialogFocus } from './dialogFocus';
   import RoiViewer from './RoiViewer.svelte';
   import MaskEditor from './MaskEditor.svelte';
+  import RailResize from './RailResize.svelte';
+  import WorkspaceTabs from './WorkspaceTabs.svelte';
 
   type JsonRecord = Record<string, unknown>;
   type Item = {
@@ -12,6 +14,7 @@
     label_status?: string | null;
     review?: string | null;
     flagged?: boolean;
+    frozen?: boolean;
     annotation_id?: string | null;
     source?: string | null;
     image_url?: string | null;
@@ -21,6 +24,25 @@
     image_descriptors?: string[];
   };
 
+  type EditScope = 'focused' | 'batch';
+  type RailSide = 'left' | 'right';
+  const navigationTabs = ['Collections', 'Filters', 'Saved views'] as const;
+  const inspectorTabs = ['Curate', 'Evidence', 'History'] as const;
+  let navigationTab = $state<string>('Collections');
+  let inspectorTab = $state<string>('Curate');
+  let viewport = $state(window.innerWidth);
+  const railDefaults = { standard: { left: 210, right: 280 }, wide: { left: 224, right: 310 } };
+  const rails = $state({
+    standard: { left: storedRailWidth('standard', 'left'), right: storedRailWidth('standard', 'right') },
+    wide: { left: storedRailWidth('wide', 'left'), right: storedRailWidth('wide', 'right') },
+  });
+  const railProfile = $derived(viewport >= 1440 ? 'wide' : 'standard');
+  const leftWidth = $derived(Math.min(rails[railProfile].left, Math.max(196, viewport - 400 - 16 - Math.min(rails[railProfile].right, 440))));
+  const rightWidth = $derived(Math.min(rails[railProfile].right, Math.max(252, viewport - 400 - 16 - leftWidth)));
+  let batchOperation = $state<'label' | 'target' | 'image' | null>(null);
+  let batchValue = $state('');
+  let batchLabelUndo = $state<string[]>([]);
+  let batchUndoFingerprint = $state('');
   let collectionEditId = $state<string | null>(null);
   let navigation: HTMLElement | undefined = $state();
   let inspector: HTMLElement | undefined = $state();
@@ -54,7 +76,10 @@
   let detail = $state<JsonRecord | null>(null);
   let search = $state('');
   let taxonomySearch = $state('');
-  let compact = $state(localStorage.getItem('pelagic-registry.compact') === 'true');
+  const savedDensity = localStorage.getItem('pelagic-registry.density');
+  let density = $state(savedDensity === 'compact' || savedDensity === 'dense' ? savedDensity
+    : savedDensity === 'comfortable' ? 'comfortable'
+    : localStorage.getItem('pelagic-registry.compact') === 'true' ? 'compact' : 'comfortable');
   let reviewFilter = $state('');
   let evidenceFilter = $state('');
   let descriptors = $state<JsonRecord[]>([]);
@@ -84,7 +109,6 @@
   let metadataTitle = $state('');
   let metadataDescription = $state('');
   let metadataVersion = $state('');
-  let selectedCollection = $state('All items');
   let targetDescriptor = $state('');
   let imageDescriptor = $state('');
   let newLabel = $state('');
@@ -141,8 +165,15 @@
   const thumbnailLoading = new Set<string>();
 
   const displayedItems = $derived(items);
-  const hiddenSelected = $derived(selected.size - items.filter((item) => selected.has(item.item_id)).length);
-  const hasAppliedFilters = $derived(Object.values(appliedFilters).some((value) => value !== null && value !== ''));
+  const batchCount = $derived(frozenSelection ? Number(frozenSelection.item_count ?? 0) : selected.size);
+  const hiddenSelected = $derived(batchCount - items.filter((item) => frozenSelection ? item.frozen : selected.has(item.item_id)).length);
+  const filterKeys = { text: 'Search', label: 'Class', review: 'Review', evidence: 'Evidence', flagged: 'Flag', descriptor: 'Descriptor',
+    min_width: 'Min width', max_width: 'Max width', min_height: 'Min height', max_height: 'Max height' } as const;
+  type FilterKey = keyof typeof filterKeys;
+  const filterChips = $derived(Object.entries(appliedFilters).flatMap(([key, value]) =>
+    value === null || value === '' || !(key in filterKeys) ? [] : [{ key: key as FilterKey, label: filterKeys[key as FilterKey],
+      text: key === 'flagged' ? (value ? 'Flagged' : 'Unflagged') : String(value).replaceAll('_', ' ') }]));
+
   const focused = $derived(items.find((item) => item.item_id === focusedId) ?? null);
   const datasetName = $derived(String(dataset?.name ?? dataset?.title ?? dataset?.dataset_id ?? 'No dataset open'));
   const writeBlocked = $derived(dataset?.editable === false);
@@ -171,7 +202,10 @@
       return [caption.toLowerCase().includes(query) ? { id, caption } : null].filter((entry) => entry !== null);
     });
   });
+  const selectedCollection = $derived(collectionId ? String(collections.find((entry) => String(entry.collection_id) === collectionId)?.name ?? 'Collection') : 'All items');
   const sourceCollections = $derived(collections.filter((entry) => !entry.archived));
+  const roiHistory = $derived([...historyEntries(detail?.history), ...historyEntries(detail?.review_history), ...historyEntries(detail?.flag_history), ...historyEntries(detail?.geometry_history)]
+    .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))));
   const modelEvidence = $derived(Array.isArray(detail?.model_evidence) ? detail.model_evidence as JsonRecord[] : []);
   const activeFilters = $derived({
     text: search.trim() || null,
@@ -189,6 +223,7 @@
   $effect(() => {
     localStorage.setItem('pelagic-registry.tile-mode', pixelTiles ? 'pixels' : 'fit');
     localStorage.setItem('pelagic-registry.tile-scale', String(tileScale));
+    localStorage.setItem('pelagic-registry.density', density);
   });
   $effect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('pelagic-registry.theme', theme); });
   $effect(() => { try { shortcutLabelIds = JSON.parse(localStorage.getItem('pelagic-registry.shortcuts') || '{}') as Record<string, string>; } catch { shortcutLabelIds = {}; } });
@@ -228,6 +263,7 @@
         label_status: stringAt(record, 'label_status', 'annotation_status'),
         review: stringAt(record, 'review', 'review_decision'),
         flagged: record.flagged === true,
+        frozen: record.frozen === true,
         source: stringAt(record, 'source', 'source_key', 'original_filename'),
         annotation_id: stringAt(record, 'annotation_id'),
         image_url: stringAt(record, 'image_url', 'thumbnail_url', 'preview_url', 'preview_data_url'),
@@ -259,7 +295,8 @@
     datasetPath = path;
     dataset = (opened.dataset as JsonRecord | undefined) ?? opened;
     focusedId = null; selected = new Set(); selectionAnchor = null; detail = null; frozenSelection = null;
-    narrowPanel = null; datasetTotal = Number(dataset.item_count ?? 0);
+    batchLabelUndo = []; collectionEventId = ''; inspectorTab = 'Curate';
+    narrowPanel = null; annotation = ''; targetDescriptor = ''; imageDescriptor = ''; datasetTotal = Number(dataset.item_count ?? 0);
     items = []; itemOffset = 0; itemTotal = 0;
     const labelResult = await call('list_labels', { path });
     labels = Array.isArray(labelResult.labels) ? labelResult.labels as JsonRecord[] : [];
@@ -361,7 +398,11 @@
   }
 
   async function focus(itemId: string): Promise<void> {
-    if (focusedId !== itemId) detail = null;
+    if (focusedId !== itemId) {
+      detail = null;
+      annotation = items.find((item) => item.item_id === itemId)?.label ?? '';
+      targetDescriptor = ''; imageDescriptor = '';
+    }
     focusedId = itemId;
     const requestedPath = datasetPath;
     const request = ++focusRequest;
@@ -373,18 +414,18 @@
       const preview = stringAt(detail, 'preview_data_url');
       const annotationId = stringAt(detail, 'annotation_id');
       if (preview || annotationId) items = items.map((item) => item.item_id === itemId ? { ...item, image_url: preview ?? item.image_url, annotation_id: annotationId ?? item.annotation_id } : item);
-    } catch (reason) { error = errorMessage(reason); }
+    } catch (reason) { if (request === focusRequest && requestedPath === datasetPath) error = errorMessage(reason); }
   }
 
-  async function loadItems(reset: boolean): Promise<void> {
+  async function loadItems(reset: boolean, applyDraft = reset): Promise<void> {
     if (!datasetPath) return;
     const path = datasetPath;
     const collection = collectionId;
-    const filters = reset ? $state.snapshot(activeFilters) : $state.snapshot(appliedFilters);
-    const order = reset ? sort : appliedSort;
+    const filters = applyDraft ? $state.snapshot(activeFilters) : $state.snapshot(appliedFilters);
+    const order = applyDraft ? sort : appliedSort;
     const request = ++browseRequest;
     const offset = reset ? 0 : itemOffset;
-    const result = await call('browse_items', { path, collection_id: collection, filters, sort: order, limit: 500, offset });
+    const result = await call('browse_items', { path, collection_id: collection, filters, sort: order, selection_token: frozenSelection?.selection_token ?? null, limit: 500, offset });
     if (request !== browseRequest || path !== datasetPath) return;
     if (reset) { appliedFilters = filters; appliedSort = order; }
     const previous = new Map(items.map((item) => [item.item_id, item]));
@@ -403,7 +444,15 @@
 
   async function loadSavedViews(): Promise<void> { if (projectPath && datasetPath) { const result = await call('list_saved_views', { project_path: projectPath, path: datasetPath }); savedViews = Array.isArray(result.views) ? result.views as JsonRecord[] : []; } }
   async function saveView(): Promise<void> { if (!projectPath || !datasetPath || !savedViewName.trim()) return; busy = true; try { await call('save_view', { project_path: projectPath, path: datasetPath, name: savedViewName.trim(), query: appliedFilters, sort: appliedSort, layout: { mode }, columns: tableColumns, collection_id: collectionId }); savedViewName = ''; await loadSavedViews(); } catch (reason) { error = errorMessage(reason); } finally { busy = false; } }
-  async function freezeCurrentSelection(): Promise<void> { if (!datasetPath) return; busy = true; try { frozenSelection = await call('freeze_selection', { path: datasetPath, filters: appliedFilters, collection_id: collectionId, sort: appliedSort, expected_fingerprint: editFingerprint }); } catch (reason) { error = errorMessage(reason); } finally { busy = false; } }
+  async function freezeCurrentSelection(): Promise<void> {
+    if (!datasetPath || !itemTotal || busy) return;
+    busy = true; error = null;
+    try {
+      frozenSelection = await call('freeze_selection', { path: datasetPath, filters: appliedFilters,
+        collection_id: collectionId, sort: appliedSort, expected_fingerprint: editFingerprint });
+      items = items.map((item) => ({ ...item, frozen: true }));
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
   function applySavedView(view: JsonRecord): void {
     const query = (view.query ?? {}) as JsonRecord;
     search = String(query.text ?? '');
@@ -429,7 +478,54 @@
   function setColumn(column: string, shown: boolean): void {
     tableColumns = shown ? [...tableColumns, column] : tableColumns.filter((entry) => entry !== column);
   }
-  function clearFrozenSelection(): void { frozenSelection = null; }
+  function clearBatchSelection(): void {
+    frozenSelection = null;
+    selected = new Set();
+    selectionAnchor = null;
+  }
+
+  function editTarget(scope: EditScope) {
+    const token = scope === 'batch' ? frozenSelection?.selection_token ?? null : null;
+    return {
+      ids: scope === 'batch' ? [...selected] : focusedId ? [focusedId] : [],
+      token,
+      count: scope === 'batch' ? batchCount : focusedId ? 1 : 0,
+    };
+  }
+
+  function storedRailWidth(profile: keyof typeof railDefaults, side: RailSide): number {
+    const saved = Number(localStorage.getItem(`pelagic-registry.rail.${profile}.${side}`));
+    return saved ? constrainRail(side, saved, 999) : railDefaults[profile][side];
+  }
+
+  function constrainRail(side: RailSide, width: number, available: number): number {
+    return Math.round(Math.min(side === 'left' ? 360 : 440, available, Math.max(side === 'left' ? 196 : 252, width)));
+  }
+
+  function resizeRail(side: RailSide, width: number): void {
+    const otherWidth = side === 'left' ? rightWidth : leftWidth;
+    const next = constrainRail(side, width, viewport - otherWidth - 416);
+    rails[railProfile][side] = next;
+    localStorage.setItem(`pelagic-registry.rail.${railProfile}.${side}`, String(next));
+  }
+
+  function removeFilter(key: FilterKey): void {
+    const filters = { ...appliedFilters, [key]: null };
+    search = String(filters.text ?? '');
+    labelFilter = typeof filters.label === 'string' ? filters.label : null;
+    reviewFilter = String(filters.review ?? ''); evidenceFilter = String(filters.evidence ?? '');
+    flaggedFilter = typeof filters.flagged === 'boolean' ? (filters.flagged ? 'flagged' : 'unflagged') : '';
+    descriptorFilter = String(filters.descriptor ?? '');
+    minWidth = String(filters.min_width ?? ''); maxWidth = String(filters.max_width ?? '');
+    minHeight = String(filters.min_height ?? ''); maxHeight = String(filters.max_height ?? '');
+    applyFilters();
+  }
+
+  function openBatchOperation(operation: 'label' | 'target' | 'image'): void {
+    batchValue = '';
+    batchOperation = operation;
+  }
+
   async function viewerStep(offset: number): Promise<void> {
     const index = displayedItems.findIndex((item) => item.item_id === focusedId);
     const nextIndex = index + offset;
@@ -439,7 +535,7 @@
   }
 
   async function selectCollection(id: string | null): Promise<void> {
-    collectionId = id; selectedCollection = id ? String(collections.find((entry) => String(entry.collection_id) === id)?.name ?? 'Collection') : 'All items';
+    collectionId = id;
     busy = true; error = null;
     try { await loadItems(true); } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
@@ -456,14 +552,6 @@
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
-  async function addToCollection(): Promise<void> {
-    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
-    if (!datasetPath || !collectionId || (!ids.length && !frozenSelection)) return;
-    busy = true; error = null;
-    try { await call('add_collection_members', { path: datasetPath, collection_id: collectionId, item_ids: ids, selection_token: frozenSelection?.selection_token ?? null, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null; notice = `Added ${ids.length} ROI${ids.length === 1 ? '' : 's'} to the collection.`; await refresh(); await loadCollections(); }
-    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
-  }
-
   async function archiveActiveCollection(): Promise<void> {
     if (!datasetPath || !collectionId) return;
     busy = true; error = null;
@@ -472,12 +560,20 @@
   }
 
   async function transferMembers(): Promise<void> {
-    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
-    if (!datasetPath || !collectionId || !transferDestinationId || (!ids.length && !frozenSelection)) return;
+    const { ids, token, count } = editTarget('batch');
+    if (!datasetPath || !transferDestinationId || !count || busy) return;
     busy = true; error = null;
     try {
-      const result = await call('transfer_collection_members', { path: datasetPath, source_collection_id: collectionId, destination_collection_id: transferDestinationId, item_ids: ids, selection_token: frozenSelection?.selection_token ?? null, mode: transferMode, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
-      collectionEventId = String(result.event_id ?? ''); frozenSelection = null; transferOpen = false; await loadCollections(); await loadItems(true); notice = `${transferMode === 'copy' ? 'Copied' : 'Moved'} ${ids.length} collection member${ids.length === 1 ? '' : 's'}.`;
+      const target = { path: datasetPath, item_ids: ids, selection_token: token,
+        actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint };
+      const result = collectionId
+        ? await call('transfer_collection_members', { ...target, source_collection_id: collectionId,
+            destination_collection_id: transferDestinationId, mode: transferMode })
+        : await call('add_collection_members', { ...target, collection_id: transferDestinationId });
+      collectionEventId = String(result.event_id ?? '');
+      frozenSelection = null; transferOpen = false;
+      await loadCollections(); await refresh();
+      notice = `${transferMode === 'move' ? 'Moved' : 'Copied'} membership for ${count.toLocaleString()} ROIs.`;
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
@@ -674,6 +770,7 @@
   }
 
   function toggle(itemId: string, range = false): void {
+    if (frozenSelection) return;
     const next = new Set(selected);
     const start = range ? displayedItems.findIndex((item) => item.item_id === selectionAnchor) : -1;
     const end = displayedItems.findIndex((item) => item.item_id === itemId);
@@ -693,44 +790,52 @@
     localStorage.setItem('pelagic-registry.shortcuts', JSON.stringify(shortcutLabelIds));
   }
 
-  async function saveAnnotation(labelName = annotation): Promise<void> {
-    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
-    if (!labelName.trim() || (!ids.length && !frozenSelection)) return;
+  async function saveAnnotation(labelName = annotation, scope: EditScope = 'focused'): Promise<void> {
+    const { ids, token, count } = editTarget(scope);
+    if (busy || writeBlocked || !labelName.trim() || !count) return;
     busy = true; error = null;
     try {
       const selectedLabel = labels.find((label) => String(label.name) === labelName.trim());
       if (!selectedLabel?.label_id || !datasetPath) throw new Error('Choose a dataset classification from the loaded vocabulary.');
-      await call('assign_classification', { path: datasetPath, item_ids: ids, selection_token: frozenSelection?.selection_token ?? null, label_id: selectedLabel.label_id, actor: annotator.trim() || null, expected_fingerprint: editFingerprint }); frozenSelection = null;
-      notice = `Saved label for ${ids.length} ROI${ids.length === 1 ? '' : 's'}.`;
+      const result = await call('assign_classification', { path: datasetPath, item_ids: ids, selection_token: token, label_id: selectedLabel.label_id, actor: annotator.trim() || null, expected_fingerprint: editFingerprint });
+      if (scope === 'batch') {
+        batchLabelUndo = result.can_undo === true && Array.isArray(result.annotation_ids) ? result.annotation_ids.map(String) : [];
+        batchOperation = null;
+      }
+      frozenSelection = null;
+      notice = `Saved label for ${count.toLocaleString()} ROI${count === 1 ? '' : 's'}.`;
       await refresh();
+      if (scope === 'batch') batchUndoFingerprint = editFingerprint;
     } catch (reason) { error = errorMessage(reason); }
     finally { busy = false; }
   }
 
-  async function review(decision: string): Promise<void> {
+  async function review(decision: string, scope: EditScope = 'focused'): Promise<void> {
     if (busy || writeBlocked) return;
-    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
-    if (!ids.length && !frozenSelection) return;
-    if (!frozenSelection && decision === 'verified' && ids.some((id) => items.find((item) => item.item_id === id)?.label_status === 'candidate')) {
+    const { ids, token, count } = editTarget(scope);
+    if (!count) return;
+    if (!token && decision === 'verified' && ids.some((id) => items.find((item) => item.item_id === id)?.label_status === 'candidate')) {
       error = 'Accept or assign a candidate folder label before verification.';
       return;
     }
     busy = true; error = null;
     try {
       if (!datasetPath) throw new Error('Open a dataset first.');
-      const count = Number(frozenSelection?.item_count ?? ids.length);
-      await call('review_classification', { path: datasetPath, item_ids: ids, selection_token: frozenSelection?.selection_token ?? null, decision, reviewer: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
+      await call('review_classification', { path: datasetPath, item_ids: ids, selection_token: token, decision, reviewer: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
       notice = `Marked ${count.toLocaleString()} ROI${count === 1 ? '' : 's'} ${decision.replace('_', ' ')}.`; await refresh();
     }
     catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
-  async function undoAnnotation(): Promise<void> {
-    if (!focused?.annotation_id || !datasetPath) return;
+  async function undoAnnotation(scope: EditScope = 'focused'): Promise<void> {
+    const ids = scope === 'batch' ? [...batchLabelUndo] : focused?.annotation_id ? [focused.annotation_id] : [];
+    if (busy || writeBlocked || !ids.length || !datasetPath || (scope === 'batch' && batchUndoFingerprint !== editFingerprint)) return;
     busy = true; error = null;
     try {
-      await call('undo_classification', { path: datasetPath, annotation_id: focused.annotation_id, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
-      notice = 'Restored the prior classification as a new annotation revision.';
+      await call('undo_classification', { path: datasetPath, annotation_ids: ids, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
+      if (scope === 'batch') batchLabelUndo = [];
+      frozenSelection = null;
+      notice = `Restored ${ids.length.toLocaleString()} prior classification${ids.length === 1 ? '' : 's'}.`;
       await refresh();
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
@@ -766,14 +871,15 @@
     ])].sort((left, right) => left.localeCompare(right));
   }
 
-  async function assignDescriptor(scope: 'target' | 'image'): Promise<void> {
-    const name = (scope === 'target' ? targetDescriptor : imageDescriptor).trim();
-    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
-    if (!name || (!ids.length && !frozenSelection) || !datasetPath) return;
+  async function assignDescriptor(scope: 'target' | 'image', editScope: EditScope = 'focused'): Promise<void> {
+    const name = (editScope === 'batch' ? batchValue : scope === 'target' ? targetDescriptor : imageDescriptor).trim();
+    const { ids, token, count } = editTarget(editScope);
+    if (busy || writeBlocked || !name || !count || !datasetPath) return;
     busy = true; error = null;
     try {
-      await call('assign_descriptor', { path: datasetPath, item_ids: ids, selection_token: frozenSelection?.selection_token ?? null, scope, name, assigned: true, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
-      if (scope === 'target') targetDescriptor = ''; else imageDescriptor = '';
+      await call('assign_descriptor', { path: datasetPath, item_ids: ids, selection_token: token, scope, name, assigned: true, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
+      if (editScope === 'batch') batchOperation = null;
+      else if (scope === 'target') targetDescriptor = ''; else imageDescriptor = '';
       notice = `Assigned ${scope} descriptor.`;
       await refresh();
       await loadDescriptors();
@@ -784,7 +890,7 @@
     if (!datasetPath) return;
     const inspected = await call('inspect_dataset', { path: datasetPath });
     dataset = (inspected.dataset as JsonRecord | undefined) ?? inspected;
-    await loadItems(true);
+    await loadItems(true, false);
     if (focusedId) await focus(focusedId);
   }
 
@@ -891,15 +997,19 @@
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
-  async function exportDataset(): Promise<void> {
+  async function exportDataset(scope: 'dataset' | 'batch' = 'dataset'): Promise<void> {
+    if (!datasetPath || busy || (scope === 'batch' && !batchCount)) return;
     busy = true; error = null;
     try {
-      if (!datasetPath) throw new Error('Open a dataset first.');
+      const target = editTarget('batch');
       const destination = await invoke<JsonRecord>('save_export_file', { suggestedName: `${String(dataset?.name ?? 'pelagic-registry')}.sqlite` });
-      const result = await call('export_preservation', { path: datasetPath, destination: destination.path, collection_id: collectionId, selection_token: frozenSelection?.selection_token ?? null }); frozenSelection = null;
-      notice = `Exported ${String(result.path ?? destination.path ?? 'dataset')}.`;
-    }
-    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+      if (!destination?.path) return;
+      const selection = scope === 'dataset' ? { collection_id: collectionId }
+        : target.token ? { selection_token: target.token } : { item_ids: target.ids };
+      const result = await call('export_preservation', { path: datasetPath, destination: destination.path, ...selection,
+        expected_fingerprint: editFingerprint });
+      notice = `Exported ${String(result.path ?? destination.path)}.`;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
   async function performLifecycleAction(): Promise<void> {
@@ -921,13 +1031,13 @@
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
-  async function setFlagged(flagged: boolean): Promise<void> {
-    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
-    if (!datasetPath || !ids.length) return;
+  async function setFlagged(flagged: boolean, scope: EditScope = 'focused'): Promise<void> {
+    const { ids, token, count } = editTarget(scope);
+    if (busy || writeBlocked || !datasetPath || !count) return;
     busy = true; error = null;
     try {
-      await call('set_roi_flag', { path: datasetPath, item_ids: ids, selection_token: frozenSelection?.selection_token ?? null, flagged, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
-      notice = flagged ? `Flagged ${ids.length} ROI${ids.length === 1 ? '' : 's'}.` : `Cleared the flag from ${ids.length} ROI${ids.length === 1 ? '' : 's'}.`;
+      await call('set_roi_flag', { path: datasetPath, item_ids: ids, selection_token: token, flagged, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
+      notice = flagged ? `Flagged ${count.toLocaleString()} ROI${count === 1 ? '' : 's'}.` : `Cleared the flag from ${count.toLocaleString()} ROI${count === 1 ? '' : 's'}.`;
       await refresh();
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
@@ -947,7 +1057,7 @@
 </script>
 
 <svelte:head><meta name="theme-color" content={theme === 'dark' ? '#11191d' : '#eff5f5'} /></svelte:head>
-<svelte:window onresize={() => displayRatio = window.devicePixelRatio || 1} onkeydown={(event) => {
+<svelte:window onresize={() => { displayRatio = window.devicePixelRatio || 1; viewport = window.innerWidth; }} onkeydown={(event) => {
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
   if (event.key === 'Escape') {
     const menu = document.querySelector<HTMLDetailsElement>('.command-menu[open]');
@@ -994,7 +1104,7 @@ onclick={(event) => {
         <button onclick={() => { compareOpen = true; compareRows = []; comparePath = ''; }} disabled={busy || !dataset || !projectPath}>Compare datasets</button>
         {#if canFork}<button onclick={() => lifecycleAction = 'fork'} disabled={busy}>Fork working copy</button>{/if}
         {#if canRelease}<button onclick={() => lifecycleAction = 'release'} disabled={busy}>Create training release</button>{/if}
-        <button onclick={exportDataset} disabled={busy || !dataset}>Export SQLite</button>
+        <button onclick={() => exportDataset()} disabled={busy || !dataset}>Export SQLite</button>
       </div></details>
       <button class="icon-button" aria-label="Toggle theme" onclick={() => theme = theme === 'dark' ? 'light' : 'dark'}>{theme === 'dark' ? '☀' : '◐'}</button>
     </div>
@@ -1002,33 +1112,94 @@ onclick={(event) => {
 
   {#if error || writeBlocked}<div class="messages">{#if error}<div class="message error" role="alert">{error}<button onclick={() => error = null} aria-label="Dismiss">×</button></div>{/if}{#if writeBlocked}<div class="message warning">{String(dataset?.read_only_reason ?? 'Inspection and export are available for this dataset.')}</div>{/if}</div>{/if}
 
-  <section class="workspace" class:show-navigation={narrowPanel === 'navigation'} class:show-inspector={narrowPanel === 'inspector'}>
+  <section class="workspace" style:--navigation-width={`${leftWidth}px`} style:--inspector-width={`${rightWidth}px`} class:show-navigation={narrowPanel === 'navigation'} class:show-inspector={narrowPanel === 'inspector'}>
     <aside class="left-rail" bind:this={navigation} aria-label="Dataset navigation">
       <button class="panel-close" onclick={() => narrowPanel = null}>Close navigation</button>
-      <section><h2>Collections</h2><button class:active={!collectionId} onclick={() => selectCollection(null)}>All items <span>{datasetTotal.toLocaleString()}</span></button>{#each collections as entry (String(entry.collection_id))}<button class:active={collectionId === String(entry.collection_id)} onclick={() => selectCollection(String(entry.collection_id))}>{String(entry.name)}<small>{Number(entry.member_count ?? 0)}</small></button>{/each}{#if dataset && !writeBlocked}<button onclick={() => { collectionEditId = null; collectionName = ''; collectionMetadata = ''; collectionOpen = true; }}>＋ New collection</button>{/if}{#if project}<p>{String(project.name ?? project.shortname ?? 'Project')}</p>{#each projectDatasets as entry (String(entry.dataset_id ?? entry.path))}<button class:active={String(entry.path) === datasetPath} onclick={() => openCatalogDataset(entry)}>{String(entry.name ?? entry.dataset_id ?? 'Dataset')}<small>{entry.managed === true ? 'managed' : 'reference'}</small></button>{/each}{/if}</section>
-      <section><h2>Filters</h2><input aria-label="Search items" bind:value={search} placeholder="Text search" /><select aria-label="Review filter" bind:value={reviewFilter}><option value="">All reviews</option><option value="verified">Verified</option><option value="needs_review">Needs review</option></select><select bind:value={evidenceFilter} aria-label="Model evidence filter"><option value="">Any model evidence</option><option value="present">Has model evidence</option><option value="absent">No model evidence</option></select><select aria-label="Flag filter" bind:value={flaggedFilter}><option value="">Any flag</option><option value="flagged">Flagged</option><option value="unflagged">Unflagged</option></select><input aria-label="Descriptor filter" bind:value={descriptorFilter} placeholder="Descriptor" /><div class="range-inputs"><input bind:value={minWidth} placeholder="Min width" aria-label="Min width" /><input bind:value={maxWidth} placeholder="Max width" aria-label="Max width" /><input bind:value={minHeight} placeholder="Min height" aria-label="Min height" /><input bind:value={maxHeight} placeholder="Max height" aria-label="Max height" /></div><button onclick={applyFilters} disabled={busy}>Apply filters</button><select aria-label="Sort ROIs" bind:value={sort} onchange={applyFilters}><option value="updated_desc">Updated, newest</option><option value="updated_asc">Updated, oldest</option><option value="created_desc">Created, newest</option><option value="source_key_asc">Source</option><option value="item_id_asc">Item ID</option><option value="area_desc">Area</option></select></section>
-      <section class="taxonomy-section"><h2>Taxonomy</h2><input aria-label="Search taxonomy" bind:value={taxonomySearch} placeholder="Find a taxonomy label" /><button class:active={!labelFilter} onclick={() => { labelFilter = null; applyFilters(); }}>All classifications <span>{displayedItems.length}</span></button><div class="taxonomy-list">{#each labels.filter((label) => String(label.name).toLowerCase().includes(taxonomySearch.trim().toLowerCase())) as label (String(label.label_id))}<button class:active={labelFilter === String(label.name)} onclick={() => { labelFilter = labelFilter === String(label.name) ? null : String(label.name); applyFilters(); }}>{String(label.name)} </button>{:else}<p>{dataset ? 'No labels match.' : 'Open a dataset to load its classifications.'}</p>{/each}</div>{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each taxonomyOptions as option (option.id)}<option value={option.id}>{option.caption}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
-      <section><h2>Saved views</h2><label class="view-column"><input type="checkbox" bind:checked={compact} onchange={() => localStorage.setItem('pelagic-registry.compact', String(compact))} /> Compact gallery</label><details><summary>Table columns</summary>{#each availableColumns as column}<label class="view-column"><input type="checkbox" checked={tableColumns.includes(column)} onchange={(event) => setColumn(column, (event.currentTarget as HTMLInputElement).checked)} /> {column}</label>{/each}</details><input bind:value={savedViewName} placeholder="View name" /><button onclick={saveView} disabled={busy || !savedViewName.trim()}>Save current view</button>{#each savedViews as view}<button onclick={() => applySavedView(view)}>{String(view.name)}</button>{/each}<button onclick={freezeCurrentSelection} disabled={busy || !dataset || writeBlocked}>Freeze matching selection</button>{#if frozenSelection}<p>{Number(frozenSelection.item_count ?? 0).toLocaleString()} frozen matches</p><button onclick={clearFrozenSelection}>Clear frozen selection</button>{/if}</section>
-      <section class="rail-bottom"><h2>Dataset</h2><button onclick={showMetadata} disabled={!dataset}>Metadata and provenance</button><button onclick={showHistory} disabled={!focusedId}>Focused history</button></section>
+      <WorkspaceTabs id="navigation" label="Dataset navigation tabs" tabs={navigationTabs} active={navigationTab}
+        onselect={(tab) => { navigationTab = tab; navigation?.scrollTo(0, 0); }} />
+      <div class="rail-tab-content" role="tabpanel" id="navigation-panel-collections" aria-labelledby="navigation-tab-collections" hidden={navigationTab !== 'Collections'}>
+        <section><button class:active={!collectionId} aria-pressed={!collectionId} onclick={() => selectCollection(null)}>All items <span>{datasetTotal.toLocaleString()}</span></button>{#each sourceCollections as entry (String(entry.collection_id))}<button class:active={collectionId === String(entry.collection_id)} onclick={() => selectCollection(String(entry.collection_id))}>{String(entry.name)}<small>{Number(entry.member_count ?? 0)}</small></button>{/each}{#if dataset && !writeBlocked}<button onclick={() => { collectionEditId = null; collectionName = ''; collectionMetadata = ''; collectionOpen = true; }}>＋ New collection</button>{/if}{#if project}<h2>Project datasets</h2><p>{String(project.name ?? project.shortname ?? 'Project')}</p>{#each projectDatasets as entry (String(entry.dataset_id ?? entry.path))}<button class:active={String(entry.path) === datasetPath} onclick={() => openCatalogDataset(entry)}>{String(entry.name ?? entry.dataset_id ?? 'Dataset')}<small>{entry.managed === true ? 'managed' : 'reference'}</small></button>{/each}{/if}</section>
+        <section class="rail-bottom"><h2>Dataset</h2><button onclick={showMetadata} disabled={!dataset}>Metadata and provenance</button><button onclick={showHistory} disabled={!focusedId}>Focused history</button></section>
+      </div>
+      <div class="rail-tab-content" role="tabpanel" id="navigation-panel-filters" aria-labelledby="navigation-tab-filters" hidden={navigationTab !== 'Filters'}>
+        <section><input aria-label="Search items" bind:value={search} placeholder="Text search" /><select aria-label="Review filter" bind:value={reviewFilter}><option value="">All reviews</option><option value="verified">Verified</option><option value="needs_review">Needs review</option></select><select bind:value={evidenceFilter} aria-label="Model evidence filter"><option value="">Any model evidence</option><option value="present">Has model evidence</option><option value="absent">No model evidence</option></select><select aria-label="Flag filter" bind:value={flaggedFilter}><option value="">Any flag</option><option value="flagged">Flagged</option><option value="unflagged">Unflagged</option></select><input aria-label="Descriptor filter" bind:value={descriptorFilter} placeholder="Descriptor" /><div class="range-inputs"><input bind:value={minWidth} placeholder="Min width" aria-label="Min width" /><input bind:value={maxWidth} placeholder="Max width" aria-label="Max width" /><input bind:value={minHeight} placeholder="Min height" aria-label="Min height" /><input bind:value={maxHeight} placeholder="Max height" aria-label="Max height" /></div><button onclick={applyFilters} disabled={busy}>Apply filters</button><select aria-label="Sort ROIs" bind:value={sort} onchange={applyFilters}><option value="updated_desc">Updated, newest</option><option value="updated_asc">Updated, oldest</option><option value="created_desc">Created, newest</option><option value="source_key_asc">Source</option><option value="item_id_asc">Item ID</option><option value="area_desc">Area</option></select></section>
+        <section class="taxonomy-section"><h2>Taxonomy</h2><input aria-label="Search taxonomy" bind:value={taxonomySearch} placeholder="Find a taxonomy label" /><button class:active={!labelFilter} onclick={() => { labelFilter = null; applyFilters(); }}>All classifications <span>{displayedItems.length}</span></button><div class="taxonomy-list">{#each labels.filter((label) => String(label.name).toLowerCase().includes(taxonomySearch.trim().toLowerCase())) as label (String(label.label_id))}<button class:active={labelFilter === String(label.name)} onclick={() => { labelFilter = labelFilter === String(label.name) ? null : String(label.name); applyFilters(); }}>{String(label.name)} </button>{:else}<p>{dataset ? 'No labels match.' : 'Open a dataset to load its classifications.'}</p>{/each}</div>{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each taxonomyOptions as option (option.id)}<option value={option.id}>{option.caption}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
+      </div>
+      <div class="rail-tab-content" role="tabpanel" id="navigation-panel-saved-views" aria-labelledby="navigation-tab-saved-views" hidden={navigationTab !== 'Saved views'}>
+        <section><details><summary>Table columns</summary>{#each availableColumns as column}<label class="view-column"><input type="checkbox" checked={tableColumns.includes(column)} onchange={(event) => setColumn(column, (event.currentTarget as HTMLInputElement).checked)} /> {column}</label>{/each}</details><input aria-label="View name" bind:value={savedViewName} placeholder="View name" /><button onclick={saveView} disabled={busy || !projectPath || !dataset || !savedViewName.trim()}>Save current view</button>{#each savedViews as view}<button onclick={() => applySavedView(view)}>{String(view.name)}</button>{/each}</section>
+      </div>
     </aside>
+    <RailResize side="left" label="Resize navigation" width={leftWidth} min={196} max={Math.min(360, viewport - rightWidth - 416)}
+      onresize={(width) => resizeRail('left', width)} onreset={() => resizeRail('left', railDefaults[railProfile].left)} />
 
     <section class="result-pane" aria-label="ROI browser">
-      <header class="result-tools"><div class="result-summary"><button class="panel-toggle" onclick={() => narrowPanel = narrowPanel === 'navigation' ? null : 'navigation'} aria-expanded={narrowPanel === 'navigation'}>Browse</button><strong>{(dataset ? itemTotal : 0).toLocaleString()} ROI{itemTotal === 1 ? '' : 's'}</strong>{#if selected.size}<span class="selection-count">{selected.size} selected{hiddenSelected ? ` · ${hiddenSelected} outside results` : ''}</span>{/if}</div><div class="view-switch" aria-label="View"><button class="panel-toggle" disabled={!focused} onclick={() => narrowPanel = narrowPanel === 'inspector' ? null : 'inspector'} aria-expanded={narrowPanel === 'inspector'}>Inspect</button>{#if collectionId}<button onclick={() => { const current = collections.find((entry) => String(entry.collection_id) === collectionId); collectionEditId = collectionId; collectionName = String(current?.name ?? ''); collectionMetadata = JSON.stringify(current?.metadata ?? {}, null, 2); collectionOpen = true; }} disabled={busy || writeBlocked}>Edit collection</button>{#if selected.size || frozenSelection}<button onclick={() => { transferDestinationId = ''; transferMode = 'copy'; transferOpen = true; }} disabled={busy || writeBlocked}>Copy or move</button>{/if}<button onclick={archiveActiveCollection} disabled={busy || writeBlocked}>Archive</button>{/if}{#if collectionEventId}<button onclick={undoCollectionOperation} disabled={busy || writeBlocked}>Undo collection action</button>{/if}<button class:active={mode === 'gallery'} aria-pressed={mode === 'gallery'} onclick={() => mode = 'gallery'}>Gallery</button><button class:active={mode === 'table'} aria-pressed={mode === 'table'} onclick={() => mode = 'table'}>Table</button></div></header>
-      {#if hasAppliedFilters}
-        <div class="applied-filters"><span>Filters applied</span><button onclick={() => { clearFilterDraft(); applyFilters(); }} disabled={busy}>Clear filters</button></div>
+      <header class="result-tools">
+        <div class="result-summary">
+          <button class="panel-toggle" onclick={() => narrowPanel = narrowPanel === 'navigation' ? null : 'navigation'} aria-expanded={narrowPanel === 'navigation'}>Browse</button>
+          <strong>{(dataset ? itemTotal : 0).toLocaleString()} ROI{itemTotal === 1 ? '' : 's'}</strong>
+          {#if collectionId}<span class="muted">{selectedCollection}</span>{/if}
+          {#if dataset && itemTotal && !batchCount}
+            <button class="freeze-matches" onclick={freezeCurrentSelection} disabled={busy || writeBlocked}>Freeze matching selection</button>
+          {/if}
+        </div>
+        <div class="view-switch" aria-label="View">
+          <button class="panel-toggle" disabled={!focused} onclick={() => narrowPanel = narrowPanel === 'inspector' ? null : 'inspector'} aria-expanded={narrowPanel === 'inspector'}>Inspect</button>
+          {#if collectionId}
+            <details class="command-menu"><summary>Collection</summary><div class="command-list">
+              <button onclick={() => { const current = collections.find((entry) => String(entry.collection_id) === collectionId); collectionEditId = collectionId; collectionName = String(current?.name ?? ''); collectionMetadata = JSON.stringify(current?.metadata ?? {}, null, 2); collectionOpen = true; }} disabled={busy || writeBlocked}>Edit collection</button>
+              <button onclick={archiveActiveCollection} disabled={busy || writeBlocked}>Archive collection</button>
+            </div></details>
+          {/if}
+          <button class:active={mode === 'gallery'} aria-pressed={mode === 'gallery'} onclick={() => mode = 'gallery'}>Gallery</button>
+          <button class:active={mode === 'table'} aria-pressed={mode === 'table'} onclick={() => mode = 'table'}>Table</button>
+        </div>
+      </header>
+      {#if filterChips.length}
+        <div class="applied-filters" aria-label="Applied filters">
+          {#each filterChips as chip (chip.key)}
+            <button class="filter-chip" aria-label={`Remove ${chip.label} filter`} disabled={busy}
+              onclick={() => removeFilter(chip.key)}>{chip.label}: {chip.text} <span aria-hidden="true">×</span></button>
+          {/each}
+          <button onclick={() => { clearFilterDraft(); applyFilters(); }} disabled={busy}>Clear filters</button>
+        </div>
+      {/if}
+      {#if dataset && (batchCount || (batchLabelUndo.length && batchUndoFingerprint === editFingerprint) || collectionEventId)}
+        <div class="batch-bar" role="region" aria-label="Batch actions">
+          {#if batchCount}
+            <span class="selection-count" aria-live="polite">{batchCount.toLocaleString()} {frozenSelection ? 'frozen matches' : 'selected'}{hiddenSelected ? ` · ${hiddenSelected.toLocaleString()} outside loaded results` : ''}</span>
+            <button disabled={busy || writeBlocked} onclick={() => review('verified', 'batch')}>Verify selected</button>
+            <details class="command-menu"><summary>Actions</summary><div class="command-list batch-menu">
+              <button disabled={busy || writeBlocked} onclick={() => openBatchOperation('label')}>Assign label</button>
+              <button disabled={busy || writeBlocked} onclick={() => review('needs_review', 'batch')}>Mark needs review</button>
+              <button disabled={busy || writeBlocked} onclick={() => setFlagged(true, 'batch')}>Flag selected</button>
+              <button disabled={busy || writeBlocked} onclick={() => setFlagged(false, 'batch')}>Clear flags</button>
+              <button disabled={busy || writeBlocked} onclick={() => openBatchOperation('target')}>Add target descriptor</button>
+              <button disabled={busy || writeBlocked} onclick={() => openBatchOperation('image')}>Add image descriptor</button>
+              <button disabled={busy || writeBlocked || !sourceCollections.some((entry) => entry.collection_id !== collectionId)}
+                onclick={() => { transferDestinationId = ''; transferMode = 'copy'; transferOpen = true; }}>Copy or move membership</button>
+              <button disabled={busy || writeBlocked} onclick={() => exportDataset('batch')}>Export selected to SQLite</button>
+            </div></details>
+            <button disabled={busy} onclick={clearBatchSelection}>{frozenSelection ? 'Clear frozen selection' : 'Clear selection'}</button>
+          {/if}
+          {#if batchCount && !frozenSelection}
+            <button onclick={freezeCurrentSelection} disabled={busy || writeBlocked || !itemTotal}>Freeze matching selection</button>
+          {/if}
+          {#if batchLabelUndo.length && batchUndoFingerprint === editFingerprint}<button onclick={() => undoAnnotation('batch')} disabled={busy || writeBlocked}>Undo batch label</button>{/if}
+          {#if collectionEventId}<button onclick={undoCollectionOperation} disabled={busy || writeBlocked}>Undo membership change</button>{/if}
+        </div>
       {/if}
       {#if !dataset}<div class="empty-state"><h1>Ready to curate</h1><p>{notice}</p><button class="primary" onclick={openDataset} disabled={busy}>Choose a SQLite dataset</button></div>
       {:else if !items.length}<div class="empty-state"><h1>{busy ? 'Loading ROIs…' : 'No matching ROIs'}</h1>{#if !busy}<p>Adjust the filters or choose a different collection.</p>{/if}</div>
-      {:else if mode === 'gallery'}<div class="gallery" class:compact class:pixel-gallery={pixelTiles}>{#each displayedItems as item (item.item_id)}
+      {:else if mode === 'gallery'}<div class="gallery" class:compact={density === 'compact'} class:dense={density === 'dense'} class:pixel-gallery={pixelTiles}>{#each displayedItems as item (item.item_id)}
         {@const width = item.width ? item.width * tileScale / displayRatio : 124}
         {@const height = item.height ? item.height * tileScale / displayRatio : 96}
         {@const raster = intrinsicTiles.get(item.item_id)}
-        <button class:focused={item.item_id === focusedId} class:selected={selected.has(item.item_id)} class:tiny-tile={pixelTiles && width < 100} class="roi-tile"
+        <button class:focused={item.item_id === focusedId} class:selected={(frozenSelection ? item.frozen : selected.has(item.item_id))} class:tiny-tile={pixelTiles && width < 100} class="roi-tile"
           style:--pixel-width={pixelTiles ? `${width}px` : null} style:--pixel-height={pixelTiles ? `${height}px` : null}
           aria-label={`${item.label ?? 'Unlabeled'} · ${item.source ?? item.item_id}`}
-          aria-pressed={selected.has(item.item_id)} title={`${item.label ?? 'Unlabeled'} · ${item.source ?? item.item_id}`}
+          aria-pressed={(frozenSelection ? item.frozen : selected.has(item.item_id))} title={`${item.label ?? 'Unlabeled'} · ${item.source ?? item.item_id}`}
           onclick={(event) => { focus(item.item_id); if (event.detail === 2 || event.shiftKey) toggle(item.item_id, event.shiftKey); }}
-          onkeydown={(event) => { if (event.key === ' ') { event.preventDefault(); toggle(item.item_id, event.shiftKey); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}>
+          onkeydown={(event) => { if (event.key === ' ') { event.preventDefault(); focus(item.item_id); toggle(item.item_id, event.shiftKey); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}>
           {#if pixelTiles}
             <div class="thumbnail" use:intrinsicTile={item.item_id} data-raster={raster ? (raster.proxy ? 'proxy' : 'intrinsic') : 'loading'}>
               {#if raster?.url}<img src={raster.url} alt="" decoding="async" />{:else if raster}<span>Unavailable</span>{/if}
@@ -1039,12 +1210,13 @@ onclick={(event) => {
           {/if}
           <div class="tile-meta"><strong>{item.label ?? 'Unlabeled'}</strong><small>{item.source ?? item.item_id}</small><div>{#if item.flagged}<span class="badge flagged">Flagged</span>{/if}{#if item.label_status === 'candidate'}<span class="badge candidate">Candidate label</span>{/if}{#if item.review}<span class="badge">{item.review}</span>{/if}{#each item.target_descriptors ?? [] as descriptor}<span class="tag">{descriptor}</span>{/each}</div></div>
         </button>{/each}</div>
-      {:else}<div class="table-wrap"><table><thead><tr><th>ROI</th>{#each availableColumns.filter((column) => tableColumns.includes(column)) as column}<th>{column}</th>{/each}</tr></thead><tbody>{#each displayedItems as item (item.item_id)}<tr class:focused={item.item_id === focusedId} class:selected={selected.has(item.item_id)} tabindex="0" onclick={(event) => { focus(item.item_id); if (event.shiftKey) toggle(item.item_id, true); }} onkeydown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === ' ') { event.preventDefault(); toggle(item.item_id); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}><td><button onclick={(event) => { event.stopPropagation(); toggle(item.item_id); }} aria-pressed={selected.has(item.item_id)} aria-label={`Select ${item.item_id}`}>{selected.has(item.item_id) ? '✓' : '○'}</button></td>{#if tableColumns.includes('Human label')}<td>{item.label ?? 'Unlabeled'}</td>{/if}{#if tableColumns.includes('Review')}<td>{item.review ?? 'Unreviewed'}</td>{/if}{#if tableColumns.includes('Source')}<td>{item.source ?? item.item_id}</td>{/if}{#if tableColumns.includes('Descriptors')}<td>{[...(item.target_descriptors ?? []), ...(item.image_descriptors ?? [])].join(', ') || '—'}</td>{/if}</tr>{/each}</tbody></table></div>{/if}
+      {:else}<div class="table-wrap"><table><thead><tr><th>ROI</th>{#each availableColumns.filter((column) => tableColumns.includes(column)) as column}<th>{column}</th>{/each}</tr></thead><tbody>{#each displayedItems as item (item.item_id)}<tr class:focused={item.item_id === focusedId} class:selected={(frozenSelection ? item.frozen : selected.has(item.item_id))} tabindex="0" onclick={(event) => { focus(item.item_id); if (event.shiftKey) toggle(item.item_id, true); }} onkeydown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === ' ') { event.preventDefault(); toggle(item.item_id); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}><td><button onclick={(event) => { event.stopPropagation(); toggle(item.item_id); }} aria-pressed={(frozenSelection ? item.frozen : selected.has(item.item_id))} aria-label={`Select ${item.item_id}`}>{(frozenSelection ? item.frozen : selected.has(item.item_id)) ? '✓' : '○'}</button></td>{#if tableColumns.includes('Human label')}<td>{item.label ?? 'Unlabeled'}</td>{/if}{#if tableColumns.includes('Review')}<td>{item.review ?? 'Unreviewed'}</td>{/if}{#if tableColumns.includes('Source')}<td>{item.source ?? item.item_id}</td>{/if}{#if tableColumns.includes('Descriptors')}<td>{[...(item.target_descriptors ?? []), ...(item.image_descriptors ?? [])].join(', ') || '—'}</td>{/if}</tr>{/each}</tbody></table></div>{/if}
       {#if dataset && mode === 'gallery' && items.length}
         <div class="gallery-display" aria-label="Gallery display">
           <button aria-pressed={!pixelTiles} class:active={!pixelTiles} onclick={() => pixelTiles = false}>Fit tiles</button>
           <button aria-pressed={pixelTiles} class:active={pixelTiles} onclick={() => pixelTiles = true}>Original pixels</button>
           <button onclick={() => { pixelTiles = true; tileScale = 1; }}>1:1</button>
+          {#if !pixelTiles}<label>Density <select bind:value={density}><option value="comfortable">Comfortable</option><option value="compact">Compact</option><option value="dense">Dense</option></select></label>{/if}
           {#if pixelTiles}
             <label>Scale <input type="range" min="0.1" max="10" step="0.1" bind:value={tileScale} aria-valuetext={`${tileScale.toFixed(1)} times`} /></label>
             <output>{tileScale.toFixed(1)}×</output>
@@ -1054,17 +1226,48 @@ onclick={(event) => {
       {#if itemOffset < itemTotal}<div class="load-more"><button onclick={loadMore} disabled={busy}>Load more ROIs</button><small>{itemOffset.toLocaleString()} of {itemTotal.toLocaleString()} loaded</small></div>{/if}
     </section>
 
+    <RailResize side="right" label="Resize inspector" width={rightWidth} min={252} max={Math.min(440, viewport - leftWidth - 416)}
+      onresize={(width) => resizeRail('right', width)} onreset={() => resizeRail('right', railDefaults[railProfile].right)} />
     <aside class="inspector" bind:this={inspector} aria-label="Focused ROI inspector">
       <button class="panel-close" onclick={() => narrowPanel = null}>Close inspector</button>
-      {#if focused}<div class="inspector-heading"><small>Focused ROI</small><h1>{focused.label ?? 'Unlabeled'}</h1><code>{focused.item_id}</code></div><div class="focus-preview">{#if detail?.preview_data_url || focused.image_url}<img src={stringAt(detail, 'preview_data_url') ?? focused.image_url ?? ''} alt={`Focused ROI ${focused.item_id}`} />{:else}<span>Preview unavailable</span>{/if}</div>
-      <section><h2>Annotate</h2>{#if focused.label_status === 'candidate'}<p class="candidate-callout">Folder-import candidate. Choose its classification and use Accept / assign label before verification.</p>{/if}<label>Classification<input bind:value={annotation} list="dataset-labels" placeholder="Choose a dataset label" disabled={writeBlocked} /><datalist id="dataset-labels">{#each labels as label}<option value={String(label.name)}></option>{/each}</datalist></label><label>Actor<input bind:value={annotator} placeholder="Your name" disabled={writeBlocked && dataset?.can_edit_mask !== true} /></label><button class="primary" onclick={() => saveAnnotation()} disabled={busy || writeBlocked || !annotation.trim()}>Accept / assign label</button></section>
-      <section><h2>Review</h2><div class="button-row"><button onclick={() => review('verified')} disabled={busy || writeBlocked || focused.label_status === 'candidate'}>Verify <kbd>V</kbd></button><button onclick={() => review('needs_review')} disabled={busy || writeBlocked}>Needs review <kbd>F</kbd></button><button onclick={() => setFlagged(!focused.flagged)} disabled={busy || writeBlocked}>{focused.flagged ? 'Clear flag' : 'Flag ROI'}</button><button onclick={undoAnnotation} disabled={busy || writeBlocked || !focused.annotation_id}>Undo label</button></div><details><summary>Label shortcuts</summary><div class="shortcut-grid">{#each ['0','1','2','3','4','5','6','7','8','9'] as digit}<label><kbd>{digit}</kbd><select value={shortcutLabelIds[digit] ?? ''} onchange={(event) => setShortcut(digit, (event.currentTarget as HTMLSelectElement).value)}><option value="">Unassigned</option>{#each labels as label}<option value={String(label.label_id)}>{String(label.name)}</option>{/each}</select></label>{/each}</div></details></section>
-      <section><h2>Descriptors</h2><p class="chip-row">{#each [...(focused.target_descriptors ?? []), ...(focused.image_descriptors ?? [])] as tag}<span class="tag">{tag}</span>{:else}<span class="muted">No descriptors</span>{/each}</p><label>Target descriptor<input bind:value={targetDescriptor} list="target-descriptor-suggestions" placeholder="e.g. damaged" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('target'); } }} /></label><label>Image descriptor<input bind:value={imageDescriptor} list="image-descriptor-suggestions" placeholder="e.g. blurry" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('image'); } }} /></label><datalist id="target-descriptor-suggestions">{#each descriptorSuggestions('target') as suggestion}<option value={suggestion}></option>{/each}</datalist><datalist id="image-descriptor-suggestions">{#each descriptorSuggestions('image') as suggestion}<option value={suggestion}></option>{/each}</datalist></section>
-      <section><h2>Model evidence</h2>{#each modelEvidence as evidence (String(evidence.evidence_id))}<div class="evidence-row"><strong>{String(evidence.prediction_name ?? 'No prediction')}</strong>{#if typeof evidence.prediction_confidence === 'number'}<span>{Math.round(evidence.prediction_confidence * 100)}%</span>{/if}<small>{String(evidence.model_name ?? 'Unknown model')} · {String(evidence.run_status ?? 'unknown status')}</small><details><summary>Model provenance</summary><dl><dt>Artifact</dt><dd>{String(evidence.model_artifact_id ?? 'Unknown')}</dd><dt>Recorded</dt><dd>{String(evidence.created_at ?? 'Unknown')}</dd></dl></details></div>{:else}<p class="muted">No model evidence.</p>{/each}</section>
-      <section><h2>Provenance</h2><dl><dt>Source</dt><dd>{focused.source ?? 'Unknown'}</dd><dt>Label</dt><dd>{focused.label_status ?? 'None'}</dd><dt>Review</dt><dd>{focused.review ?? 'Unreviewed'}</dd></dl><div class="button-row inspector-actions"><button onclick={() => viewerOpen = true}>Open ROI viewer</button><button onclick={showHistory}>View history</button></div>
-      {#if dataset?.dataset_type === 'mask_refinement'}<button onclick={openMaskWorkspace} disabled={busy}>{dataset.can_edit_mask ? 'Edit truth mask' : 'View masks'}</button>{/if}
-      {#if dataset?.can_revise_geometry}<button onclick={openGeometry} disabled={busy || detail?.item_id !== focusedId}>Revise bounding box</button>{/if}
-      </section>
+      {#if focused}
+        <div class="inspector-heading">
+          <div><small>Focused ROI</small><h1>{focused.label ?? 'Unlabeled'}</h1></div>
+          <button onclick={() => viewerOpen = true}>Open ROI viewer</button>
+        </div>
+        <div class="focus-preview">{#if detail?.preview_data_url || focused.image_url}
+          <img src={stringAt(detail, 'preview_data_url') ?? focused.image_url ?? ''} alt={`Focused ROI ${focused.item_id}`} />
+        {:else}<span>Preview unavailable</span>{/if}</div>
+        <WorkspaceTabs id="inspector" label="ROI inspector tabs" tabs={inspectorTabs} active={inspectorTab}
+          onselect={(tab) => inspectorTab = tab} />
+        <div role="tabpanel" class="inspector-tab-content" id="inspector-panel-curate" aria-labelledby="inspector-tab-curate" hidden={inspectorTab !== 'Curate'}>
+          {#if dataset?.dataset_type === 'classification'}
+            <section>{#if focused.label_status === 'candidate'}<p class="candidate-callout">Folder-import candidate. Choose its classification and use Accept / assign label before verification.</p>{/if}<label>Classification<input bind:value={annotation} list="dataset-labels" placeholder="Choose a dataset label" disabled={writeBlocked} /><datalist id="dataset-labels">{#each labels as label}<option value={String(label.name)}></option>{/each}</datalist></label><button class="primary" onclick={() => saveAnnotation()} disabled={busy || writeBlocked || !annotation.trim()}>Accept / assign label</button></section>
+            <section><div class="button-row"><button onclick={() => review('verified')} disabled={busy || writeBlocked || focused.label_status === 'candidate'}>Verify <kbd>V</kbd></button><button onclick={() => review('needs_review')} disabled={busy || writeBlocked}>Needs review <kbd>F</kbd></button><button onclick={() => setFlagged(!focused.flagged)} disabled={busy || writeBlocked}>{focused.flagged ? 'Clear flag' : 'Flag ROI'}</button><button onclick={() => undoAnnotation()} disabled={busy || writeBlocked || !focused.annotation_id}>Undo label</button></div><details><summary>Label shortcuts</summary><div class="shortcut-grid">{#each ['0','1','2','3','4','5','6','7','8','9'] as digit}<label><kbd>{digit}</kbd><select value={shortcutLabelIds[digit] ?? ''} onchange={(event) => setShortcut(digit, (event.currentTarget as HTMLSelectElement).value)}><option value="">Unassigned</option>{#each labels as label}<option value={String(label.label_id)}>{String(label.name)}</option>{/each}</select></label>{/each}</div></details></section>
+            <section><h2>Descriptors</h2><p class="chip-row">{#each [...(focused.target_descriptors ?? []), ...(focused.image_descriptors ?? [])] as tag}<span class="tag">{tag}</span>{:else}<span class="muted">No descriptors</span>{/each}</p><label>Target descriptor<input bind:value={targetDescriptor} list="target-descriptor-suggestions" placeholder="e.g. damaged" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('target'); } }} /></label><label>Image descriptor<input bind:value={imageDescriptor} list="image-descriptor-suggestions" placeholder="e.g. blurry" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('image'); } }} /></label><datalist id="target-descriptor-suggestions">{#each descriptorSuggestions('target') as suggestion}<option value={suggestion}></option>{/each}</datalist><datalist id="image-descriptor-suggestions">{#each descriptorSuggestions('image') as suggestion}<option value={suggestion}></option>{/each}</datalist></section>
+          {/if}
+          <section class="inspector-identity">
+            <label>Actor<input bind:value={annotator} placeholder="Your name" disabled={writeBlocked && dataset?.can_edit_mask !== true} /></label>
+            <div class="button-row">
+              {#if dataset?.dataset_type === 'mask_refinement'}<button onclick={openMaskWorkspace} disabled={busy}>{dataset.can_edit_mask ? 'Edit truth mask' : 'View masks'}</button>{/if}
+              {#if dataset?.can_revise_geometry}<button onclick={openGeometry} disabled={busy || detail?.item_id !== focusedId}>Revise bounding box</button>{/if}
+            </div>
+          </section>
+        </div>
+        <div role="tabpanel" class="inspector-tab-content" id="inspector-panel-evidence" aria-labelledby="inspector-tab-evidence" hidden={inspectorTab !== 'Evidence'}>
+          <section><h2>Model evidence</h2>{#each modelEvidence as evidence (String(evidence.evidence_id))}<div class="evidence-row"><strong>{String(evidence.prediction_name ?? 'No prediction')}</strong>{#if typeof evidence.prediction_confidence === 'number'}<span>{Math.round(evidence.prediction_confidence * 100)}%</span>{/if}<small>{String(evidence.model_name ?? 'Unknown model')} · {String(evidence.run_status ?? 'unknown status')}</small><details><summary>Model provenance</summary><dl><dt>Artifact</dt><dd>{String(evidence.model_artifact_id ?? 'Unknown')}</dd><dt>Recorded</dt><dd>{String(evidence.created_at ?? 'Unknown')}</dd></dl></details></div>{:else}<p class="muted">No model evidence.</p>{/each}</section>
+          <section><h2>Provenance</h2><dl><dt>Source</dt><dd>{focused.source ?? 'Unknown'}</dd><dt>Label</dt><dd>{focused.label_status ?? 'None'}</dd><dt>Review</dt><dd>{focused.review ?? 'Unreviewed'}</dd></dl></section>
+        </div>
+        <div role="tabpanel" class="inspector-tab-content" id="inspector-panel-history" aria-labelledby="inspector-tab-history" hidden={inspectorTab !== 'History'}>
+          <section>
+            <h2>ROI history</h2><code>{focused.item_id}</code>
+            <ol class="history-list">
+              {#each roiHistory as entry}<li><strong>{historyKind(entry)}</strong><small>{historyActor(entry)} · {historyTime(entry)}</small></li>
+              {:else}<li class="muted">No recorded history.</li>{/each}
+            </ol>
+            <button onclick={showHistory}>View full history</button>
+          </section>
+        </div>
       {:else}<div class="empty-inspector">Select an ROI to inspect its imagery, curation state, provenance, and history.</div>{/if}
     </aside>
   </section>
@@ -1077,7 +1280,26 @@ onclick={(event) => {
 {#if projectOpen}<div class="modal-backdrop"><div class="modal project-modal" role="dialog" aria-modal="true" aria-labelledby="project-title" use:dialogFocus={() => projectOpen = false}><header><h1 id="project-title">{projectMode === 'create' ? 'Create project' : 'Open project'}</h1><button onclick={() => projectOpen = false} aria-label="Dismiss dialog">×</button></header>{#if projectMode === 'create'}<div class="form-fields"><label>Name<input bind:value={projectName} placeholder="Gulf of Alaska 2026" /></label><label>Shortname<input bind:value={projectShortname} placeholder="goa-2026" /></label><label>Description<textarea bind:value={projectDescription} placeholder="Self-contained curation workspace"></textarea></label></div><p>Select an empty directory for the project workspace.</p>{:else}<p>Select an existing Pelagic Registry project directory.</p>{/if}<footer><button onclick={() => projectOpen = false}>Cancel</button><button class="primary" onclick={() => manageProject(projectMode)} disabled={busy || (projectMode === 'create' && (!projectName.trim() || !projectShortname.trim()))}>{projectMode === 'create' ? 'Choose workspace' : 'Choose project'}</button></footer></div></div>{/if}
 {#if lifecycleAction}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="lifecycle-title" use:dialogFocus={() => lifecycleAction = null}><header><h1 id="lifecycle-title">{lifecycleAction === 'fork' ? 'Fork working copy' : 'Create training release'}</h1><button onclick={() => lifecycleAction = null} aria-label="Dismiss dialog">×</button></header><p>{lifecycleAction === 'fork' ? 'Create a new editable revision from this frozen dataset. The source remains unchanged.' : 'Create a separate frozen training artifact from the current dataset. The working dataset remains open and unchanged.'}</p><label class="lifecycle-reason">Reason<input bind:value={lifecycleReason} placeholder={lifecycleAction === 'fork' ? 'Correct labels after review' : 'Training set release note'} /></label><footer><button onclick={() => lifecycleAction = null}>Cancel</button><button class="primary" onclick={performLifecycleAction} disabled={busy}>Choose destination</button></footer></div></div>{/if}
 {#if collectionOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="collection-title" use:dialogFocus={() => collectionOpen = false}><header><h1 id="collection-title">{collectionEditId ? 'Edit collection' : 'New collection'}</h1><button onclick={() => collectionOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><label>Name<input bind:value={collectionName} /></label><label>Collection metadata JSON<textarea bind:value={collectionMetadata} placeholder="Optional JSON metadata"></textarea></label></div><footer><button onclick={() => collectionOpen = false}>Cancel</button><button class="primary" onclick={saveCollection} disabled={busy || !collectionName.trim()}>Save collection</button></footer></div></div>{/if}
-{#if transferOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="transfer-title" use:dialogFocus={() => transferOpen = false}><header><h1 id="transfer-title">Transfer collection members</h1><button onclick={() => transferOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><label>Destination collection<select bind:value={transferDestinationId}>{#each collections.filter((entry) => String(entry.collection_id) !== collectionId && !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><label>Operation<select bind:value={transferMode}><option value="copy">Copy membership</option><option value="move">Move membership</option></select></label></div><footer><button onclick={() => transferOpen = false}>Cancel</button><button class="primary" onclick={transferMembers} disabled={busy || !transferDestinationId}>Transfer selected</button></footer></div></div>{/if}
+{#if batchOperation}
+  <div class="modal-backdrop">
+    <div class="modal batch-edit-modal" role="dialog" aria-modal="true" aria-labelledby="batch-edit-title" use:dialogFocus={() => batchOperation = null}>
+      <header><h1 id="batch-edit-title">{batchOperation === 'label' ? 'Assign batch label' : `Add ${batchOperation} descriptor`}</h1>
+        <button onclick={() => batchOperation = null} aria-label="Dismiss dialog">×</button></header>
+      <p>{batchCount.toLocaleString()} {frozenSelection ? 'frozen matches' : 'selected ROIs'}{hiddenSelected ? `, including ${hiddenSelected.toLocaleString()} outside loaded results` : ''}.</p>
+      {#if error}<p class="warning-text" role="alert">{error}</p>{/if}
+      <label>{batchOperation === 'label' ? 'Classification' : 'Descriptor'}
+        <input bind:value={batchValue} list="batch-values" />
+      </label>
+      <datalist id="batch-values">
+        {#each batchOperation === 'label' ? labels.map((label) => String(label.name)) : descriptorSuggestions(batchOperation) as value}<option value={value}></option>{/each}
+      </datalist>
+      <footer><button onclick={() => batchOperation = null}>Cancel</button>
+        <button class="primary" disabled={busy || !batchValue.trim() || !batchCount}
+          onclick={() => batchOperation === 'label' ? saveAnnotation(batchValue, 'batch') : batchOperation && assignDescriptor(batchOperation, 'batch')}>Apply to {batchCount.toLocaleString()} ROIs</button></footer>
+    </div>
+  </div>
+{/if}
+{#if transferOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="transfer-title" use:dialogFocus={() => transferOpen = false}><header><h1 id="transfer-title">Transfer collection members</h1><button onclick={() => transferOpen = false} aria-label="Dismiss dialog">×</button></header><p>{batchCount.toLocaleString()} ROIs from {selectedCollection}.</p><div class="form-fields"><label>Destination collection<select bind:value={transferDestinationId}><option value="">Choose a collection</option>{#each collections.filter((entry) => String(entry.collection_id) !== collectionId && !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><label>Operation<select bind:value={transferMode}><option value="copy">Copy membership</option>{#if collectionId}<option value="move">Move membership</option>{/if}</select></label></div><footer><button onclick={() => transferOpen = false}>Cancel</button><button class="primary" onclick={transferMembers} disabled={busy || !transferDestinationId}>Transfer selected</button></footer></div></div>{/if}
 {#if compareOpen}<div class="modal-backdrop"><div class="modal comparison-modal" role="dialog" aria-modal="true" aria-labelledby="compare-title" use:dialogFocus={() => compareOpen = false}><header><h1 id="compare-title">Compare datasets</h1><button onclick={() => compareOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><div class="button-row"><button onclick={pickComparisonDataset}>Choose comparison dataset</button>{#each projectDatasets.filter((entry) => String(entry.path) !== datasetPath) as entry}<button onclick={() => { selectComparisonPath(String(entry.path)); }}>{String(entry.name ?? entry.dataset_id)}</button>{/each}</div>{#if comparePath}<label>Scope<select aria-label="Comparison scope" bind:value={compareFilter} onchange={() => loadComparison(true)}><option value="all">All records</option><option value="a_only">Only in current dataset</option><option value="b_only">Only in comparison dataset</option><option value="shared">Shared records</option><option value="conflicts">Conflicts</option></select></label><label>Comparison collection<select bind:value={compareCollectionId} onchange={() => loadComparison(true)}><option value="">All ROIs</option>{#each compareCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><p class="muted">Matching basis and field differences are shown per row. No comparison result changes either dataset.</p><div class="comparison-list">{#each compareRows as row (comparisonRowId(row))}<div class="comparison-row"><input type="checkbox" aria-label="Select comparison record" disabled={!comparisonItemId(row, transferSide)} checked={compareSelection.has(comparisonRowId(row))} onchange={() => toggleComparison(row)} /><button onclick={() => showComparisonDetail(row)}><strong>{String(row.match_reason ?? 'Unmatched').replaceAll('_', ' ')}</strong><span>{String(row.summary ?? row.status ?? row.a_item_id ?? '')}</span></button><small>{row.differences && typeof row.differences === 'object' ? Object.keys(row.differences).join(', ') : ''}</small></div>{:else}<p class="muted">No records in this comparison scope.</p>{/each}</div>{#if compareOffset < compareTotal}<button onclick={() => loadComparison(false)} disabled={busy}>Load more comparisons</button>{/if}<details open={compareSelection.size > 0}><summary>Transfer selected comparison records</summary><label>Source side<select bind:value={transferSide} onchange={() => { compareSelection = new Set(); resetTransferPreview(); }}><option value="a">Current dataset</option><option value="b">Comparison dataset</option></select></label><label>Destination dataset<select bind:value={transferDestinationPath} onchange={chooseTransferDestination}><option value="">Choose destination</option><option value={datasetPath ?? ''}>Current dataset</option>{#each projectDatasets as entry}<option value={String(entry.path)}>{String(entry.name ?? entry.dataset_id)}</option>{/each}</select></label>{#each pendingMoves as move (String(move.transfer_id))}<button onclick={() => resumeCollectionMove(move)} disabled={busy}>Resume pending move ({Array.isArray(move.item_ids) ? move.item_ids.length : 0} ROIs)</button>{/each}<label>Mode<select bind:value={transferMode} onchange={resetTransferPreview}><option value="copy">Copy</option>{#if transferSourceCollection}<option value="move">Move collection membership across files</option>{/if}</select></label><label>Destination collection<select bind:value={transferDestinationCollectionId} onchange={resetTransferPreview}><option value="">All ROIs</option>{#each destinationCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><button onclick={previewComparisonTransfer} disabled={busy || !transferDestinationPath}>Preview transfer</button>{#if transferPreview}<p class:warning-text={!transferPreview.safe}>{transferPreview.safe ? 'Transfer preview is safe.' : 'Transfer preview has conflicts.'}</p><pre>{JSON.stringify(transferPreview.conflicts ?? transferPreview, null, 2)}</pre><button class="primary" onclick={executeComparisonTransfer} disabled={busy || !transferPreview.safe}>Execute previewed transfer</button>{/if}</details>{/if}</div><footer><button onclick={() => compareOpen = false}>Close</button></footer></div></div>{/if}
 {#if comparisonDetailOpen && comparisonDetail}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="comparison-detail-title" use:dialogFocus={() => comparisonDetailOpen = false}><header><h1 id="comparison-detail-title">Comparison detail</h1><button onclick={() => comparisonDetailOpen = false} aria-label="Dismiss dialog">×</button></header><pre>{JSON.stringify(comparisonDetail, null, 2)}</pre><footer><button onclick={() => comparisonDetailOpen = false}>Close</button></footer></div></div>{/if}
 {#if folderImportOpen && folderImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-import-title" use:dialogFocus={() => folderImportOpen = false}><header><h1 id="folder-import-title">Import folder preview</h1><button onclick={() => folderImportOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><label>Dataset name<input bind:value={folderImportName} /></label><p>{Number(folderImport.image_count ?? 0).toLocaleString()} images found. Mode {String(folderImport.mode ?? 'auto')}.</p><label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label>{#if Array.isArray(folderImport.classes) && folderImport.classes.length}<p>Classes {folderImport.classes.map(String).join(', ')}</p>{/if}{#if Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length}<p class="warning-text">{folderImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}{#if Array.isArray(folderImport.errors) && folderImport.errors.length}<pre>{folderImport.errors.map(String).join('\n')}</pre>{/if}</div><footer><button onclick={() => folderImportOpen = false}>Cancel</button><button class="primary" onclick={importFolder} disabled={busy || (Array.isArray(folderImport.errors) && folderImport.errors.length > 0) || (folderDuplicatePolicy === 'error' && Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length > 0)}>Create managed dataset</button></footer></div></div>{/if}

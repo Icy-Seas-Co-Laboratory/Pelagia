@@ -1141,12 +1141,28 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
         if page_ids is not None:
             by_id = {row["item_id"]: row for row in rows}
             rows = [by_id[item_id] for item_id in page_ids]
-        flags = flag_states(connection, [row["item_id"] for row in rows])
+        ids = [row["item_id"] for row in rows]
+        flags = flag_states(connection, ids)
+        frozen: set[str] = set()
+        if ids and params.get("selection_token"):
+            slots = ",".join("?" for _ in ids)
+            frozen = {
+                row[0]
+                for row in connection.execute(
+                    f"""SELECT item_id FROM registry_selection_snapshot_items
+                WHERE selection_token=? AND item_id IN ({slots})""",
+                    [params["selection_token"], *ids],
+                )
+            }
     finally:
         connection.close()
     return {
         "items": [
-            {**_item_row(row), "flagged": flags.get(row["item_id"], False)}
+            {
+                **_item_row(row),
+                "flagged": flags.get(row["item_id"], False),
+                "frozen": row["item_id"] in frozen,
+            }
             for row in rows
         ],
         "total": total,
@@ -1492,11 +1508,13 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
             raise ServiceError("One or more selected items are unavailable")
         prepared = _prepare_bound_items(connection, item_ids)
         annotation_ids = []
+        can_undo = True
         for item_id in item_ids:
             prior = connection.execute(
                 "SELECT annotation_id FROM classification_annotations WHERE item_id=? AND is_current=1",
                 (item_id,),
             ).fetchone()
+            can_undo = can_undo and prior is not None
             if prior:
                 connection.execute(
                     "UPDATE classification_annotations SET is_current=0 WHERE annotation_id=?",
@@ -1539,7 +1557,11 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
         connection.commit()
     finally:
         connection.close()
-    return {"annotation_ids": annotation_ids, "count": len(annotation_ids)}
+    return {
+        "annotation_ids": annotation_ids,
+        "count": len(annotation_ids),
+        "can_undo": can_undo,
+    }
 
 
 def review_classification(params: dict[str, Any]) -> dict[str, Any]:
@@ -1619,71 +1641,85 @@ def review_classification(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def undo_classification(params: dict[str, Any]) -> dict[str, Any]:
-    """Append a compensating current annotation for the preceding label state."""
+    """Append compensating revisions for an entire still-current label edit."""
     path = _path(params["path"])
-    annotation_id = str(params["annotation_id"])
+    ids = params.get("annotation_ids", [params.get("annotation_id")])
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or any(not isinstance(value, str) or not value for value in ids)
+    ):
+        raise ServiceError("Choose at least one annotation to undo")
+    annotation_ids = list(dict.fromkeys(ids))
     actor = params.get("actor")
-    connection = _connection(path, writable=True)
-    try:
+    with closing(_connection(path, writable=True)) as connection:
         _assert_expected_fingerprint(connection, params)
         info = read_dataset_info(connection)
-        current = connection.execute(
-            "SELECT item_id,parent_annotation_id FROM classification_annotations WHERE annotation_id=? AND is_current=1",
-            (annotation_id,),
-        ).fetchone()
-        if current is None:
-            raise ServiceError("Only the current annotation can be undone")
-        if current["parent_annotation_id"] is None:
-            raise ServiceError(
-                "The initial annotation has no prior classification to restore"
+        revisions = []
+        for annotation_id in annotation_ids:
+            current = connection.execute(
+                """SELECT a.item_id,a.parent_annotation_id,p.label_id,p.status
+                FROM classification_annotations a
+                LEFT JOIN classification_annotations p
+                  ON p.annotation_id=a.parent_annotation_id AND p.item_id=a.item_id
+                WHERE a.annotation_id=? AND a.is_current=1""",
+                (annotation_id,),
+            ).fetchone()
+            if current is None:
+                raise ServiceError("Only the current annotation can be undone")
+            if current["parent_annotation_id"] is None:
+                raise ServiceError(
+                    "The initial annotation has no prior classification to restore"
+                )
+            if current["label_id"] is None:
+                raise ServiceError("The prior annotation is unavailable")
+            revisions.append(current)
+        prepared = _prepare_bound_items(
+            connection, [row["item_id"] for row in revisions]
+        )
+        restored_ids = []
+        for annotation_id, prior in zip(annotation_ids, revisions, strict=True):
+            item_id = prior["item_id"]
+            connection.execute(
+                "UPDATE classification_annotations SET is_current=0 WHERE annotation_id=?",
+                (annotation_id,),
             )
-        prior = connection.execute(
-            "SELECT label_id FROM classification_annotations WHERE annotation_id=?",
-            (current["parent_annotation_id"],),
-        ).fetchone()
-        if prior is None:
-            raise ServiceError("The prior annotation is unavailable")
-        prepared = _prepare_bound_items(connection, [current["item_id"]])
-        connection.execute(
-            "UPDATE classification_annotations SET is_current=0 WHERE annotation_id=?",
-            (annotation_id,),
-        )
-        restored_id = str(uuid.uuid4())
-        connection.execute(
-            """INSERT INTO classification_annotations(annotation_id,item_id,label_id,created_at,annotator,source,confidence,status,is_current,parent_annotation_id,notes,metadata_json)
-            VALUES(?,?,?,?,?,'undo',NULL,'accepted',1,?,?,'{}')""",
-            (
-                restored_id,
-                current["item_id"],
-                prior["label_id"],
-                utc_now(),
+            restored_id = str(uuid.uuid4())
+            connection.execute(
+                """INSERT INTO classification_annotations(annotation_id,item_id,label_id,created_at,annotator,source,confidence,status,is_current,parent_annotation_id,notes,metadata_json)
+                VALUES(?,?,?,?,?,'undo',NULL,?,1,?,?,'{}')""",
+                (
+                    restored_id,
+                    item_id,
+                    prior["label_id"],
+                    utc_now(),
+                    actor,
+                    prior["status"],
+                    annotation_id,
+                    params.get("notes"),
+                ),
+            )
+            restored_ids.append(restored_id)
+            _sync_bound_item(
+                connection,
+                prepared,
+                item_id,
+                "classification",
                 actor,
-                annotation_id,
-                params.get("notes"),
-            ),
-        )
-        _sync_bound_item(
-            connection,
-            prepared,
-            current["item_id"],
-            "classification",
-            actor,
-            {"annotation_id": restored_id},
-        )
-        _event(
-            connection,
-            info,
-            "pelagic_registry.classification_undone",
-            actor,
-            {
-                "undone_annotation_id": annotation_id,
-                "restored_annotation_id": restored_id,
-            },
-        )
+                {"annotation_id": restored_id},
+            )
+            _event(
+                connection,
+                info,
+                "pelagic_registry.classification_undone",
+                actor,
+                {
+                    "undone_annotation_id": annotation_id,
+                    "restored_annotation_id": restored_id,
+                },
+            )
         connection.commit()
-    finally:
-        connection.close()
-    return {"annotation_id": restored_id}
+    return {"annotation_id": restored_ids[0], "annotation_ids": restored_ids}
 
 
 def list_descriptors(params: dict[str, Any]) -> dict[str, Any]:
@@ -2073,7 +2109,11 @@ def import_dataset(params: dict[str, Any]) -> dict[str, Any]:
 def export_preservation(params: dict[str, Any]) -> dict[str, Any]:
     source = _path(params["path"])
     destination = _path(params["destination"])
-    if params.get("collection_id") or params.get("selection_token"):
+    if (
+        params.get("collection_id")
+        or params.get("selection_token")
+        or "item_ids" in params
+    ):
         from registry_collection_export import export_collection_subset
 
         with closing(_connection(source)) as connection:
@@ -2086,6 +2126,9 @@ def export_preservation(params: dict[str, Any]) -> dict[str, Any]:
             if not params.get("selection_token")
             else None,
             selection_token=params.get("selection_token"),
+            explicit_item_ids=_selected_item_ids(params)
+            if "item_ids" in params
+            else None,
             expected_fingerprint=expected,
         )
         return _open_info(destination)

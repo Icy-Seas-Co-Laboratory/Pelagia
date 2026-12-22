@@ -19,10 +19,10 @@ display controls. The desktop app also follows the applicable Review patterns in
 
 | Priority | Recommendation | Options and tradeoffs |
 | --- | --- | --- |
-| Next | Put review actions beside the image and make the lower inspector easier to scan. | Start with **Curate**, **Evidence**, and **History** sections or tabs. Keep label and verification visible in Curate. A tabbed inspector saves height, while collapsible sections allow simultaneous comparison. |
-| Next | Split project and collection navigation from filters and taxonomy. | Keep a persistent navigation rail with **Collections**, **Filters**, and **Saved views** tabs. A compact applied-filter strip in results can expose active terms and remove them individually. |
-| Next | Give bulk curation an explicit action bar. | Show the affected population, count outside the visible results, operation, and undo in one place. Keep the frozen-query path for durable all-matching actions. |
-| Next | Add resizable desktop rails and a thumbnail-density preference. | Reuse the keyboard-adjustable resize pattern from PelagiaView. Persist widths per window class and start with fit tiles on new workspaces. |
+| Implemented | Put review actions beside the image and make the lower inspector easier to scan. | Start with **Curate**, **Evidence**, and **History** sections or tabs. Keep label and verification visible in Curate. A tabbed inspector saves height, while collapsible sections allow simultaneous comparison. |
+| Implemented | Split project and collection navigation from filters and taxonomy. | Keep a persistent navigation rail with **Collections**, **Filters**, and **Saved views** tabs. A compact applied-filter strip in results can expose active terms and remove them individually. |
+| Implemented | Give bulk curation an explicit action bar. | Show the affected population, count outside the visible results, operation, and undo in one place. Keep the frozen-query path for durable all-matching actions. |
+| Implemented | Add resizable desktop rails and a thumbnail-density preference. | Reuse the keyboard-adjustable resize pattern from PelagiaView. Persist widths per window class and start with fit tiles on new workspaces. |
 | Later | Introduce a dedicated import and release workflow. | A guided import can preview folder mapping and metadata before committing. A release review can show exact collection membership and missing labels or masks before writing a checkpoint. |
 | Later | Profile and virtualize the gallery and comparison views. | Measure on representative datasets around 20,000 ROIs, including full-resolution demand and paging. At extreme magnification, preserve the ROI under review while rows reflow. |
 | Later | Add a calibration-aware image overlay. | An optional source-pixel scale bar and ROI dimensions help with orientation. Physical units require verified calibration from the source dataset. |
@@ -37,7 +37,7 @@ gallery pixel measurements at 2× display density. The automation substitutes
 test adapters for operating-system file choosers. Representative project
 performance and full native dialog interaction remain separate checks.
 
-## Compact workspace implementation plan
+## Compact workspace implementation
 
 1. Give navigation and the inspector independent, keyboard-operable tabs.
    Keep the preview and viewer entry point above the inspector tabs. Show
@@ -49,3 +49,12 @@ performance and full native dialog interaction remain separate checks.
    standard and wide windows. Move density to the gallery footer and keep
    fit tiles as the default for new users. Verify that drawers, pixel scale,
    metadata, and mask curation still work at narrow sizes.
+
+The four items marked Implemented use separate Collections, Filters, and Saved
+views tabs, plus Curate, Evidence, and History in the inspector. The batch bar
+reports selected ROIs outside the loaded results, including frozen matches.
+It keeps batch labeling, review, flags, descriptors, membership transfers, and
+subset export separate from focused-ROI actions. Undo covers supported
+membership operations and batches where every ROI had a prior label and the
+dataset has stayed at the same edit revision. Standard and wide windows retain
+separate rail widths. Fit tiles offer Comfortable, Compact, and Dense settings.

@@ -88,6 +88,7 @@ def export_collection_subset(
     *,
     collection_id: str | None = None,
     selection_token: str | None = None,
+    explicit_item_ids: list[str] | None = None,
     expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Export exact collection membership while retaining all selected ROI history.
@@ -107,9 +108,9 @@ def export_collection_subset(
         raise RegistryCollectionExportError("Destination must differ from source")
     if output.exists():
         raise FileExistsError(output)
-    if bool(collection_id) == bool(selection_token):
+    if sum(map(bool, (collection_id, selection_token, explicit_item_ids))) != 1:
         raise RegistryCollectionExportError(
-            "Choose a collection or one frozen selection to export"
+            "Choose one collection or ROI selection to export"
         )
     output.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True) as origin:
@@ -136,6 +137,18 @@ def export_collection_subset(
             item_ids = resolve_selection_snapshot(
                 origin, selection_token, require_current=True
             )["item_ids"]
+        elif explicit_item_ids:
+            item_ids = list(dict.fromkeys(explicit_item_ids))
+            for item_id in item_ids:
+                if (
+                    origin.execute(
+                        "SELECT 1 FROM dataset_items WHERE item_id=?", (item_id,)
+                    ).fetchone()
+                    is None
+                ):
+                    raise RegistryCollectionExportError(
+                        "One or more selected ROIs are unavailable"
+                    )
         else:
             collection = origin.execute(
                 "SELECT * FROM registry_collections WHERE collection_id=?",

@@ -334,3 +334,45 @@ def test_mask_dataset_is_read_only_but_browsable(tmp_path: Path):
     assert call("item_preview", path=str(path), item_id="item")[
         "preview_data_url"
     ].startswith("data:image/png;base64,")
+
+
+def test_batch_undo_and_explicit_subset_use_exact_items(tmp_path: Path):
+    path = make_dataset(tmp_path / "batch.sqlite")
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """INSERT INTO dataset_items(item_id,dataset_id,source_key,metadata_json,created_at,updated_at)
+               SELECT 'item-b',dataset_id,'source-b','{}','now','now' FROM dataset_items WHERE item_id='item-a'"""
+        )
+        connection.execute(
+            "INSERT INTO classification_items(item_id,image_asset_id) VALUES ('item-b','asset-a')"
+        )
+        connection.execute(
+            """INSERT INTO item_geometry(item_id,coordinate_space,bbox_x,bbox_y,bbox_w,bbox_h,crop_bbox_x,crop_bbox_y,crop_bbox_w,crop_bbox_h,metadata_json)
+               SELECT 'item-b',coordinate_space,bbox_x,bbox_y,bbox_w,bbox_h,crop_bbox_x,crop_bbox_y,crop_bbox_w,crop_bbox_h,metadata_json
+               FROM item_geometry WHERE item_id='item-a'"""
+        )
+    new_label = call("create_label", path=path, name="detritus")["label"]["label_id"]
+    ids = ["item-a", "item-b"]
+    call("assign_classification", path=path, item_ids=ids, label_id="label-a")
+    batch = call("assign_classification", path=path, item_ids=ids, label_id=new_label)
+    assert batch["can_undo"]
+    call("assign_classification", path=path, item_ids=["item-b"], label_id="label-a")
+    with pytest.raises(ValueError, match="current annotation"):
+        call("undo_classification", path=path, annotation_ids=batch["annotation_ids"])
+    assert call("item_detail", path=path, item_id="item-a")["label_name"] == "detritus"
+
+    new_batch = call("assign_classification", path=path, item_ids=ids, label_id=new_label)
+    restored = call("undo_classification", path=path, annotation_ids=new_batch["annotation_ids"])
+    assert len(restored["annotation_ids"]) == 2
+    assert call("item_detail", path=path, item_id="item-b")["label_name"] == "copepod"
+    assert call("item_detail", path=path, item_id="item-a")["label_name"] == "detritus"
+
+    snapshot = call("freeze_selection", path=path, filters={"label": "detritus"})
+    page = call("browse_items", path=path, filters={}, selection_token=snapshot["selection_token"])
+    assert {item["item_id"]: item["frozen"] for item in page["items"]} == {"item-a": True, "item-b": False}
+
+    output = str(tmp_path / "exact-selection.sqlite")
+    call("export_preservation", path=path, destination=output, item_ids=["item-a"])
+    exported = call("browse_items", path=output)["items"]
+    assert [item["item_id"] for item in exported] == ["item-a"]
+    assert call("browse_items", path=path)["total"] == 2

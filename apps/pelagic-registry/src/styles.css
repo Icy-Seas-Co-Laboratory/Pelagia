@@ -173,3 +173,105 @@ button, input, select, textarea { font: inherit; } button { border: 1px solid va
 .proxy-label { position: absolute; top: 0; left: 0; background: #101b1ee0; color: #fff; font-size: 10px; padding: 2px; }
 .roi-viewer footer input { width: clamp(70px, 15vw, 180px); accent-color: var(--accent); }
 .roi-viewer header > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+
+/* Compact review workspace. Rails size independently while the gallery keeps its own scroll area. */
+.workspace {
+  grid-template-columns: var(--navigation-width, 224px) 8px minmax(0, 1fr) 8px var(--inspector-width, 310px);
+}
+.rail-resize {
+  position: relative;
+  min-width: 0;
+  cursor: col-resize;
+  touch-action: none;
+  background: var(--surface-muted);
+}
+.rail-resize::after { content: ""; position: absolute; inset: 0 auto 0 50%; width: 1px; background: var(--line); }
+.rail-resize:focus-visible { outline-offset: -2px; z-index: 3; }
+.rail-resize:hover::after, .rail-resize.dragging::after, .rail-resize:focus-visible::after { width: 2px; background: var(--accent); }
+.left-rail { padding: 0; gap: 0; border-right: 0; }
+.inspector { border-left: 0; }
+.workspace-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 3px;
+  flex: none;
+  padding: 5px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.workspace-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: center;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 11px;
+  padding: 6px 3px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+.workspace-tabs button[aria-selected="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.rail-tab-content { min-width: 0; padding: 8px; }
+.rail-tab-content section + section { margin-top: 12px; }
+.rail-tab-content select, .rail-tab-content input, .rail-tab-content button { font-size: 12px; }
+.rail-tab-content button { padding: 5px 6px; }
+.rail-tab-content .rail-bottom { border-top: 1px solid var(--line); padding-top: 9px; }
+[role="tabpanel"][hidden] { display: none; }
+
+.inspector-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px; }
+.inspector-heading > div { min-width: 0; }
+.inspector-heading h1 { font-size: 15px; }
+.inspector-heading button { flex: none; font-size: 11px; padding: 5px; }
+.focus-preview { height: clamp(110px, 19dvh, 184px); }
+.inspector-tab-content section { padding: 8px 9px; }
+.inspector-tab-content label { margin: 0 0 5px; }
+.inspector-tab-content input { font-size: 12px; padding: 5px; }
+.inspector-tab-content button { font-size: 12px; padding: 5px 7px; }
+.inspector-tab-content details { margin-top: 5px; font-size: 12px; }
+.inspector-identity .button-row:empty { display: none; }
+.history-list { list-style: none; margin: 8px 0; padding: 0; font-size: 12px; }
+.history-list li { padding: 5px 0; border-top: 1px solid var(--line); }
+.history-list small { display: block; }
+
+.applied-filters { flex-wrap: wrap; }
+.applied-filters .filter-chip { max-width: 100%; overflow-wrap: anywhere; color: var(--accent); }
+.batch-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 4px 9px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+}
+.batch-bar button, .batch-bar summary { padding: 4px 6px; font-size: 12px; }
+.batch-bar .selection-count { font-variant-numeric: tabular-nums; font-weight: 600; }
+.batch-menu { left: 0; right: auto; }
+.batch-edit-modal label { display: grid; gap: 4px; font-size: 12px; }
+.gallery-display select { padding: 2px 5px; width: auto; }
+.gallery.dense {
+  --tile-image-height: 68px;
+  --tile-meta-height: 45px;
+  --tile-min-width: 92px;
+  gap: 6px;
+}
+.gallery.dense .tile-meta { padding: 4px; font-size: 11px; }
+
+@media (max-width: 1100px) {
+  .workspace { grid-template-columns: 205px minmax(0, 1fr); }
+  .rail-resize { display: none; }
+}
+@media (max-width: 680px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .workspace-tabs { position: static; }
+}
+.freeze-matches { font-size: 12px; padding: 4px 7px; }
+.gallery:not(.pixel-gallery) .tile-meta { gap: 2px; padding-block: 5px; }
