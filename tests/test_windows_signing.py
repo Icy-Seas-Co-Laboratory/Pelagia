@@ -82,12 +82,11 @@ def test_signing_workflow_builds_before_using_signing_credentials() -> None:
 
 def test_registry_windows_signs_and_checks_the_installed_service() -> None:
     workflow = Path(".github/workflows/sign-desktop-windows.yml").read_text(encoding="utf-8")
-    assert """application: registry
-            path: apps/pelagic-registry
-            binary: pelagic-registry.exe
-            payload: service
-            app-id: org.pelagia.registry""" in workflow
-    assert '--payload-install-root "${{ matrix.payload }}"' in workflow
+    assert "'registry' && 'apps/pelagic-registry'" in workflow
+    assert "'registry' && 'pelagic-registry.exe'" in workflow
+    assert "'registry' && 'service'" in workflow
+    assert 'registry) app_id=org.pelagia.registry' in workflow
+    assert '--payload-install-root "${{ env.APP_PAYLOAD }}"' in workflow
     assert "--registry-service-relative service/pelagic-registry-service/pelagic-registry-service.exe" in workflow
     checks = workflow.index("Verify installed signed executable inventory before launch")
     launch = workflow.index("Smoke signed installed NSIS package")
@@ -98,6 +97,19 @@ def test_registry_windows_signs_and_checks_the_installed_service() -> None:
     for config in configs:
         parsed = json.loads(config.read_text(encoding="utf-8"))
         assert not parsed.get("build", {}).get("beforeBundleCommand")
+
+
+def test_registry_windows_tag_build_binds_source_before_using_credentials() -> None:
+    workflow = Path(".github/workflows/sign-desktop-windows.yml").read_text(encoding="utf-8")
+    binding = workflow.index("Bind build to an existing Registry release tag")
+    build = workflow.index("Build and check unsigned application without bundling")
+    credential_setup = workflow.index("Configure SSL.com CodeSignTool release identity")
+    assert binding < build < credential_setup
+    source_check = workflow[binding:build]
+    assert 'git merge-base --is-ancestor "$source" "$GITHUB_SHA"' in source_check
+    assert 'git checkout --detach "$source"' in source_check
+    assert "git restore --source=" in source_check
+    assert 'PELAGIA_SIGNING_SOURCE_SHA=$source' in source_check
 
 
 def test_expected_signature_rejects_wrong_certificate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

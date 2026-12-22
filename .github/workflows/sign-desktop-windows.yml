@@ -2,6 +2,10 @@ name: Sign Pelagia Windows desktop artifacts
 
 on:
   workflow_dispatch:
+    inputs:
+      registry_tag:
+        description: Existing Pelagic Registry release tag to rebuild (blank builds all apps from main)
+        type: string
 
 permissions:
   actions: read
@@ -26,41 +30,53 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include:
-          - application: client
-            path: apps/desktop-client
-            binary: pelagia-client.exe
-            payload: resources
-            app-id: org.pelagia.client
-            title: 'Pelagia Client · Connection'
-          - application: server
-            path: apps/desktop-server
-            binary: pelagia-server.exe
-            payload: resources
-            app-id: org.icyseas.pelagia.server
-            title: 'Pelagia Server'
-          - application: registry
-            path: apps/pelagic-registry
-            binary: pelagic-registry.exe
-            payload: service
-            app-id: org.pelagia.registry
-            title: 'Pelagic Registry'
+        application: ${{ fromJSON(inputs.registry_tag != '' && '["registry"]' || '["client","server","registry"]') }}
+    env:
+      APP_PATH: ${{ matrix.application == 'registry' && 'apps/pelagic-registry' || format('apps/desktop-{0}', matrix.application) }}
+      APP_BINARY: ${{ matrix.application == 'registry' && 'pelagic-registry.exe' || format('pelagia-{0}.exe', matrix.application) }}
+      APP_PAYLOAD: ${{ matrix.application == 'registry' && 'service' || 'resources' }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ inputs.registry_tag != '' && '0' || '1' }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: { python-version: '3.12' }
+      - name: Bind build to an existing Registry release tag
+        if: inputs.registry_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.registry_tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^pelagic-registry-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a pelagic-registry-vMAJOR.MINOR.PATCH tag." >&2
+            exit 1
+          fi
+          source="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          git merge-base --is-ancestor "$source" "$GITHUB_SHA"
+          git checkout --detach "$source"
+          # Run the current build and verification scripts against the tagged app.
+          git restore --source="$GITHUB_SHA" -- \
+            apps/pelagic-registry/scripts/build_service_sidecar.py \
+            scripts/sign_windows_desktop.py scripts/test_windows_desktop_install.py
+          python - "$RELEASE_TAG" <<'PYTHON'
+          import json
+          import sys
+          from pathlib import Path
+          version = json.loads(Path("apps/pelagic-registry/src-tauri/tauri.conf.json").read_text())["version"]
+          if sys.argv[1] != f"pelagic-registry-v{version}":
+              raise SystemExit("The Registry version in the selected source does not match its tag.")
+          PYTHON
+          echo "PELAGIA_SIGNING_SOURCE_SHA=$source" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with: { node-version: '24.23.0', cache: npm }
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with: { toolchain: '1.100.1' }
       - run: npm ci
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        if: matrix.application != 'client'
-        with: { python-version: '3.12' }
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
-        if: matrix.application != 'client'
+        if: matrix.application == 'server'
         with: { version: '0.13.13' }
       - name: Stage Client private Node runtime
         if: matrix.application == 'client'
@@ -72,7 +88,7 @@ jobs:
           application: ${{ matrix.application }}
           contracts-token: ${{ secrets.ORACLE_CONTRACTS_READ_TOKEN || github.token }}
       - name: Build and check unsigned application without bundling
-        run: node scripts/desktop_tauri_build.mjs "${{ matrix.path }}" build --no-bundle
+        run: node scripts/desktop_tauri_build.mjs "${{ env.APP_PATH }}" build --no-bundle
       - uses: Icy-Seas-Co-Laboratory/IcySeasCourier/.github/actions/setup-windows-signing@cb29ce57b984a481d5c949228f45e898009f6ef9
       - name: Configure SSL.com CodeSignTool release identity
         shell: pwsh
@@ -97,53 +113,51 @@ jobs:
           ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
           ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
         run: |
-          payload="${{ matrix.path }}/src-tauri/${{ matrix.payload }}"
+          payload="${{ env.APP_PATH }}/src-tauri/${{ env.APP_PAYLOAD }}"
           python scripts/sign_windows_desktop.py --mode presign-payload --payload-root "$payload" --certificate-thumbprint "$WINDOWS_SIGNING_CERTIFICATE_THUMBPRINT" --expected-publisher "$WINDOWS_SIGNING_PUBLISHER" --proof "desktop-signing-evidence/${{ matrix.application }}-payload.json"
       - name: Configure Tauri signing for main executable and embedded uninstaller
         shell: pwsh
         run: |
-          $path = "${{ matrix.path }}/src-tauri/tauri.conf.json"
+          $path = "${{ env.APP_PATH }}/src-tauri/tauri.conf.json"
           $config = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
           if ($null -eq $config.bundle.windows) { $config.bundle.windows = @{} }
           $config.bundle.windows.signCommand = @{ cmd = "node"; args = @($env:WINDOWS_SIGNER, "%1") }
           $config | ConvertTo-Json -Depth 100 | Set-Content -NoNewline $path
           $appDirectory = Split-Path -Parent (Resolve-Path -LiteralPath $path)
-          "WINDOWS_SIGN_CAPTURE_INPUT=$(Join-Path $appDirectory 'target/release/${{ matrix.binary }}')" >> $env:GITHUB_ENV
+          "WINDOWS_SIGN_CAPTURE_INPUT=$(Join-Path $appDirectory 'target/release/${{ env.APP_BINARY }}')" >> $env:GITHUB_ENV
           "WINDOWS_SIGN_CAPTURE_OUTPUT=$(Join-Path $env:RUNNER_TEMP 'signed-main.exe')" >> $env:GITHUB_ENV
       - name: Bundle signed NSIS installer from validated binary
         env:
           ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
           ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
           ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
-        run: node scripts/desktop_tauri_build.mjs "${{ matrix.path }}" bundle --bundles nsis
+        run: node scripts/desktop_tauri_build.mjs "${{ env.APP_PATH }}" bundle --bundles nsis
       - name: Verify signed staged executable inventory
         run: |
-          payload="${{ matrix.path }}/src-tauri/${{ matrix.payload }}"
-          python scripts/sign_windows_desktop.py --mode verify-release --presign-proof "desktop-signing-evidence/${{ matrix.application }}-payload.json" --payload-root "$payload" --main-exe "$WINDOWS_SIGN_CAPTURE_OUTPUT" --installer-directory "${{ matrix.path }}/src-tauri/target/release/bundle/nsis" --certificate-thumbprint "$WINDOWS_SIGNING_CERTIFICATE_THUMBPRINT" --expected-publisher "$WINDOWS_SIGNING_PUBLISHER" --proof "desktop-signing-evidence/${{ matrix.application }}-release.json"
+          payload="${{ env.APP_PATH }}/src-tauri/${{ env.APP_PAYLOAD }}"
+          python scripts/sign_windows_desktop.py --mode verify-release --presign-proof "desktop-signing-evidence/${{ matrix.application }}-payload.json" --payload-root "$payload" --main-exe "$WINDOWS_SIGN_CAPTURE_OUTPUT" --installer-directory "${{ env.APP_PATH }}/src-tauri/target/release/bundle/nsis" --certificate-thumbprint "$WINDOWS_SIGNING_CERTIFICATE_THUMBPRINT" --expected-publisher "$WINDOWS_SIGNING_PUBLISHER" --proof "desktop-signing-evidence/${{ matrix.application }}-release.json"
       - name: Verify installed signed executable inventory before launch
         run: |
-          python scripts/sign_windows_desktop.py --mode verify-installed --release-proof "desktop-signing-evidence/${{ matrix.application }}-release.json" --installer-directory "${{ matrix.path }}/src-tauri/target/release/bundle/nsis" --install-root "$RUNNER_TEMP/pelagia-signed-${{ matrix.application }}-${{ github.run_id }}" --app-exe "${{ matrix.binary }}" --payload-install-root "${{ matrix.payload }}" --certificate-thumbprint "$WINDOWS_SIGNING_CERTIFICATE_THUMBPRINT" --expected-publisher "$WINDOWS_SIGNING_PUBLISHER" --proof "desktop-signing-evidence/${{ matrix.application }}-installed.json"
+          python scripts/sign_windows_desktop.py --mode verify-installed --release-proof "desktop-signing-evidence/${{ matrix.application }}-release.json" --installer-directory "${{ env.APP_PATH }}/src-tauri/target/release/bundle/nsis" --install-root "$RUNNER_TEMP/pelagia-signed-${{ matrix.application }}-${{ github.run_id }}" --app-exe "${{ env.APP_BINARY }}" --payload-install-root "${{ env.APP_PAYLOAD }}" --certificate-thumbprint "$WINDOWS_SIGNING_CERTIFICATE_THUMBPRINT" --expected-publisher "$WINDOWS_SIGNING_PUBLISHER" --proof "desktop-signing-evidence/${{ matrix.application }}-installed.json"
       - name: Smoke signed installed NSIS package
-        env:
-          EXPECTED_WINDOW_TITLE: ${{ matrix.title }}
         run: |
           extra=()
           case "${{ matrix.application }}" in
-            client) extra+=(--node-relative resources/node.exe) ;;
-            server) extra+=(--python-relative resources/python.exe --python-import Pelagia.desktop --python-import Pelagia.api.app --python-import Pelagia.storage.output --python-import oracle_data_contracts) ;;
-            registry) extra+=(--registry-service-relative service/pelagic-registry-service/pelagic-registry-service.exe) ;;
+            client) app_id=org.pelagia.client; title="Pelagia Client · Connection"; extra+=(--node-relative resources/node.exe) ;;
+            server) app_id=org.icyseas.pelagia.server; title="Pelagia Server"; extra+=(--python-relative resources/python.exe --python-import Pelagia.desktop --python-import Pelagia.api.app --python-import Pelagia.storage.output --python-import oracle_data_contracts) ;;
+            registry) app_id=org.pelagia.registry; title="Pelagic Registry"; extra+=(--registry-service-relative service/pelagic-registry-service/pelagic-registry-service.exe) ;;
           esac
           python scripts/test_windows_desktop_install.py \
-            --installer-directory "${{ matrix.path }}/src-tauri/target/release/bundle/nsis" \
-            --app-id "${{ matrix.app-id }}" --app-exe "${{ matrix.binary }}" \
-            --expected-window-title "$EXPECTED_WINDOW_TITLE" \
+            --installer-directory "${{ env.APP_PATH }}/src-tauri/target/release/bundle/nsis" \
+            --app-id "$app_id" --app-exe "${{ env.APP_BINARY }}" \
+            --expected-window-title "$title" \
             --log-directory "desktop-install-smoke-evidence/${{ matrix.application }}" "${extra[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pelagia-signed-${{ matrix.application }}-windows-${{ github.sha }}
+          name: pelagia-signed-${{ matrix.application }}-windows-${{ env.PELAGIA_SIGNING_SOURCE_SHA || github.sha }}
           retention-days: 14
           path: |
-            ${{ matrix.path }}/src-tauri/target/release/bundle/nsis/*.exe
+            ${{ env.APP_PATH }}/src-tauri/target/release/bundle/nsis/*.exe
             desktop-signing-evidence/${{ matrix.application }}-*.json
             desktop-install-smoke-evidence/${{ matrix.application }}/**
           if-no-files-found: error
@@ -151,7 +165,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pelagia-signing-failure-${{ matrix.application }}-windows-${{ github.sha }}
+          name: pelagia-signing-failure-${{ matrix.application }}-windows-${{ env.PELAGIA_SIGNING_SOURCE_SHA || github.sha }}
           retention-days: 14
           path: |
             desktop-signing-evidence/${{ matrix.application }}-*.json

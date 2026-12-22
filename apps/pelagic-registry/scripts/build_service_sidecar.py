@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 
@@ -89,8 +90,9 @@ def smoke(executable: Path) -> None:
 
     with tempfile.TemporaryDirectory(prefix="pelagic-registry-sidecar-") as directory:
         fixture = Path(directory) / "fixture.sqlite"
-        with sqlite3.connect(fixture) as connection:
+        with closing(sqlite3.connect(fixture)) as connection:
             initialize_database(connection, "classification", name="sidecar-fixture")
+            connection.commit()
         request = "".join((
             json.dumps({"method": "inspect_dataset", "params": {"path": str(fixture)}}) + "\n",
             json.dumps({"method": "list_core_vocabulary", "params": {}}) + "\n",

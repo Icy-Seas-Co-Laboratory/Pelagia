@@ -180,9 +180,9 @@ def release_environment() -> tuple[str, str]:
     mode = os.environ.get("ESIGNER_MODE_EFFECTIVE", "")
     if mode != "PROD":
         fail("Windows release evidence requires effective eSigner PROD mode.")
-    source_sha = os.environ.get("GITHUB_SHA", "").strip()
+    source_sha = os.environ.get("PELAGIA_SIGNING_SOURCE_SHA", os.environ.get("GITHUB_SHA", "")).strip()
     if len(source_sha) not in (40, 64) or any(character not in "0123456789abcdefABCDEF" for character in source_sha):
-        fail("GITHUB_SHA must identify the exact release source revision.")
+        fail("The signing source SHA must identify the exact release revision.")
     return mode, source_sha
 
 
@@ -355,6 +355,7 @@ def main() -> None:
     tool = signtool()
     effective_mode, source_sha = release_environment()
     proof: dict[str, object] = {"mode": args.mode, "timestamp_url": TIMESTAMP_URL, "certificate_thumbprint": thumbprint, "expected_publisher": publisher, "effective_mode": effective_mode, "source_sha": source_sha, "inventory": []}
+    proof["workflow_sha"] = os.environ["GITHUB_SHA"]
     try:
         if args.mode == "presign-payload":
             if args.payload_root is None:

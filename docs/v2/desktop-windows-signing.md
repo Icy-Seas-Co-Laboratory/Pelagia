@@ -37,6 +37,12 @@ Missing credentials, an invalid mode, archive-digest mismatch, an unexpected
 certificate, missing SignTool, or a failed signature check stop the
 release job. There is no unsigned fallback in this workflow.
 
+To rebuild an existing Registry release, enter its `pelagic-registry-vX.Y.Z`
+tag in the workflow's `registry_tag` input. The dispatch still runs from the
+default branch. It checks that the tag is in that branch's history and matches
+the app version, builds the tagged Registry source with the current installer
+test and signing scripts, and records both commit hashes in its evidence.
+
 ## What is signed and verified
 
 Before bundling, the workflow inventories private runtime child `.exe` files.
