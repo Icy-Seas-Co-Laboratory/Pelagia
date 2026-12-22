@@ -121,6 +121,9 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(editedTile).toContainText('damaged');
     await page.getByRole('button', { name: 'Metadata and provenance' }).click();
     const metadata = page.getByRole('dialog', { name: 'Dataset metadata', exact: true });
+    await expect(metadata).toHaveCSS('background-color', 'rgb(24, 35, 40)');
+    await expect(metadata.locator('header')).toHaveCSS('background-color', 'rgb(24, 35, 40)');
+    if (captures) await metadata.screenshot({ path: join(captures, 'registry-metadata-dark.png') });
     await metadata.getByLabel('Title', { exact: true }).fill('Reviewed ROI fixture');
     await metadata.getByRole('button', { name: 'Save metadata' }).click();
     await expect(metadata).toBeHidden();
@@ -160,6 +163,12 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     if (captures) await page.screenshot({ path: join(captures, 'registry-dark.png') });
     await page.getByRole('button', { name: 'Toggle theme' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await page.getByRole('button', { name: 'Metadata and provenance' }).click();
+    await expect(metadata).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(metadata.locator('header')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    if (captures) await metadata.screenshot({ path: join(captures, 'registry-metadata-light.png') });
+    await page.keyboard.press('Escape');
+    await expect(metadata).toBeHidden();
     if (captures) await page.screenshot({ path: join(captures, 'registry-light.png') });
     await page.setViewportSize({ width: 390, height: 850 });
     await page.getByRole('button', { name: 'Browse', exact: true }).click();
