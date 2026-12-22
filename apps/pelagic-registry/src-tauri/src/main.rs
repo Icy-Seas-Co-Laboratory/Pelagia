@@ -192,10 +192,19 @@ fn selected_paths(paths: Option<Vec<FilePath>>, state: &RegistryState) -> Result
 }
 
 #[tauri::command]
-async fn pick_dataset_file(app: AppHandle, state: State<'_, Arc<RegistryState>>) -> Result<Option<SelectedPath>, String> {
+async fn pick_dataset_file(app: AppHandle, state: State<'_, Arc<RegistryState>>, initial_path: Option<String>) -> Result<Option<SelectedPath>, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        selected_path(app.dialog().file().add_filter("SQLite dataset", &["sqlite", "db", "sqlite3"]).blocking_pick_file(), &state, false)
+        let mut dialog = app.dialog().file().add_filter("SQLite dataset", &["sqlite", "db", "sqlite3"]);
+        if let Some(path) = initial_path.as_deref().map(Path::new) {
+            if let Some(parent) = path.parent().filter(|path| path.is_dir()) {
+                dialog = dialog.set_directory(parent);
+            }
+            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                dialog = dialog.set_file_name(name);
+            }
+        }
+        selected_path(dialog.blocking_pick_file(), &state, false)
     }).await.map_err(|_| "Dataset picker could not be completed.".to_string())?
 }
 
@@ -231,11 +240,19 @@ async fn pick_directory(app: AppHandle, state: State<'_, Arc<RegistryState>>) ->
 }
 
 #[tauri::command]
-async fn save_export_file(app: AppHandle, state: State<'_, Arc<RegistryState>>, suggested_name: Option<String>, preferences: Option<bool>) -> Result<Option<SelectedPath>, String> {
+async fn save_export_file(app: AppHandle, state: State<'_, Arc<RegistryState>>, suggested_name: Option<String>, preferences: Option<bool>, title: Option<String>, starting_directory: Option<String>) -> Result<Option<SelectedPath>, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let name = suggested_name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "pelagic-registry-export.sqlite".into());
-        let dialog = app.dialog().file().set_file_name(&name);
+        let mut dialog = app.dialog().file().set_file_name(&name);
+        if let Some(title) = title {
+            dialog = dialog.set_title(title);
+        }
+        if let Some(directory) = starting_directory.as_deref().map(Path::new) {
+            if state.permits(directory).unwrap_or(false) && directory.is_dir() {
+                dialog = dialog.set_directory(directory);
+            }
+        }
         let path = if preferences.unwrap_or(false) {
             dialog.add_filter("Registry preferences", &["toml"]).blocking_save_file()
         } else {

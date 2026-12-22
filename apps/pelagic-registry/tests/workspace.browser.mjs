@@ -21,6 +21,10 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
   const large = join(temporary, 'large.sqlite');
   const project = join(temporary, 'project');
   const library = join(temporary, 'image-library');
+  const managed = join(project, 'managed.sqlite');
+  const folderDestination = join(temporary, 'folder-collection.sqlite');
+  const newCollectionPath = join(temporary, 'new-collection.sqlite');
+  let collectionSaveCalls = 0;
   let browser;
   let sidecar;
   let server;
@@ -59,7 +63,16 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await page.exposeFunction('registryTestInvoke', async (command, args) => {
       if (command === 'pick_dataset_file') return { path: databases.shift() };
       if (command === 'pick_directory') return { path: folders.shift() };
-      if (command === 'save_export_file') return { path: args.preferences ? preferencesFile : destination };
+      if (command === 'save_export_file') {
+        if (args.title === 'Save imported SQLite collection') return { path: managed };
+        if (args.title === 'Save folder collection') return { path: folderDestination };
+        if (args.title === 'Save new SQLite collection') {
+          assert.equal(args.suggestedName, 'Station review.sqlite');
+          collectionSaveCalls += 1;
+          return collectionSaveCalls === 1 ? null : { path: newCollectionPath };
+        }
+        return { path: args.preferences ? preferencesFile : destination };
+      }
       if (command === 'pick_metadata_file') return { path: preferencesFile };
       assert.equal(command, 'registry_call');
       return call(args.request);
@@ -212,7 +225,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(savedTab).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('button', { name: 'Freeze matching selection' }).click();
     await expect(page.getByText('1 frozen matches')).toBeVisible();
-    await page.getByRole('button', { name: 'Clear frozen selection' }).click();
+    await page.getByRole('button', { name: 'Deselect all' }).click();
     await editedTile.click();
     await page.getByRole('button', { name: 'Open ROI viewer' }).click();
     const viewer = page.getByRole('dialog', { name: 'ROI viewer' });
@@ -311,7 +324,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const folderImport = page.getByRole('dialog', { name: 'Import folder preview' });
     await expect(folderImport).toContainText('2 images found');
     await expect(folderImport).toContainText('copepod');
-    await folderImport.getByRole('button', { name: 'Create managed dataset' }).click();
+    await folderImport.getByRole('button', { name: 'Choose SQLite location' }).click();
     await expect(folderImport).toBeHidden();
     await expect(page.locator('.roi-tile')).toHaveCount(2);
     await expect(page.locator('.roi-tile').first()).toContainText(/candidate/i);
@@ -405,11 +418,17 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(page.getByRole('status')).toContainText('Redid classification edit.');
     await page.keyboard.press('Control+z');
     await expect(page.getByRole('status')).toContainText('Undid classification edit.');
-    await batch.getByRole('button', { name: 'Clear selection' }).click();
+    const deselect = page.getByRole('button', { name: 'Deselect all' });
+    await deselect.click();
+    await expect(deselect).toBeDisabled();
     await first.focus();
     await page.keyboard.press('Control+a');
-    await expect(batch).toContainText('650 frozen matches · 150 outside loaded results');
-    await batch.getByRole('button', { name: 'Clear frozen selection' }).click();
+    await expect(batch).toContainText('650 selected · 150 outside loaded results');
+    await first.click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
+    await expect(first).toHaveAttribute('aria-pressed', 'false');
+    await expect(batch).toContainText('649 selected');
+    await page.keyboard.press('Control+Shift+a');
+    await expect(deselect).toBeDisabled();
     await page.getByRole('button', { name: 'Load more ROIs' }).click();
     await expect(page.locator('.roi-tile')).toHaveCount(650);
     await page.setViewportSize({ width: 960, height: 680 });
@@ -439,6 +458,20 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await chooser.getByRole('button', { name: 'Create profile' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(page.locator('html')).toHaveAttribute('data-invert', 'false');
+    await page.locator('.command-menu summary').filter({ hasText: /^Open$/ }).click();
+    await page.getByRole('button', { name: 'New collection', exact: true }).click();
+    const collection = page.getByRole('dialog', { name: 'New collection' });
+    await collection.getByLabel('Name', { exact: true }).fill('Station review');
+    await collection.getByLabel('Collection metadata JSON').fill('{"station": 3}');
+    await collection.getByRole('button', { name: 'Choose SQLite location' }).click();
+    await expect(collection).toBeVisible();
+    await expect(collection.getByRole('button', { name: 'Choose SQLite location' })).toBeEnabled();
+    await assert.rejects(readFile(newCollectionPath), { code: 'ENOENT' });
+    await collection.getByRole('button', { name: 'Choose SQLite location' }).click();
+    await expect(collection).toBeHidden();
+    const created = await call({ method: 'list_collections', params: { path: newCollectionPath } });
+    assert.equal(created.collections[0].name, 'Station review');
+    assert.deepEqual(created.collections[0].metadata, { station: 3 });
     assert.deepEqual(pageErrors, []);
   } finally {
     await browser?.close();

@@ -214,7 +214,8 @@ def create_collection(
 
 
 def ensure_dataset_collection(
-    connection: sqlite3.Connection, *, name: str, actor: str | None = None
+    connection: sqlite3.Connection, *, name: str, actor: str | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> str:
     """Create the initial containing collection once, preserving later edits."""
     with _savepoint(connection):
@@ -233,7 +234,7 @@ def ensure_dataset_collection(
         while title.casefold() in names:
             title = f"{name} ({suffix})"
             suffix += 1
-        create_collection(connection, name=title, actor=actor, collection_id=identifier)
+        create_collection(connection, name=title, actor=actor, collection_id=identifier, metadata=metadata)
         now = utc_now()
         count = connection.execute(
             """INSERT INTO registry_collection_members(collection_id,item_id,position,added_at,added_by)

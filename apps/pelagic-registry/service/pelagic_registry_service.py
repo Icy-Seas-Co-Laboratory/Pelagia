@@ -499,6 +499,10 @@ def _catalog_entry(
     }
 
 
+def _catalog_path(path: Path, project_root: Path) -> str:
+    return str(path.relative_to(project_root) if path.is_relative_to(project_root) else path)
+
+
 def open_project(params: dict[str, Any]) -> dict[str, Any]:
     root = _path(params["path"])
     try:
@@ -534,6 +538,40 @@ def create_dataset(params: dict[str, Any]) -> dict[str, Any]:
     finally:
         connection.close()
     return _open_info(path)
+
+
+def create_collection_file(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_collections import ensure_dataset_collection
+
+    destination = _path(params["destination"])
+    name = str(params.get("name") or "").strip()
+    metadata = params.get("metadata", {})
+    if not name or not isinstance(metadata, dict):
+        raise ServiceError("A collection name and valid metadata object are required")
+    project_root = _path(params["project_path"]) if params.get("project_path") else None
+    project = open_project({"path": str(project_root)}) if project_root else None
+
+    def build(temporary: Path) -> None:
+        with closing(sqlite3.connect(temporary)) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys=ON")
+            initialize_database(connection, "classification", name=name)
+            ensure_dataset_collection(connection, name=name, actor=params.get("actor"), metadata=metadata)
+            connection.commit()
+
+    _build_and_publish(destination, build)
+    result = {"dataset": _open_info(destination)}
+    if project_root is not None and project is not None:
+        project["datasets"].append(
+            _catalog_entry(result["dataset"], _catalog_path(destination, project_root), managed=True)
+        )
+        try:
+            _save_project(project_root, project)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+        result["project"] = project
+    return result
 
 
 def preview_folder_import(params: dict[str, Any]) -> dict[str, Any]:
@@ -596,9 +634,7 @@ def _import_raster_inventory(
     if not dataset_name:
         raise ServiceError("A dataset name is required")
     dataset_id = str(uuid.uuid4())
-    destination_dir = project_root / "datasets"
-    destination_dir.mkdir(exist_ok=True)
-    destination = destination_dir / f"{dataset_id}.sqlite"
+    destination = _import_destination(params, project_root, dataset_id)
 
     def build(temporary: Path) -> None:
         connection = sqlite3.connect(temporary)
@@ -728,7 +764,7 @@ def _import_raster_inventory(
     dataset = _open_info(destination)
     project["datasets"].append(
         _catalog_entry(
-            dataset, str(destination.relative_to(project_root)), managed=True
+            dataset, _catalog_path(destination, project_root), managed=True
         )
     )
     try:
@@ -2162,6 +2198,14 @@ def attach_metadata_document(params: dict[str, Any]) -> dict[str, Any]:
     return metadata_history({"path": str(path)})
 
 
+def _import_destination(params: dict[str, Any], project_root: Path, dataset_id: str) -> Path:
+    if params.get("destination"):
+        return _path(params["destination"])
+    datasets_directory = project_root / "datasets"
+    datasets_directory.mkdir(exist_ok=True)
+    return datasets_directory / f"{dataset_id}.sqlite"
+
+
 def import_dataset(params: dict[str, Any]) -> dict[str, Any]:
     """Add a compatible database to a project as a managed copy or read-only reference."""
     project_root = _path(params["project_path"])
@@ -2170,15 +2214,13 @@ def import_dataset(params: dict[str, Any]) -> dict[str, Any]:
     source_info = _open_info(source)
     managed = bool(params.get("managed", True))
     if managed:
-        datasets_directory = project_root / "datasets"
-        datasets_directory.mkdir(exist_ok=True)
-        destination = datasets_directory / f"{source_info['dataset_id']}.sqlite"
+        destination = _import_destination(params, project_root, source_info["dataset_id"])
         if destination.exists():
             raise ServiceError("This managed dataset already exists in the project")
         exported = export_preservation(
             {"path": str(source), "destination": str(destination)}
         )
-        dataset_path = str(destination.relative_to(project_root))
+        dataset_path = _catalog_path(destination, project_root)
         try:
             source_info = prepare_dataset({"path": exported["path"], "actor": params.get("actor")})
         except Exception:
@@ -2377,6 +2419,7 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "list_core_vocabulary": list_core_vocabulary,
     "list_collections": list_collections,
     "create_collection": partial(_collection_action, action="create"),
+    "create_collection_file": create_collection_file,
     "update_collection": partial(_collection_action, action="update"),
     "archive_collection": partial(_collection_action, action="archive"),
     "add_collection_members": partial(_collection_action, action="add"),

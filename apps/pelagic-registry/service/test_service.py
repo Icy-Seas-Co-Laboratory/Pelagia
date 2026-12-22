@@ -125,6 +125,26 @@ def test_restore_first_classification_and_reject_stale_history(tmp_path: Path):
     assert call("item_detail", path=path, item_id="item-a")["label_name"] == "copepod"
 
 
+def test_collection_file_uses_the_selected_location_and_never_overwrites(tmp_path: Path):
+    workspace = tmp_path / "workspace"
+    call("create_project", path=str(workspace), name="Project", shortname="p")
+    destination = tmp_path / "chosen.sqlite"
+    params = {
+        "destination": str(destination),
+        "project_path": str(workspace),
+        "name": "New collection",
+        "metadata": {"station": 3},
+    }
+    created = call("create_collection_file", **params)
+    assert created["dataset"]["path"] == str(destination.resolve())
+    assert created["project"]["datasets"][0]["path"] == str(destination.resolve())
+    assert call("list_collections", path=str(destination))["collections"][0]["metadata"] == {"station": 3}
+    original = destination.read_bytes()
+    with pytest.raises(service.ServiceError, match="already exists"):
+        call("create_collection_file", **params)
+    assert destination.read_bytes() == original
+
+
 def test_frozen_and_pelagia_bound_files_reject_writes(tmp_path: Path):
     path = make_dataset(tmp_path / "source.sqlite")
     with sqlite3.connect(path) as connection:
