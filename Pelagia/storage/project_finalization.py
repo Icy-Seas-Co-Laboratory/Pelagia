@@ -492,7 +492,7 @@ class ProjectFinalizationRepository:
                            'observation_id', rois.id, 'generation_id', rois.generation_id,
                            'asset_id', rois.asset_id, 'frame_id', rois.frame_id,
                            'import_generation_id', rois.import_generation_id,
-                           'input_candidate_id', rois.input_candidate_id,
+                           'input_candidate_id', {self.schema}.refinement_candidate_identity(rois.input_candidate_id, rois.metadata),
                            'roi_index', rois.roi_index,
                            'bbox', jsonb_build_array(rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h),
                            'area', rois.area, 'perimeter', rois.perimeter,

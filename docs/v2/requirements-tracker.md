@@ -1,5 +1,23 @@
 # Pelagia v2 requirements tracker
 
+## Pelagic Registry desktop curation — 2026-12-21
+
+The standalone [Pelagic Registry workspace](../../apps/pelagic-registry/README.md)
+is an incremental delivery of the [implementation prompt](pelagic-registry-codex-prompt.md).
+The [remaining-feature roadmap](pelagic-registry-roadmap.md) tracks delivery
+order and acceptance checks.
+Oracle V1.5 working classification files support direct and managed-copy edits,
+label history, reviews, image and target descriptors, and core dataset metadata.
+Native folder import previews class mappings and duplicate content before
+building a managed SQLite file. Mask-refinement datasets support inspection and
+preservation export. Focused PostgreSQL tests cover import of Registry-edited
+Oracle data and re-import of a real Pelagia archive copied by Registry.
+
+Curators can create dataset labels and materialize mappings to the bundled
+Pelagia Core catalog. Editing bound Pelagia archives needs shared
+reconciliation. Independent collection membership, cross-dataset comparison
+and cache, individual file import, and transfer workflows remain open.
+
 This tracker is the maintained implementation checklist for the architecture
 specification and UI standard. Status is intentionally conservative: a control
 or a happy-path demo is not acceptance.
@@ -1740,6 +1758,10 @@ taxonomy shortcut assignments for all ten digits.
 | Permanent project record deletion | PostgreSQL tested | The operator CLI purges an inactive project transactionally and refuses unknown table ownership or cross-project write effects. Shared payload reclamation and production-scale validation remain open. |
 | Pelagia-wide UUID search | implemented, tested | [Project lifecycle and UUID search](storage-and-archives.md#project-lifecycle-and-uuid-search) covers authorized live and archive lookup, operator registration, and local index rebuild with archive storage offline. |
 | Compact detached archives | outstanding | [Proposed flat-field replay policy](storage-and-archives.md#proposed-compact-detached-archives). Requires a verified archive round trip, exact reconstruction from retained inputs, and reference-aware accounting. |
+| PostgreSQL schema simplification | audited on one production node | [Column review](postgres-column-review.md) inventories 130 tables and documents remaining eligible product-pair, Review descriptor and historical evidence compaction. Project-wide completion remains unmeasured. |
+| Recipe ROI mask ownership | PostgreSQL tested | New recipe checkpoints store one image row with its owned mask descriptor and one shared metadata document. Logical product IDs, replay, Review hydration and archive restore support both storage layouts. [Schema rollout](postgres-schema-improvement-plan.md#rollout-on-an-existing-database) |
+| Recipe seed input retirement | PostgreSQL tested | New recipe observations reference checkpoint seed products directly. The bounded historical migration retires exact duplicate rows and preserves standalone frozen inputs. [Schema rollout](postgres-schema-improvement-plan.md#rollout-on-an-existing-database) |
+| Scientific JSONB deduplication | deployed on 100.64.0.22 | Candidate metadata references exact checkpoint values, Review hydrates refinement detail from canonical products, and historical Oracle archives hydrate trimmed evidence detail. Production pilots compacted 29 candidate pairs and 25 Review rows. [Schema rollout and maintenance](postgres-schema-improvement-plan.md#rollout-on-an-existing-database) |
 
 See [dedicated project payload stores](../project-storage.md) for provisioning,
 migration and restart procedures.

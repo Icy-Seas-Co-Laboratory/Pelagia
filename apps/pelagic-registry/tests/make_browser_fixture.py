@@ -1,0 +1,88 @@
+"""Create a small, deterministic ROI gallery in the actual Oracle schema."""
+
+import io
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import numpy as np
+from oracle_data_contracts.datasets import initialize_database
+from oracle_data_contracts.datasets.repository import SQLiteDatasetRepository
+from PIL import Image, ImageDraw, ImageFilter
+
+
+def specimen(index):
+    rng = np.random.default_rng(index)
+    width, height = 132 + index % 3 * 14, 118 + index % 4 * 12
+    cx, cy = width // 2, height // 2
+    raster = np.clip(rng.normal(30, 5, (height, width)), 0, 255).astype(np.uint8)
+    image = Image.fromarray(raster)
+    draw = ImageDraw.Draw(image)
+    for step in range(6):
+        y = cy - 24 + 8 * step
+        inset = abs(step - 2) * (2 + index % 3)
+        draw.ellipse(
+            (cx - 15 + inset, y, cx + 15 - inset, y + 19),
+            fill=110 + step * 9,
+            outline=181,
+        )
+        draw.line(
+            (cx - 6, y + 7, cx - 28 + inset, y + 15, cx - 37 + inset, y + 21), fill=121
+        )
+        draw.line(
+            (cx + 6, y + 7, cx + 28 - inset, y + 15, cx + 37 - inset, y + 21), fill=121
+        )
+    draw.line((cx - 5, cy - 20, cx - 24, cy - 49), fill=174)
+    draw.line((cx + 5, cy - 20, cx + 27, cy - 46), fill=174)
+    image = image.rotate(
+        (index * 57) % 180, resample=Image.Resampling.BICUBIC, fillcolor=30
+    )
+    return image.filter(ImageFilter.GaussianBlur(0.3 + index % 4 * 0.15))
+
+
+def build_fixture(path):
+    with closing(sqlite3.connect(path)) as connection, connection:
+        initialize_database(
+            connection,
+            "classification",
+            name="roi-gallery-fixture",
+            title="ROI gallery fixture",
+        )
+        dataset = SQLiteDatasetRepository(connection)
+        labels = [
+            dataset.add_classification_label(index, name)
+            for index, name in enumerate(("copepod", "detritus"))
+        ]
+        for index in range(10):
+            image = specimen(index)
+            output = io.BytesIO()
+            image.save(output, format="PNG")
+            filename = f"station-03-roi-{index:03d}.png"
+            asset = dataset.add_asset(
+                output.getvalue(),
+                encoding="png",
+                media_type="image/png",
+                shape=(image.height, image.width),
+                dtype="|u1",
+                original_filename=filename,
+            )
+            item_id = dataset.add_item(
+                source_key=filename, image_shape=(image.height, image.width)
+            )
+            dataset.add_classification_item(
+                item_id=item_id,
+                image_asset_id=asset.asset_id,
+                label_id=labels[index % 2],
+            )
+
+
+if __name__ == "__main__":
+    build_fixture(sys.argv[1])
+    if len(sys.argv) > 2:
+        library = Path(sys.argv[2])
+        for index, name in enumerate(("copepod", "detritus")):
+            folder = library / name
+            folder.mkdir(parents=True)
+            specimen(index).save(folder / f"roi-{index}.png")
+        (library / "metadata.toml").write_text('[dataset]\ntitle = "Folder source metadata"\n', encoding="utf-8")

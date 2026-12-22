@@ -50,7 +50,7 @@ def _reference_queries(schema: str):
     # These exact fields are written by scientific product publishers. Never
     # infer ownership from arbitrary user metadata containing hash strings.
     for table, expression in (
-        ("processing_recipe_products", "descriptor->>'payload_ref'"),
+        ("processing_recipe_logical_products", "descriptor->>'payload_ref'"),
         ("project_finalization_observations", "scientific_snapshot->>'roi_payload_ref'"),
         ("project_finalization_observations", "scientific_snapshot->>'mask_payload_ref'"),
         ("project_finalization_evidence", "evidence_snapshot->>'embedding_payload_ref'"),

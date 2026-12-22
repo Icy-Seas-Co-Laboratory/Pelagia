@@ -114,7 +114,7 @@ class ScientificSelectionRepository:
                   'schema','pelagia.frozen-roi-payloads.v1',
                   'roi_payload_ref',rois.roi_payload_ref,
                   'mask_payload_ref',rois.mask_payload_ref,
-                  'candidate_mask_payload_ref',coalesce(imported_candidate.payload_ref,local_candidate.mask_payload_ref),
+                  'candidate_mask_payload_ref',coalesce(imported_candidate.payload_ref,local_candidate.descriptor->>'payload_ref'),
                   'recipe_product_descriptors',coalesce(
                     rois.metadata->'recipe_product_descriptors',
                     CASE WHEN recipe_roi.id IS NOT NULL AND recipe_mask.id IS NOT NULL
@@ -129,17 +129,18 @@ class ScientificSelectionRepository:
               ON imported_candidate.import_id=imported.import_id
              AND imported_candidate.project_id=imported.project_id
              AND imported_candidate.source_asset_id=imported.source_candidate_mask_asset_id
-            LEFT JOIN {self.repository.schema}.refinement_generation_inputs local_candidate
-              ON local_candidate.generation_id=rois.generation_id
-             AND local_candidate.project_id=rois.project_id
-             AND local_candidate.candidate_id=rois.input_candidate_id
-            LEFT JOIN {self.repository.schema}.processing_recipe_products recipe_roi
+            LEFT JOIN LATERAL (
+                SELECT {self.repository.schema}.refinement_candidate_mask_descriptor(
+                    rois.project_id, rois.generation_id, rois.input_candidate_id, rois.metadata
+                ) AS descriptor
+            ) local_candidate ON true
+            LEFT JOIN {self.repository.schema}.processing_recipe_logical_products recipe_roi
               ON recipe_roi.project_id=rois.project_id
              AND recipe_roi.id=CASE
                WHEN rois.metadata #>> '{{recipe_product_ids,roi}}' ~*
                     '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$'
                THEN (rois.metadata #>> '{{recipe_product_ids,roi}}')::uuid END
-            LEFT JOIN {self.repository.schema}.processing_recipe_products recipe_mask
+            LEFT JOIN {self.repository.schema}.processing_recipe_logical_products recipe_mask
               ON recipe_mask.project_id=rois.project_id
              AND recipe_mask.id=CASE
                WHEN rois.metadata #>> '{{recipe_product_ids,mask}}' ~*

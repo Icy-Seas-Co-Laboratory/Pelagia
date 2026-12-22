@@ -60,10 +60,10 @@ def select_frames(connection, schema, project_id, revision, count):
     return rows
 
 
-def frame_products(connection, schema, project_id, checkpoint_id):
+def frame_products(connection, product_source, project_id, checkpoint_id):
     rows = connection.execute(f"""
         SELECT product_key, descriptor, metadata
-        FROM {schema}.processing_recipe_products
+        FROM {product_source}
         WHERE project_id=%s AND checkpoint_id=%s
           AND (product_key='preprocessed' OR (product_key LIKE 'candidate/%%/mask'))
         ORDER BY product_key
@@ -247,6 +247,11 @@ def main():
         with args.output.open("x") as out, repo.connect() as connection:
             connection.execute("SET TRANSACTION READ ONLY")
             connection.execute("SET LOCAL statement_timeout = '30s'")
+            product_source = f"{repo.schema}.processing_recipe_logical_products"
+            if connection.execute(
+                "SELECT to_regclass(%s) AS source", (product_source,),
+            ).fetchone()["source"] is None:
+                product_source = f"{repo.schema}.processing_recipe_products"
             header = {
                 "project_id": args.project_id, "preset_revision": args.preset_revision,
                 "schema": repo.schema, "frames_per_asset": args.frames_per_asset,
@@ -257,7 +262,7 @@ def main():
             }
             print(json.dumps(header), file=out)
             for index, row in enumerate(rows, start=1):
-                products = frame_products(connection, repo.schema, args.project_id, row["id"])
+                products = frame_products(connection, product_source, args.project_id, row["id"])
                 processed = products.pop("preprocessed")
                 mask_rows = sorted(products.values(), key=lambda p: p["metadata"]["roi_index"])
                 descriptors = [StoredArray.from_dict(p["descriptor"]) for p in (processed, *mask_rows)]

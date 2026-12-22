@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 from pathlib import Path
@@ -24,6 +25,7 @@ from Pelagia.services.processing_queue import ProcessingSubmissionService
 from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
 from Pelagia.storage.observation_annotations import ObservationAnnotationRepository
 from Pelagia.storage.preset_ml_result_spool import restore_raw_results
+from Pelagia.storage.project_evidence_compaction import HistoricalClassificationEvidenceCompactor
 from Pelagia.storage.preset_ml_evidence import PresetMlEvidenceRepository
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
 from Pelagia.storage.refinement_profile import RefinementProfileRepository
@@ -399,7 +401,7 @@ def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_pa
             (env.project_id, ml_job_id),
         ).fetchone()["count"]
         stored_packet = connection.execute(
-            f"""SELECT probabilities,evidence_packet,oracle_result,evidence.inference_run_id,ml_claim_id,
+            f"""SELECT evidence.id,evidence.versioned_observation_id,probabilities,evidence_packet,oracle_result,evidence.inference_run_id,ml_claim_id,
                        pg_typeof(ml_confidence_real)::text AS confidence_type,
                        ml_confidence_real, ml_prototype_similarity_real, knn_class_index,
                        ml_knn_agreement_real, ml_knn_weighted_support_real, ml_knn_margin_real
@@ -466,6 +468,29 @@ def test_preset_ml_evidence_resumes_and_projects_to_review(postgres_repo, tmp_pa
         inference_run_id=inference_run["id"], limit=250,
     )
     assert total == len(analysis_rows) == expected
+
+    # Historical rows have no ML-claim spool. Their pointer must still restore
+    # full detail when a Review inspector reads the retained output.
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"""UPDATE {postgres_repo.schema}.classification_evidence
+                SET ml_claim_id=NULL, oracle_result=%s::jsonb,
+                    probabilities=%s::jsonb, evidence_packet=%s::jsonb
+                WHERE id=%s AND project_id=%s""",
+            (json.dumps(stored_packet["oracle_result"]), json.dumps(stored_packet["probabilities"]),
+             json.dumps(stored_packet["evidence_packet"]), stored_packet["id"], env.project_id),
+        )
+        connection.commit()
+    archived = HistoricalClassificationEvidenceCompactor(postgres_repo).compact_batch(
+        project_id=str(env.project_id), limit=1,
+    )
+    assert archived.compacted_rows == 1
+    historical_detail = RefinementGenerationRepository(postgres_repo).get_output(
+        stored_packet["versioned_observation_id"], project_id=env.project_id, include_context=True,
+    )
+    assert historical_detail["model_evidence"]["evidence"]["prototype"]["similarities"] == (
+        oracle.prototype_similarity["similarities"]
+    )
 
 
 def test_zero_output_job_completes_without_oracle_contact(postgres_repo, tmp_path):

@@ -47,6 +47,11 @@ selected, exported and included in project finalization without synthetic source
 assets. Incomplete imports stay outside public observation queries until atomic
 publication.
 
+For native Oracle datasets, classification reviews remain associated with the
+annotation they reviewed. A new classification enters Pelagia without a current
+review until that classification is reviewed. Oracle image and target descriptor
+revisions appear in the corresponding Review tag scopes.
+
 **Preserve as unavailable** is the default missing-mask policy. The explicit
 threshold option derives new masks from the imported images using a pinned preset
 revision. It applies the threshold stage to imported pixels rather than rerunning

@@ -303,7 +303,9 @@ class RefinementGenerationRepository:
         output = _uuid(output_id, name="output_id")
         project = _uuid(project_id, name="project_id")
         schema = self.repository.schema
-        columns = f"rois.*, {self._model_evidence_projection(detail=include_context)}"
+        columns = f"""rois.*,
+            {schema}.refinement_candidate_identity(rois.input_candidate_id, rois.metadata) AS candidate_detection_id,
+            {self._model_evidence_projection(detail=include_context)}"""
         joins = self._model_evidence_join(inference_run_id, model_source_id)
         if include_context:
             columns += f", coalesce(asset.filename, rois.metadata->>'source_filename', rois.metadata->>'external_item_id', 'Imported ROI') AS asset_filename, {self._current_annotation_projection()}"
@@ -322,12 +324,28 @@ class RefinementGenerationRepository:
                 if row is not None and include_context:
                     reference = row.pop("archived_result")
                     claim_id = row.pop("ml_claim_id")
-                    if claim_id and row["model_evidence"]:
+                    historical_archive = (
+                        reference.get("pelagia_historical_raw_archive")
+                        if isinstance(reference, Mapping)
+                        else None
+                    )
+                    if row["model_evidence"] and (claim_id or isinstance(historical_archive, Mapping)):
                         evidence = row["model_evidence"]
                         archived = {"oracle_result": reference, "ml_claim_id": claim_id,
                                     "inference_run_id": evidence["inference_run_id"]}
                         restore_raw_results(cursor, schema, str(project), [archived])
                         evidence["probabilities"] = archived["probabilities"]
+                        full_packet = archived.get("evidence_packet")
+                        full_evidence = (
+                            full_packet.get("evidence", full_packet)
+                            if isinstance(full_packet, Mapping)
+                            else None
+                        )
+                        if (
+                            isinstance(full_evidence, Mapping)
+                            and ("prototype" in full_evidence or "knn" in full_evidence)
+                        ):
+                            evidence["evidence"] = dict(full_evidence)
                         # Gallery results carry just the prototype summary. The detail
                         # view can restore the complete vector from the archived output.
                         summary = (evidence.get("evidence") or {}).get("prototype")
@@ -336,8 +354,6 @@ class RefinementGenerationRepository:
                             summary.setdefault("similarities", raw["similarities"])
                 if row is not None:
                     self._hydrate_recipe_product_descriptors(cursor, project, [row])
-        if row is not None:
-            row["candidate_detection_id"] = row["input_candidate_id"]
         return row
 
     def list_outputs(
@@ -347,18 +363,25 @@ class RefinementGenerationRepository:
         project_id: UUID | str,
         after_id: UUID | str | None = None,
         limit: int = 100,
+        include_recipe_seeds: bool = False,
     ) -> list[dict[str, Any]]:
         generation = _uuid(generation_id, name="generation_id")
         project = _uuid(project_id, name="project_id")
         after = None if after_id is None else _uuid(after_id, name="after_id")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 250:
             raise ValueError("limit must be between 1 and 250.")
+        seed_columns = ""
+        if include_recipe_seeds:
+            seed_columns = f"""
+                {self.repository.schema}.recipe_seed_descriptor(rois.project_id, rois.metadata, 'roi') AS seed_roi,
+                {self.repository.schema}.recipe_seed_descriptor(rois.project_id, rois.metadata, 'mask') AS seed_mask,
+            """
         with self.repository.connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     f"""SELECT rois.id, rois.project_id, rois.generation_id, rois.asset_id,
                                rois.input_candidate_id, rois.import_generation_id,
-                               rois.input_candidate_id AS candidate_detection_id,
+                               {self.repository.schema}.refinement_candidate_identity(rois.input_candidate_id, rois.metadata) AS candidate_detection_id,
                                rois.acquisition_run_id, rois.frame_id, rois.roi_index,
                                rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h,
                                rois.crop_bbox_x, rois.crop_bbox_y, rois.crop_bbox_w, rois.crop_bbox_h,
@@ -369,6 +392,7 @@ class RefinementGenerationRepository:
                                rois.roi_payload_bytes, rois.mask_payload_bytes, rois.roi_encoding, rois.roi_format,
                                rois.roi_dtype, rois.roi_shape, rois.mask_encoding, rois.mask_format, rois.mask_dtype,
                                rois.mask_shape, rois.refinement_method, rois.metadata, rois.created_at,
+                               {seed_columns}
                                {self._model_evidence_projection()}
                     FROM {self.repository.schema}.versioned_refined_rois rois
                     {self._model_evidence_join()}
@@ -385,14 +409,18 @@ class RefinementGenerationRepository:
     def _hydrate_recipe_product_descriptors(
         self, cursor, project_id: UUID, outputs: Sequence[dict[str, Any]],
     ) -> None:
-        """Restore the legacy descriptor view from canonical immutable products.
+        """Restore compacted legacy projection metadata from immutable products.
 
-        Projection metadata stores product IDs rather than another copy of each
-        descriptor. This read-time adapter keeps detailed-output callers
-        compatible while leaving broad Review result paths free of descriptor
-        joins and large JSON response fields.
+        Projection metadata stores product IDs rather than a second copy of
+        product descriptors and refinement result metadata. This read-time
+        adapter keeps detailed-output callers compatible while leaving broad
+        Review result paths free of product joins and large JSON response
+        fields.
         """
-        requested: dict[UUID, tuple[UUID | None, str | None, list[tuple[dict[str, Any], str]]]] = {}
+        requested: dict[
+            UUID,
+            tuple[UUID | None, str | None, list[tuple[dict[str, Any], str, bool, bool]]],
+        ] = {}
         for output in outputs:
             metadata = output.get("metadata")
             if not isinstance(metadata, Mapping):
@@ -408,7 +436,14 @@ class RefinementGenerationRepository:
             except (TypeError, ValueError):
                 continue
             for kind in ("roi", "mask"):
-                if isinstance(descriptors, Mapping) and isinstance(descriptors.get(kind), Mapping):
+                needs_descriptor = not (
+                    isinstance(descriptors, Mapping) and isinstance(descriptors.get(kind), Mapping)
+                )
+                # This used to be copied from the refined ROI product into
+                # every observation. Its absence marks the compact form;
+                # retain any historical value verbatim rather than replacing it.
+                needs_result_metadata = kind == "roi" and "recipe_result_metadata" not in metadata
+                if not needs_descriptor and not needs_result_metadata:
                     continue
                 try:
                     product_id = UUID(str(ids[kind]))
@@ -422,12 +457,12 @@ class RefinementGenerationRepository:
                 )
                 if expected_checkpoint != checkpoint_id or expected_key != product_key:
                     continue
-                targets.append((output, kind))
+                targets.append((output, kind, needs_descriptor, needs_result_metadata))
         if not requested:
             return
         cursor.execute(
-            f"""SELECT id, checkpoint_id, product_key, descriptor
-                FROM {self.repository.schema}.processing_recipe_products
+            f"""SELECT id, checkpoint_id, product_key, descriptor, metadata
+                FROM {self.repository.schema}.processing_recipe_logical_products
                 WHERE project_id = %s AND id = ANY(%s::uuid[])""",
             (project_id, list(requested)),
         )
@@ -438,14 +473,28 @@ class RefinementGenerationRepository:
                 product is None
                 or (checkpoint_id is not None and product["checkpoint_id"] != checkpoint_id)
                 or (expected_key is not None and product["product_key"] != expected_key)
-                or not isinstance(product["descriptor"], Mapping)
             ):
                 continue
-            for output, kind in targets:
+            for output, kind, needs_descriptor, needs_result_metadata in targets:
+                if needs_descriptor and not isinstance(product["descriptor"], Mapping):
+                    continue
                 metadata = dict(output["metadata"])
-                descriptors = dict(metadata.get("recipe_product_descriptors") or {})
-                descriptors[kind] = dict(product["descriptor"])
-                metadata["recipe_product_descriptors"] = descriptors
+                if needs_descriptor:
+                    descriptors = dict(metadata.get("recipe_product_descriptors") or {})
+                    descriptors[kind] = dict(product["descriptor"])
+                    metadata["recipe_product_descriptors"] = descriptors
+                if needs_result_metadata:
+                    product_metadata = product.get("metadata")
+                    refinement_metadata = (
+                        product_metadata.get("refinement_metadata")
+                        if isinstance(product_metadata, Mapping)
+                        else None
+                    )
+                    metadata["recipe_result_metadata"] = (
+                        dict(refinement_metadata)
+                        if isinstance(refinement_metadata, Mapping)
+                        else {}
+                    )
                 output["metadata"] = metadata
 
     def query_outputs(
@@ -575,7 +624,7 @@ class RefinementGenerationRepository:
 
         select_sql = f"""SELECT rois.id, rois.project_id, rois.generation_id, rois.asset_id,
                            coalesce(asset.filename, rois.metadata->>'source_filename', rois.metadata->>'external_item_id', 'Imported ROI') AS asset_filename,
-                           rois.input_candidate_id AS candidate_detection_id, rois.frame_id,
+                           {self.repository.schema}.refinement_candidate_identity(rois.input_candidate_id, rois.metadata) AS candidate_detection_id, rois.frame_id,
                            rois.roi_index, rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h,
                            rois.crop_bbox_x, rois.crop_bbox_y, rois.crop_bbox_w, rois.crop_bbox_h,
                            rois.area, rois.roi_shape, rois.refinement_method, rois.created_at,
@@ -1452,7 +1501,8 @@ class RefinementGenerationRepository:
              AND item.status = 'succeeded'
             WHERE evidence.project_id = rois.project_id
               AND evidence.versioned_observation_id = rois.id
-              AND (evidence.ml_claim_id IS NOT NULL OR item.id IS NOT NULL)
+              AND (evidence.ml_claim_id IS NOT NULL OR item.id IS NOT NULL
+                   OR evidence.oracle_result ? 'pelagia_historical_raw_archive')
               AND (run.model_artifact_id IS NULL OR source_artifact.id IS NOT NULL)
               AND (%s::uuid IS NULL OR evidence.inference_run_id = %s::uuid)
               AND (%s::uuid IS NULL OR source_artifact.id = %s::uuid)
@@ -1920,7 +1970,7 @@ class RefinementGenerationRepository:
         with self.repository.connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f"""SELECT id, input_candidate_id AS candidate_detection_id, frame_id,
+                    f"""SELECT id, {self.repository.schema}.refinement_candidate_identity(input_candidate_id, metadata) AS candidate_detection_id, frame_id,
                                bbox_x, bbox_y, bbox_w, bbox_h, area
                     FROM {self.repository.schema}.versioned_refined_rois rois
                     WHERE generation_id = %s AND project_id = %s

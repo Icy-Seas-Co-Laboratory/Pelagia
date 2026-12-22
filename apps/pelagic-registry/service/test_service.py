@@ -1,0 +1,223 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+Image = pytest.importorskip(
+    "PIL.Image", reason="Pelagic Registry import and preview dependency"
+)
+
+
+SERVICE_PATH = Path(__file__).with_name("pelagic_registry_service.py")
+SPEC = importlib.util.spec_from_file_location("pelagic_registry_service", SERVICE_PATH)
+assert SPEC and SPEC.loader
+service = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(service)
+
+
+def call(method: str, **params):
+    return service.dispatch({"method": method, "params": params})
+
+
+def make_dataset(path: Path) -> str:
+    info = call("create_dataset", path=str(path), name="sample")
+    with sqlite3.connect(path) as connection:
+        dataset_id = info["dataset_id"]
+        connection.execute(
+            "INSERT INTO classification_labels(label_id,dataset_id,class_index,name,metadata_json) VALUES ('label-a',?,?,?,'{}')",
+            (dataset_id, 0, "copepod"),
+        )
+        payload = b"\x89PNG"
+        connection.execute(
+            "INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,metadata_json,created_at) VALUES ('asset-a',?,?,?,'png','image/png','[1,1]','uint8','{}','now')",
+            (dataset_id, hashlib.sha256(payload).hexdigest(), payload),
+        )
+        connection.execute(
+            "INSERT INTO dataset_items(item_id,dataset_id,source_key,metadata_json,created_at,updated_at) VALUES ('item-a',?,'source-a','{}','now','now')",
+            (dataset_id,),
+        )
+        connection.execute(
+            "INSERT INTO classification_items(item_id,image_asset_id) VALUES ('item-a','asset-a')"
+        )
+        connection.execute(
+            "INSERT INTO item_geometry(item_id,coordinate_space,bbox_x,bbox_y,bbox_w,bbox_h,crop_bbox_x,crop_bbox_y,crop_bbox_w,crop_bbox_h,metadata_json) VALUES ('item-a','image_pixels',0,0,1,1,0,0,1,1,'{}')"
+        )
+    return str(path)
+
+
+def test_classification_curation_history_and_export(tmp_path: Path):
+    path = make_dataset(tmp_path / "source.sqlite")
+    assert call("browse_items", path=path)["total"] == 1
+    assigned = call(
+        "assign_classification",
+        path=path,
+        item_ids=["item-a"],
+        label_id="label-a",
+        actor="curator",
+    )
+    reviewed = call(
+        "review_classification",
+        path=path,
+        annotation_ids=assigned["annotation_ids"],
+        reviewer="reviewer",
+        decision="verified",
+    )
+    detail = call("item_detail", path=path, item_id="item-a")
+    assert detail["label_name"] == "copepod"
+    assert detail["history"][0]["review_decision"] == "verified"
+    assert reviewed["review_ids"]
+    descriptor = call(
+        "assign_descriptor",
+        path=path,
+        item_ids=["item-a"],
+        scope="target",
+        name="adult",
+        actor="curator",
+    )
+    assert descriptor["annotation_ids"]
+    assert call("item_detail", path=path, item_id="item-a")["target_descriptors"] == [
+        "adult"
+    ]
+    updated = call(
+        "update_metadata",
+        path=path,
+        dataset={"title": "Reviewed sample"},
+        actor="curator",
+    )
+    assert updated["dataset"]["title"] == "Reviewed sample"
+    exported = call(
+        "export_preservation", path=path, destination=str(tmp_path / "export.sqlite")
+    )
+    assert exported["fingerprint"] == call("inspect_dataset", path=path)["fingerprint"]
+
+
+def test_frozen_and_pelagia_bound_files_reject_writes(tmp_path: Path):
+    path = make_dataset(tmp_path / "source.sqlite")
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE dataset SET lifecycle='frozen'")
+    with pytest.raises(service.ServiceError, match="working branch"):
+        call(
+            "assign_classification", path=path, item_ids=["item-a"], label_id="label-a"
+        )
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE dataset SET lifecycle='working'")
+        connection.execute(
+            "CREATE TABLE pelagia_extension_manifest(singleton INTEGER PRIMARY KEY)"
+        )
+    with pytest.raises(service.ServiceError, match="read-only"):
+        call(
+            "assign_classification", path=path, item_ids=["item-a"], label_id="label-a"
+        )
+
+
+def test_folder_preview_and_managed_class_import(tmp_path: Path):
+    project_directory = tmp_path / "project"
+    project_directory.mkdir()
+    project = call(
+        "create_project", path=str(project_directory), name="Project", shortname="p"
+    )
+    assert project["datasets"] == []
+    library = tmp_path / "library"
+    (library / "copepod").mkdir(parents=True)
+    (library / "detritus").mkdir()
+    Image.new("L", (4, 3), 12).save(library / "copepod" / "one.png")
+    Image.new("RGB", (2, 5), (1, 2, 3)).save(library / "detritus" / "two.jpg")
+    (library / "metadata.toml").write_text(
+        "[dataset]\ntitle = 'Folder data'\n", encoding="utf-8"
+    )
+    preview = call("preview_folder_import", source_path=str(library))
+    assert preview["mode"] == "class_folders"
+    assert preview["classes"] == ["copepod", "detritus"]
+    imported = call(
+        "import_folder",
+        project_path=str(project_directory),
+        source_path=str(library),
+        preview_token=preview["preview_token"],
+        name="folder-data",
+    )
+    path = imported["dataset"]["path"]
+    assert call("browse_items", path=path)["total"] == 2
+    assert [label["name"] for label in call("list_labels", path=path)["labels"]] == [
+        "copepod",
+        "detritus",
+    ]
+    assert imported["project"]["datasets"][0]["name"] == "folder-data"
+
+
+def test_folder_import_rejects_duplicate_content_by_default(tmp_path: Path):
+    project_directory = tmp_path / "project"
+    project_directory.mkdir()
+    call("create_project", path=str(project_directory), name="Project", shortname="p")
+    library = tmp_path / "library"
+    library.mkdir()
+    Image.new("L", (2, 2), 4).save(library / "one.png")
+    (library / "two.png").write_bytes((library / "one.png").read_bytes())
+    preview = call("preview_folder_import", source_path=str(library))
+    with pytest.raises(service.ServiceError, match="duplicate"):
+        call(
+            "import_folder",
+            project_path=str(project_directory),
+            source_path=str(library),
+            preview_token=preview["preview_token"],
+        )
+
+
+def test_create_label_enables_unlabeled_dataset_curation(tmp_path: Path):
+    path = make_dataset(tmp_path / "unlabeled.sqlite")
+    created = call(
+        "create_label",
+        path=path,
+        name="calanus",
+        actor="curator",
+        concept_node_id="taxon_calanus",
+    )
+    assert created["label"]["class_index"] == 1
+    assert created["mapping"]["vocabulary_node_id"] == "taxon_calanus"
+    with pytest.raises(service.ServiceError, match="already exists"):
+        call("create_label", path=path, name="Calanus")
+    vocabulary = call("list_core_vocabulary")
+    assert vocabulary["vocabulary"]["id"] == "pelagia-core"
+    assert vocabulary["target_tags"]["nodes"]
+
+
+def test_mask_dataset_is_read_only_but_browsable(tmp_path: Path):
+    path = tmp_path / "masks.sqlite"
+    with sqlite3.connect(path) as connection:
+        service.initialize_database(connection, "mask_refinement", name="masks")
+        info = service.read_dataset_info(connection)
+        image = io.BytesIO()
+        Image.new("L", (1, 1), 64).save(image, format="PNG")
+        payload = image.getvalue()
+        image_digest = hashlib.sha256(payload).hexdigest()
+        connection.execute(
+            "INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,metadata_json,created_at) VALUES ('image',?,?,?,'png','image/png','[1,1]','uint8','{}','now')",
+            (info["dataset_id"], image_digest, payload),
+        )
+        connection.execute(
+            "INSERT INTO assets(asset_id,dataset_id,content_sha256,payload,encoding,media_type,shape_json,dtype,metadata_json,created_at) VALUES ('candidate',?,?,X'00','raw','application/octet-stream','[1,1]','uint8','{}','now')",
+            (info["dataset_id"], hashlib.sha256(bytes(1)).hexdigest()),
+        )
+        connection.execute(
+            "INSERT INTO dataset_items(item_id,dataset_id,source_key,metadata_json,created_at,updated_at) VALUES ('item',?,'roi.png','{}','now','now')",
+            (info["dataset_id"],),
+        )
+        connection.execute(
+            "INSERT INTO mask_refinement_items(item_id,image_asset_id,candidate_mask_asset_id) VALUES ('item','image','candidate')"
+        )
+        connection.execute(
+            "INSERT INTO item_geometry(item_id,coordinate_space,bbox_x,bbox_y,bbox_w,bbox_h,crop_bbox_x,crop_bbox_y,crop_bbox_w,crop_bbox_h,metadata_json) VALUES ('item','image_pixels',0,0,1,1,0,0,1,1,'{}')"
+        )
+    listing = call("browse_items", path=str(path))
+    assert call("inspect_dataset", path=str(path))["editable"] is False
+    assert listing["total"] == 1
+    assert listing["items"][0]["candidate_mask_available"] == 1
+    detail = call("item_detail", path=str(path), item_id="item")
+    assert detail["candidate_mask_available"] is True
+    assert call("item_preview", path=str(path), item_id="item")["preview_data_url"].startswith(
+        "data:image/png;base64,"
+    )

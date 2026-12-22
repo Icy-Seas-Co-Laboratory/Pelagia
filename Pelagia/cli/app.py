@@ -772,6 +772,28 @@ if typer is not None:
         finally:
             context.close()
 
+    @app.command("compact-recipe-candidate-metadata")
+    def compact_recipe_candidate_metadata_command(
+        project_id: uuid.UUID,
+        batch_size: int = typer.Option(250, min=1, max=10_000),
+        max_batches: int = typer.Option(1, min=1),
+        after: Optional[uuid.UUID] = typer.Option(None, help="Resume after the last scanned pair UUID."),
+    ) -> None:
+        """Factor exact historical candidate metadata from normalized recipe pairs."""
+        from ..storage.processing_recipe_products import ProcessingRecipeProductRepository
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            repository = ProcessingRecipeProductRepository(context.repository)
+            for _ in range(max_batches):
+                result = repository.compact_candidate_pair_metadata(project_id=project_id, batch_size=batch_size, after=after)
+                _echo_json(result)
+                if result["scanned"] < batch_size:
+                    break
+                after = uuid.UUID(result["next_key"])
+        finally:
+            context.close()
+
     @app.command("consolidate-recipe-product-indexes")
     def consolidate_recipe_product_indexes_command(
         drop_legacy_indexes: bool = typer.Option(False, "--drop-legacy-indexes"),
@@ -805,6 +827,50 @@ if typer is not None:
                 _echo_json(result)
                 if not result["has_more"]:
                     break
+        finally:
+            context.close()
+
+    @app.command("compact-recipe-observation-metadata")
+    def compact_recipe_observation_metadata_command(
+        project_id: uuid.UUID,
+        batch_size: int = typer.Option(250, min=1, max=10_000),
+        max_batches: int = typer.Option(1, min=1),
+        after: Optional[uuid.UUID] = typer.Option(None, help="Resume after the last scanned observation UUID."),
+    ) -> None:
+        """Remove exact copies of canonical recipe refinement metadata from Review rows."""
+        from ..storage.recipe_observation_projection import RecipeObservationProjectionRepository
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            repository = RecipeObservationProjectionRepository(context.repository)
+            for _ in range(max_batches):
+                result = repository.compact_projected_result_metadata(project_id=project_id, batch_size=batch_size, after=after)
+                _echo_json(result)
+                if not result["has_more"]:
+                    break
+                after = uuid.UUID(result["next_key"])
+        finally:
+            context.close()
+
+    @app.command("compact-recipe-generation-inputs")
+    def compact_recipe_generation_inputs_command(
+        project_id: uuid.UUID,
+        batch_size: int = typer.Option(250, min=1, max=10000),
+        max_batches: int = typer.Option(1, min=1),
+        after: Optional[uuid.UUID] = typer.Option(None, help="Resume after the last committed observation UUID."),
+    ) -> None:
+        """Retire exact recipe input copies after binding their immutable checkpoint products."""
+        from ..storage.recipe_observation_projection import RecipeObservationProjectionRepository
+
+        context = AppContext.from_config(CoreConfig.load())
+        try:
+            projection = RecipeObservationProjectionRepository(context.repository)
+            for _ in range(max_batches):
+                result = projection.compact_projected_inputs(project_id=project_id, batch_size=batch_size, after=after)
+                _echo_json(result)
+                if not result["compacted"]:
+                    break
+                after = uuid.UUID(result["next_key"])
         finally:
             context.close()
 

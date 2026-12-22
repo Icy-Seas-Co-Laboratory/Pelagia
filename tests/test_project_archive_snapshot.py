@@ -30,6 +30,7 @@ from Pelagia.services.project_archive_verify import (
 )
 from Pelagia.storage.archive_catalog import ArchiveCatalog
 from Pelagia.storage.postgres import PostgresRepository
+from Pelagia.storage.processing_recipe_products import ProcessingRecipeProductRepository
 from test_postgres import postgres_repo  # noqa: F401
 
 
@@ -291,6 +292,8 @@ def test_snapshot_restores_into_an_independent_postgres_schema(postgres_repo, tm
 
     payload = b"isolated-archive-payload"
     payload_key = hashlib.sha256(payload).hexdigest()
+    mask_payload = b"archive-owned-roi-mask"
+    mask_key = hashlib.sha256(mask_payload).hexdigest()
     source_path = tmp_path / "project.avi"
     source_path.write_bytes(b"x" * 321)
     ids = _seed_project(
@@ -299,10 +302,36 @@ def test_snapshot_restores_into_an_independent_postgres_schema(postgres_repo, tm
     )
     cycles = _seed_revision_cycles(postgres_repo, ids["project_id"])
     project_id = UUID(ids["project_id"])
+    checkpoint_id, job_id, roi_id, mask_id = (uuid4() for _ in range(4))
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"""INSERT INTO {postgres_repo.schema}.processing_jobs
+                (id, project_id, run_id, asset_id, stage, status)
+                VALUES (%s, %s, %s, %s, 'segment', 'succeeded')""",
+            (job_id, project_id, ids["run_id"], ids["asset_id"]),
+        )
+        connection.execute(
+            f"""INSERT INTO {postgres_repo.schema}.processing_recipe_checkpoints
+                (id, project_id, job_id, frame_id, asset_id, run_id, unit_key,
+                 recipe_hash, publication_fingerprint, input_binding, storage_policy, product_count)
+                VALUES (%s, %s, %s, %s, %s, %s, 'archive-fixture', 'recipe', %s, '{{}}', '{{}}', 2)""",
+            (checkpoint_id, project_id, job_id, ids["frame_id"], ids["asset_id"], ids["run_id"], "a" * 64),
+        )
+        connection.execute(
+            f"""INSERT INTO {postgres_repo.schema}.processing_recipe_roi_products
+                (id, mask_id, project_id, checkpoint_id, roi_key, image_descriptor, mask_descriptor, metadata)
+                VALUES (%s, %s, %s, %s, 'refined/0',
+                        jsonb_build_object('payload_ref', %s::text),
+                        jsonb_build_object('payload_ref', %s::text), '{{"metadata_version": 1}}')""",
+            (roi_id, mask_id, project_id, checkpoint_id, payload_key, mask_key),
+        )
+        connection.commit()
     project_key = postgres_repo.get_project(project_id)["project_key"]
     fence = freeze_project_for_archive(postgres_repo, project_id, expected_key=project_key)
     result = write_project_archive_snapshot(
-        _Context(postgres_repo, tmp_path / "archives", _StreamingStore({payload_key: payload})),
+        _Context(postgres_repo, tmp_path / "archives", _StreamingStore({
+            payload_key: payload, mask_key: mask_payload,
+        })),
         ids["project_id"], include_payloads=True, archive_fence_id=fence["id"],
     )
     archive_path = Path(result["path"])
@@ -332,6 +361,12 @@ def test_snapshot_restores_into_an_independent_postgres_schema(postgres_repo, tm
             ).fetchone()
         assert row["id"] == UUID(ids["project_id"])
         assert destination.payloads[payload_key] == payload
+        assert destination.payloads[mask_key] == mask_payload
+        assert ProcessingRecipeProductRepository(target).get(checkpoint_id, project_id=project_id)[
+            "products"
+        ] == ProcessingRecipeProductRepository(postgres_repo).get(checkpoint_id, project_id=project_id)[
+            "products"
+        ]
         with target.connect() as connection:
             restored_preset = connection.execute(
                 f"SELECT current_revision_id FROM {target.schema}.processing_presets WHERE id=%s",
@@ -360,11 +395,12 @@ def test_snapshot_restores_into_an_independent_postgres_schema(postgres_repo, tm
         while operation["status"] != "complete":
             operation = step_project_removal(postgres_repo, project_id, batch_size=10)
         assert operation["deleted_rows"]["frames"] == 1
+        assert operation["deleted_rows"]["processing_recipe_roi_products"] == 1
         assert postgres_repo.get_project(project_id)["project_key"] == project_key
         assert target.get_asset(ids["asset_id"], project_id=ids["project_id"]) is not None
-        assert ArchiveCatalog(catalog_directory(postgres_repo.config) / "locations.sqlite").lookup(
-            UUID(ids["asset_id"]),
-        )
+        catalog = ArchiveCatalog(catalog_directory(postgres_repo.config) / "locations.sqlite")
+        assert catalog.lookup(UUID(ids["asset_id"]))
+        assert catalog.lookup(mask_id)
     finally:
         with target.connect() as connection, connection.cursor() as cursor:
             cursor.execute(f"DROP SCHEMA IF EXISTS {target.schema} CASCADE")

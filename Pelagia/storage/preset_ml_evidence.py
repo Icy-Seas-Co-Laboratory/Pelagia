@@ -97,14 +97,14 @@ class PresetMlEvidenceRepository:
                         WHERE roi.project_id = %s AND roi.metadata->>'recipe_checkpoint_id'=checkpoint.id
                         ORDER BY roi.roi_index, roi.id OFFSET 0
                     ) roi
-                    LEFT JOIN {self.schema}.processing_recipe_products image_product
+                    LEFT JOIN {self.schema}.processing_recipe_logical_products image_product
                       ON image_product.project_id = roi.project_id
                      AND image_product.id = CASE
                         WHEN roi.metadata #>> '{{recipe_product_ids,roi}}' ~*
                              '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$'
                         THEN (roi.metadata #>> '{{recipe_product_ids,roi}}')::uuid
                      END
-                    LEFT JOIN {self.schema}.processing_recipe_products mask_product
+                    LEFT JOIN {self.schema}.processing_recipe_logical_products mask_product
                       ON mask_product.project_id = roi.project_id
                      AND mask_product.id = CASE
                         WHEN roi.metadata #>> '{{recipe_product_ids,mask}}' ~*

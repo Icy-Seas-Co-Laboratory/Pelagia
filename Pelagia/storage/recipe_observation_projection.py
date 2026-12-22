@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid5
 
-from .processing_recipe_products import RECIPE_JOB_STAGE, ProcessingRecipeProductRepository
+from .processing_recipe_products import RECIPE_JOB_STAGE
 
 
 PROJECTION_VERSION = "recipe-observation-projection.v1"
@@ -143,6 +143,195 @@ class RecipeObservationProjectionRepository:
         if ranged:
             result["next_key"] = str(rows[-1]["id"]) if rows else None
         return result
+
+    def compact_projected_result_metadata(
+        self, *, batch_size: int = 250, project_id: UUID | str, after: UUID | str | None = None,
+    ) -> dict[str, Any]:
+        """Retire exact refinement metadata copies in a bounded observation page."""
+        if not 1 <= int(batch_size) <= 10_000:
+            raise ValueError("batch_size must be between 1 and 10000.")
+        project = UUID(str(project_id))
+        after_id = UUID(str(after)) if after is not None else None
+        schema = self.repository.schema
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            cursor.execute(f"LOCK TABLE {schema}.versioned_refined_rois IN ROW EXCLUSIVE MODE")
+            cursor.execute(
+                f"""SELECT 1 FROM {schema}.project_asset_lifecycle lifecycle
+                    WHERE project_id=%s AND state='open'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM {schema}.project_archive_fences fence WHERE fence.project_id=lifecycle.project_id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM {schema}.project_removal_operations operation
+                          WHERE operation.project_id=lifecycle.project_id
+                      )
+                    FOR SHARE OF lifecycle""",
+                (project,),
+            )
+            if cursor.fetchone() is None:
+                return {"compacted": 0, "has_more": False, "next_key": None}
+            cursor.execute(
+                f"""WITH page AS MATERIALIZED (
+                    SELECT id, project_id, metadata
+                    FROM {schema}.versioned_refined_rois
+                    WHERE project_id=%s AND (%s::uuid IS NULL OR id>%s)
+                    ORDER BY id LIMIT %s FOR UPDATE
+                ), changed AS (
+                    UPDATE {schema}.versioned_refined_rois observation
+                    SET metadata=observation.metadata-'recipe_result_metadata'
+                    FROM page
+                    CROSS JOIN LATERAL (
+                        -- Keep the lookup bounded to the page even when the
+                        -- legacy product heap is several terabytes.
+                        SELECT product.metadata
+                        FROM {schema}.processing_recipe_logical_products product
+                        WHERE product.project_id=page.project_id
+                          AND product.id=CASE
+                            WHEN page.metadata->'recipe_product_ids'->>'roi' ~*
+                                 '^[0-9a-f]{{8}}(-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}$'
+                            THEN (page.metadata->'recipe_product_ids'->>'roi')::uuid
+                          END
+                          AND product.checkpoint_id=CASE
+                            WHEN page.metadata->>'recipe_checkpoint_id' ~*
+                                 '^[0-9a-f]{{8}}(-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}$'
+                            THEN (page.metadata->>'recipe_checkpoint_id')::uuid
+                          END
+                          AND product.product_key=page.metadata->'recipe_product_keys'->>'roi'
+                          AND product.role='refined_roi_image'
+                          AND jsonb_typeof(product.descriptor)='object'
+                        LIMIT 1
+                    ) product
+                    WHERE observation.id=page.id AND observation.project_id=page.project_id
+                      AND page.metadata->>'projection'=%s
+                      AND page.metadata ? 'recipe_result_metadata'
+                      AND page.metadata->'recipe_result_metadata'=
+                          CASE
+                            WHEN jsonb_typeof(product.metadata->'refinement_metadata')='object'
+                            THEN product.metadata->'refinement_metadata'
+                            ELSE '{{}}'::jsonb
+                          END
+                    RETURNING observation.id
+                )
+                SELECT (SELECT count(*) FROM changed) AS compacted,
+                       (SELECT count(*) FROM page) AS scanned,
+                       (SELECT id FROM page ORDER BY id DESC LIMIT 1) AS next_key""",
+                (project, after_id, after_id, int(batch_size), PROJECTION_VERSION),
+            )
+            result = cursor.fetchone()
+            connection.commit()
+        return {
+            "compacted": result["compacted"], "has_more": result["scanned"] == int(batch_size),
+            "next_key": str(result["next_key"]) if result["next_key"] is not None else None,
+        }
+
+    def compact_projected_inputs(
+        self, *, project_id: UUID | str, batch_size: int = 250, after: UUID | str | None = None,
+    ) -> dict[str, Any]:
+        """Replace one batch of exact historical seed copies with product references."""
+        if not 1 <= batch_size <= 10_000:
+            raise ValueError("batch_size must be between 1 and 10000.")
+        project = UUID(str(project_id))
+        after_id = UUID(str(after)) if after is not None else None
+        schema = self.repository.schema
+        with self.repository.connect() as connection, connection.cursor() as cursor:
+            # Use the archive fence's table order so it cannot interleave
+            # between the observation update and the input deletion.
+            cursor.execute(f"""LOCK TABLE {schema}.refinement_generation_inputs,
+                {schema}.versioned_refined_rois IN ROW EXCLUSIVE MODE""")
+            cursor.execute(
+                f"""WITH candidates AS MATERIALIZED (
+                    SELECT observation.id, observation.generation_id, input.candidate_id,
+                           input.record->'roi_index' AS seed_index,
+                           image.id AS image_id, mask.id AS mask_id
+                    FROM {schema}.versioned_refined_rois observation
+                    JOIN {schema}.refinement_generations generation
+                      ON generation.id=observation.generation_id AND generation.project_id=observation.project_id
+                    JOIN {schema}.refinement_generation_inputs input
+                      ON input.generation_id=observation.generation_id AND input.project_id=observation.project_id
+                     AND input.candidate_id=observation.input_candidate_id
+                    JOIN {schema}.processing_recipe_checkpoints checkpoint
+                      ON checkpoint.project_id=observation.project_id
+                     AND checkpoint.id=CASE
+                       WHEN observation.metadata->>'recipe_checkpoint_id' ~*
+                            '^[0-9a-f]{{8}}(-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}$'
+                       THEN (observation.metadata->>'recipe_checkpoint_id')::uuid
+                     END
+                     AND checkpoint.frame_id=observation.frame_id AND checkpoint.job_id=generation.job_id
+                     AND checkpoint.run_id=observation.acquisition_run_id AND checkpoint.asset_id=observation.asset_id
+                    JOIN {schema}.processing_recipe_logical_products image
+                      ON image.project_id=checkpoint.project_id AND image.checkpoint_id=checkpoint.id
+                     AND image.product_key=input.record->>'candidate_product_key'
+                     AND image.role='candidate_roi_image'
+                    JOIN {schema}.processing_recipe_logical_products mask
+                      ON mask.project_id=image.project_id AND mask.checkpoint_id=image.checkpoint_id
+                     AND mask.product_key=left(image.product_key,-6)||'/mask'
+                     AND mask.role='candidate_roi_mask'
+                    JOIN {schema}.project_asset_lifecycle lifecycle
+                      ON lifecycle.project_id=observation.project_id AND lifecycle.state='open'
+                    WHERE observation.project_id=%s
+                      AND (%s::uuid IS NULL OR observation.id>%s)
+                      AND generation.completed_at IS NOT NULL
+                      AND observation.metadata->>'projection'=%s
+                      AND NOT observation.metadata ? 'recipe_seed_product_ids'
+                      AND input.frame_id=observation.frame_id AND input.created_at=observation.created_at
+                      AND input.roi_payload_ref=image.descriptor->>'payload_ref'
+                      AND input.mask_payload_ref=mask.descriptor->>'payload_ref'
+                      AND image.product_key='candidate/'||(input.record->>'roi_index')||'/image'
+                      AND jsonb_typeof(input.record->'roi_index')='number'
+                      AND input.record=jsonb_build_object(
+                          'projection', observation.metadata->>'projection',
+                          'frame_id', observation.frame_id::text,
+                          'run_id', observation.acquisition_run_id::text,
+                          'roi_index', input.record->'roi_index',
+                          'source_seed_id', observation.metadata->'source_seed_id',
+                          'candidate_product_key', image.product_key,
+                          'candidate_descriptor', image.descriptor,
+                          'candidate_mask_descriptor', mask.descriptor,
+                          'lineage_anchor_uses_refined_payload', false
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM {schema}.versioned_refined_rois other
+                          WHERE other.generation_id=input.generation_id
+                            AND other.input_candidate_id=input.candidate_id AND other.id<>observation.id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM {schema}.project_archive_fences fence WHERE fence.project_id=observation.project_id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM {schema}.project_removal_operations op WHERE op.project_id=observation.project_id
+                      )
+                    ORDER BY observation.id LIMIT %s
+                    FOR UPDATE OF observation, input
+                )
+                UPDATE {schema}.versioned_refined_rois observation
+                SET input_candidate_id=NULL,
+                    metadata=observation.metadata || jsonb_build_object(
+                        'recipe_seed_product_ids', jsonb_build_object(
+                            'roi', candidates.image_id, 'mask', candidates.mask_id
+                        ),
+                        'seed_roi_index', candidates.seed_index,
+                        'recipe_legacy_input_id', candidates.candidate_id
+                    )
+                FROM candidates WHERE observation.id=candidates.id
+                RETURNING observation.id, candidates.generation_id, candidates.candidate_id""",
+                (project, after_id, after_id, PROJECTION_VERSION, batch_size),
+            )
+            moved = cursor.fetchall()
+            if moved:
+                cursor.execute(
+                    f"""DELETE FROM {schema}.refinement_generation_inputs input
+                    USING unnest(%s::uuid[], %s::uuid[]) AS moved(generation_id, candidate_id)
+                    WHERE input.project_id=%s AND input.generation_id=moved.generation_id
+                      AND input.candidate_id=moved.candidate_id""",
+                    ([row["generation_id"] for row in moved], [row["candidate_id"] for row in moved], project),
+                )
+                if cursor.rowcount != len(moved):
+                    raise RecipeObservationProjectionError("Recipe input retirement did not match its observation batch.")
+            connection.commit()
+        return {
+            "compacted": len(moved),
+            "next_key": str(max(row["id"] for row in moved)) if moved else None,
+        }
 
     def project_checkpoint(
         self,
@@ -564,12 +753,8 @@ class RecipeObservationProjectionRepository:
         # Immutable completed markers already retain the verified cardinality.
         # Retry must not deserialize every ROI descriptor for a finished frame.
         cursor.execute(
-            f"""SELECT {ProcessingRecipeProductRepository._product_columns()}
-            FROM {self.repository.schema}.processing_recipe_products product
-            LEFT JOIN {self.repository.schema}.processing_recipe_product_pairs pair
-              ON pair.id = product.pair_id
-             AND pair.project_id = product.project_id
-             AND pair.checkpoint_id = product.checkpoint_id
+            f"""SELECT product.*
+            FROM {self.repository.schema}.processing_recipe_logical_products product
             WHERE product.checkpoint_id = %s AND product.project_id = %s ORDER BY product.product_key""",
             (checkpoint["id"], checkpoint["project_id"]),
         )
@@ -740,7 +925,7 @@ class RecipeObservationProjectionRepository:
             match = _REFINED_IMAGE.fullmatch(str(product["product_key"]))
             if match:
                 images.append((int(match.group(1)), product))
-        records: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        records: list[dict[str, Any]] = []
         for index, image_product in images:
             mask_product = by_key.get(f"refined/{index}/mask")
             if mask_product is None:
@@ -748,21 +933,17 @@ class RecipeObservationProjectionRepository:
                     f"Refined product {index} has no paired mask."
                 )
             records.append(
-                self._observation_records(
+                self._observation_record(
                     project, generation, checkpoint, index, image_product, mask_product, by_key
                 )
             )
         for batch in self._projection_batches(records):
-            inputs = [item[0] for item in batch]
-            observations = [item[1] for item in batch]
-            input_json = self._batch_json(inputs)
-            observation_json = self._batch_json(observations)
-            self._insert_projection_inputs(cursor, input_json)
+            observation_json = self._batch_json(batch)
             self._insert_projected_observations(cursor, observation_json)
-            self._verify_projection_batch(cursor, input_json, observation_json)
+            self._verify_projection_batch(cursor, observation_json)
         return len(images)
 
-    def _observation_records(
+    def _observation_record(
         self,
         project: UUID,
         generation: UUID,
@@ -771,7 +952,7 @@ class RecipeObservationProjectionRepository:
         image_product: Mapping[str, Any],
         mask_product: Mapping[str, Any],
         by_key: Mapping[str, Mapping[str, Any]],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    ) -> dict[str, Any]:
         metadata = dict(image_product.get("metadata") or {})
         mask_metadata = dict(mask_product.get("metadata") or {})
         if metadata != mask_metadata:
@@ -785,42 +966,10 @@ class RecipeObservationProjectionRepository:
             raise RecipeObservationProjectionError("Refined product seed_roi_index is invalid.")
         candidate_image = by_key.get(f"candidate/{seed_index}/image")
         candidate_mask = by_key.get(f"candidate/{seed_index}/mask")
-        candidate_descriptor = (
-            image_descriptor if candidate_image is None else self._descriptor(candidate_image, "candidate image")
-        )
-        candidate_mask_descriptor = (
-            mask_descriptor if candidate_mask is None else self._descriptor(candidate_mask, "candidate mask")
-        )
-        candidate_token = metadata.get("seed_id") or f"frame:{checkpoint['frame_id']}:roi:{seed_index}"
-        # Recipe candidates are transient and may split/merge before publication.
-        # Give each retained output a stable lineage anchor while keeping the
-        # original seed identity explicit in metadata instead of inventing a
-        # one-to-one equivalence between independently retained products.
-        candidate_id = uuid5(
-            generation, f"candidate:{checkpoint['id']}:{index}:{candidate_token}"
-        )
         observation_id = projected_observation_id(project, checkpoint["job_id"], checkpoint["id"], index)
-        candidate_record = {
-            "projection": PROJECTION_VERSION,
-            "frame_id": str(checkpoint["frame_id"]),
-            "run_id": str(checkpoint["run_id"]),
-            "roi_index": seed_index,
-            "source_seed_id": metadata.get("seed_id"),
-            "candidate_product_key": None if candidate_image is None else candidate_image["product_key"],
-            "candidate_descriptor": candidate_descriptor,
-            "candidate_mask_descriptor": candidate_mask_descriptor,
-            "lineage_anchor_uses_refined_payload": candidate_image is None,
-        }
-        input_record = {
-            "generation_id": str(generation),
-            "project_id": str(project),
-            "candidate_id": str(candidate_id),
-            "frame_id": str(checkpoint["frame_id"]),
-            "record_json": json.dumps(candidate_record, sort_keys=True),
-            "roi_payload_ref": candidate_descriptor["payload_ref"],
-            "mask_payload_ref": candidate_mask_descriptor["payload_ref"],
-            "created_at": checkpoint["completed_at"].isoformat(),
-        }
+        # The refined product owns refinement_metadata. Detailed readers
+        # rehydrate its legacy observation view by product ID, rather than
+        # storing that potentially large JSON object for every projection.
         observation_metadata = {
             "projection": PROJECTION_VERSION,
             "recipe_checkpoint_id": str(checkpoint["id"]),
@@ -833,7 +982,11 @@ class RecipeObservationProjectionRepository:
                 "roi": image_product["product_key"],
                 "mask": mask_product["product_key"],
             },
-            "recipe_result_metadata": metadata.get("refinement_metadata") or {},
+            "recipe_seed_product_ids": {
+                "roi": None if candidate_image is None else str(candidate_image["id"]),
+                "mask": None if candidate_mask is None else str(candidate_mask["id"]),
+            },
+            "seed_roi_index": seed_index,
             "source_seed_id": metadata.get("seed_id"),
         }
         values = {
@@ -850,12 +1003,11 @@ class RecipeObservationProjectionRepository:
             "min_gray_value": metadata.get("min_gray_value"),
             "mean_gray_value": metadata.get("mean_gray_value"),
         }
-        observation_record = {
+        return {
             "id": str(observation_id),
             "project_id": str(project),
             "generation_id": str(generation),
             "asset_id": str(checkpoint["asset_id"]),
-            "input_candidate_id": str(candidate_id),
             "acquisition_run_id": str(checkpoint["run_id"]),
             "frame_id": str(checkpoint["frame_id"]),
             "roi_index": str(index),
@@ -880,7 +1032,6 @@ class RecipeObservationProjectionRepository:
             "metadata_json": json.dumps(observation_metadata, sort_keys=True),
             "created_at": checkpoint["completed_at"].isoformat(),
         }
-        return input_record, observation_record
 
     @staticmethod
     def _optional_text(value: Any) -> str | None:
@@ -891,14 +1042,14 @@ class RecipeObservationProjectionRepository:
         return json.dumps(records, separators=(",", ":"), allow_nan=False)
 
     def _projection_batches(
-        self, records: list[tuple[dict[str, Any], dict[str, Any]]],
-    ) -> list[list[tuple[dict[str, Any], dict[str, Any]]]]:
+        self, records: list[dict[str, Any]],
+    ) -> list[list[dict[str, Any]]]:
         """Bound statement payloads while allowing one intrinsically large ROI record."""
-        batches: list[list[tuple[dict[str, Any], dict[str, Any]]]] = []
-        batch: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        batches: list[list[dict[str, Any]]] = []
+        batch: list[dict[str, Any]] = []
         batch_bytes = 2  # JSON list brackets.
         for record in records:
-            record_bytes = len(self._batch_json([record[0], record[1]]).encode("utf-8"))
+            record_bytes = len(self._batch_json([record]).encode("utf-8"))
             if batch and (
                 len(batch) >= _PROJECTION_BATCH_MAX_ROWS
                 or batch_bytes + record_bytes > _PROJECTION_BATCH_MAX_JSON_BYTES
@@ -912,30 +1063,12 @@ class RecipeObservationProjectionRepository:
             batches.append(batch)
         return batches
 
-    def _insert_projection_inputs(self, cursor, records_json: str) -> None:
-        cursor.execute(
-            f"""WITH source AS (
-                SELECT * FROM jsonb_to_recordset(%s::jsonb) AS row(
-                    generation_id text, project_id text, candidate_id text, frame_id text,
-                    record_json text, roi_payload_ref text, mask_payload_ref text, created_at text
-                )
-            )
-            INSERT INTO {self.repository.schema}.refinement_generation_inputs
-                (generation_id, project_id, candidate_id, frame_id, record,
-                 roi_payload_ref, mask_payload_ref, created_at)
-            SELECT generation_id::uuid, project_id::uuid, candidate_id::uuid, frame_id::uuid,
-                   record_json::jsonb, roi_payload_ref, mask_payload_ref, created_at::timestamptz
-            FROM source
-            ON CONFLICT (generation_id, candidate_id) DO NOTHING""",
-            (records_json,),
-        )
-
     def _insert_projected_observations(self, cursor, records_json: str) -> None:
         cursor.execute(
             f"""WITH source AS (
                 SELECT * FROM jsonb_to_recordset(%s::jsonb) AS row(
                     id text, project_id text, generation_id text, asset_id text,
-                    input_candidate_id text, acquisition_run_id text, frame_id text,
+                    acquisition_run_id text, frame_id text,
                     roi_index text, bbox_x text, bbox_y text, bbox_w text, bbox_h text,
                     crop_bbox_x text, crop_bbox_y text, crop_bbox_w text, crop_bbox_h text,
                     area text, perimeter text, major_axis_length text, minor_axis_length text,
@@ -949,7 +1082,7 @@ class RecipeObservationProjectionRepository:
                 )
             )
             INSERT INTO {self.repository.schema}.versioned_refined_rois
-                (id, project_id, generation_id, asset_id, input_candidate_id, acquisition_run_id,
+                (id, project_id, generation_id, asset_id, acquisition_run_id,
                  frame_id, roi_index, bbox_x, bbox_y, bbox_w, bbox_h,
                  crop_bbox_x, crop_bbox_y, crop_bbox_w, crop_bbox_h,
                  area, perimeter, major_axis_length, minor_axis_length,
@@ -960,7 +1093,7 @@ class RecipeObservationProjectionRepository:
                  roi_shape, mask_encoding, mask_format, mask_dtype, mask_shape,
                  refinement_method, metadata, created_at)
             SELECT id::uuid, project_id::uuid, generation_id::uuid, asset_id::uuid,
-                   input_candidate_id::uuid, acquisition_run_id::uuid, frame_id::uuid,
+                   acquisition_run_id::uuid, frame_id::uuid,
                    roi_index::integer, bbox_x::integer, bbox_y::integer, bbox_w::integer,
                    bbox_h::integer, crop_bbox_x::integer, crop_bbox_y::integer,
                    crop_bbox_w::integer, crop_bbox_h::integer, area::double precision,
@@ -981,26 +1114,15 @@ class RecipeObservationProjectionRepository:
         )
 
     def _verify_projection_batch(
-        self, cursor, input_records_json: str, observation_records_json: str,
+        self, cursor, observation_records_json: str,
     ) -> None:
         # Retrying an immutable checkpoint is safe only when every conflict is
         # the exact row this deterministic projection would have inserted.
         cursor.execute(
-            f"""WITH input_source AS (
-                SELECT * FROM jsonb_to_recordset(%s::jsonb) AS row(
-                    generation_id text, project_id text, candidate_id text, frame_id text,
-                    record_json text, roi_payload_ref text, mask_payload_ref text, created_at text
-                )
-            ), expected_inputs AS (
-                SELECT generation_id::uuid AS generation_id, project_id::uuid AS project_id,
-                       candidate_id::uuid AS candidate_id, frame_id::uuid AS frame_id,
-                       record_json::jsonb AS record, roi_payload_ref, mask_payload_ref,
-                       created_at::timestamptz AS created_at
-                FROM input_source
-            ), observation_source AS (
+            f"""WITH observation_source AS (
                 SELECT * FROM jsonb_to_recordset(%s::jsonb) AS row(
                     id text, project_id text, generation_id text, asset_id text,
-                    input_candidate_id text, acquisition_run_id text, frame_id text,
+                    acquisition_run_id text, frame_id text,
                     roi_index text, bbox_x text, bbox_y text, bbox_w text, bbox_h text,
                     crop_bbox_x text, crop_bbox_y text, crop_bbox_w text, crop_bbox_h text,
                     area text, perimeter text, major_axis_length text, minor_axis_length text,
@@ -1015,7 +1137,6 @@ class RecipeObservationProjectionRepository:
             ), expected_observations AS (
                 SELECT id::uuid AS id, project_id::uuid AS project_id,
                        generation_id::uuid AS generation_id, asset_id::uuid AS asset_id,
-                       input_candidate_id::uuid AS input_candidate_id,
                        acquisition_run_id::uuid AS acquisition_run_id, frame_id::uuid AS frame_id,
                        roi_index::integer AS roi_index, bbox_x::integer AS bbox_x,
                        bbox_y::integer AS bbox_y, bbox_w::integer AS bbox_w,
@@ -1041,23 +1162,12 @@ class RecipeObservationProjectionRepository:
                 FROM observation_source
             )
             SELECT
-                (SELECT count(*) FROM expected_inputs expected
-                 LEFT JOIN {self.repository.schema}.refinement_generation_inputs actual
-                   ON actual.generation_id = expected.generation_id
-                  AND actual.candidate_id = expected.candidate_id
-                 WHERE actual.candidate_id IS NULL OR ROW(
-                       actual.project_id, actual.frame_id, actual.record,
-                       actual.roi_payload_ref, actual.mask_payload_ref, actual.created_at
-                 ) IS DISTINCT FROM ROW(
-                       expected.project_id, expected.frame_id, expected.record,
-                       expected.roi_payload_ref, expected.mask_payload_ref, expected.created_at
-                 ))::bigint AS input_conflicts,
                 (SELECT count(*) FROM expected_observations expected
                  LEFT JOIN {self.repository.schema}.versioned_refined_rois actual
                    ON actual.id = expected.id
-                 WHERE actual.id IS NULL OR ROW(
+                 WHERE actual.id IS NULL OR actual.input_candidate_id IS NOT NULL OR ROW(
                        actual.project_id, actual.generation_id, actual.asset_id,
-                       actual.input_candidate_id, actual.acquisition_run_id, actual.frame_id,
+                       actual.acquisition_run_id, actual.frame_id,
                        actual.roi_index, actual.bbox_x, actual.bbox_y, actual.bbox_w, actual.bbox_h,
                        actual.crop_bbox_x, actual.crop_bbox_y, actual.crop_bbox_w, actual.crop_bbox_h,
                        actual.area, actual.perimeter, actual.major_axis_length, actual.minor_axis_length,
@@ -1068,10 +1178,10 @@ class RecipeObservationProjectionRepository:
                        actual.mask_payload_bytes, actual.roi_encoding, actual.roi_format,
                        actual.roi_dtype, actual.roi_shape, actual.mask_encoding, actual.mask_format,
                        actual.mask_dtype, actual.mask_shape, actual.refinement_method,
-                       actual.metadata, actual.created_at
+                       actual.metadata - 'recipe_legacy_input_id', actual.created_at
                  ) IS DISTINCT FROM ROW(
                        expected.project_id, expected.generation_id, expected.asset_id,
-                       expected.input_candidate_id, expected.acquisition_run_id, expected.frame_id,
+                       expected.acquisition_run_id, expected.frame_id,
                        expected.roi_index, expected.bbox_x, expected.bbox_y, expected.bbox_w, expected.bbox_h,
                        expected.crop_bbox_x, expected.crop_bbox_y, expected.crop_bbox_w, expected.crop_bbox_h,
                        expected.area, expected.perimeter, expected.major_axis_length, expected.minor_axis_length,
@@ -1084,12 +1194,11 @@ class RecipeObservationProjectionRepository:
                        expected.mask_dtype, expected.mask_shape, expected.refinement_method,
                        expected.metadata, expected.created_at
                  ))::bigint AS observation_conflicts""",
-            (input_records_json, observation_records_json),
+            (observation_records_json,),
         )
         result = cursor.fetchone()
         if (
             result is None
-            or int(result["input_conflicts"]) != 0
             or int(result["observation_conflicts"]) != 0
         ):
             raise RecipeObservationProjectionError(
@@ -1164,7 +1273,7 @@ class RecipeObservationProjectionRepository:
                     WHERE project_id = %s AND job_id = %s
                 ), products AS (
                     SELECT product.product_key
-                    FROM {self.repository.schema}.processing_recipe_products product
+                    FROM {self.repository.schema}.processing_recipe_logical_products product
                     JOIN checkpoints checkpoint
                       ON checkpoint.id = product.checkpoint_id
                      AND checkpoint.project_id = product.project_id

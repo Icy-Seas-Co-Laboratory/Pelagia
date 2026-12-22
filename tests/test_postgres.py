@@ -638,6 +638,9 @@ def test_packaged_migrations_are_discoverable_and_rendered():
             "0087_historical_ml_evidence_archives",
             "0088_recipe_observation_descriptor_compaction",
             "0089_recipe_observation_descriptor_ranges",
+            "0090_processing_recipe_owned_masks",
+            "0091_recipe_seed_references",
+            "0092_compact_recipe_candidate_metadata",
     ]
     rendered = postgres.render_migration(migrations[0], "pelagia_unit")
     assert "CREATE TABLE IF NOT EXISTS pelagia_unit.frame_processing_status" in rendered
@@ -1564,10 +1567,14 @@ def test_postgres_atomically_commits_oracle_ledger_and_evidence(postgres_repo, m
     with postgres_repo.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             f"""UPDATE {postgres_repo.schema}.classification_evidence
-            SET oracle_result = oracle_result || jsonb_build_object('output', jsonb_build_object('score', 0.25))
+            SET oracle_result = oracle_result || jsonb_build_object('output', jsonb_build_object('score', 0.25)),
+                evidence_packet = %s::jsonb
             WHERE project_id = %s AND inference_run_id = %s
             RETURNING id, oracle_result, probabilities, evidence_packet""",
-            (project_id, inference_run_id),
+            (json.dumps({
+                "prototype": {"nearest_similarity": 0.8, "similarities": {"0": 0.8, "1": 0.2}},
+                "knn": {"label_agreement": 0.9, "neighbors": [{"uuid": "neighbor-1", "label": 0, "similarity": 0.7}]},
+            }), project_id, inference_run_id),
         )
         original = cursor.fetchone()
         connection.commit()
@@ -1590,6 +1597,10 @@ def test_postgres_atomically_commits_oracle_ledger_and_evidence(postgres_repo, m
             (original["id"],),
         )
         archived = cursor.fetchone()
+        assert archived["evidence_packet"] == {
+            "prototype": {"nearest_similarity": 0.8},
+            "knn": {"label_agreement": 0.9},
+        }
         restore_raw_results(cursor, postgres_repo.schema, project_id, [archived])
     assert archived == original
 

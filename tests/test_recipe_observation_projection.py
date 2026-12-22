@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import pytest
 
@@ -12,6 +12,8 @@ from Pelagia.domain import PipelineStage
 from Pelagia.services.processing_populations import ProcessingPopulationService
 from Pelagia.services.processing_queue import ProcessingSubmissionService
 from Pelagia.services.processing_presets import PRESET_PIPELINE_VERSION, ProcessingPresetService
+from Pelagia.services.refinement_payload_verification import verify_retained_generation_payloads
+from Pelagia.services.roi_interchange import preview_training_export
 from Pelagia.services.recipe_observation_projection import (
     PRODUCTION_INITIALIZATION_REASON,
     RecipeObservationProjectionService,
@@ -23,6 +25,7 @@ from Pelagia.storage.postgres import RefinementPublicationLeaseLost
 from Pelagia.storage.recipe_observation_projection import RecipeObservationProjectionRepository
 from Pelagia.storage.refinement_generations import RefinementGenerationRepository
 from Pelagia.storage.refinement_profile import RefinementProfileRepository
+from Pelagia.storage.scientific_selections import ScientificSelectionRepository
 from Pelagia.workers.registry import default_handler_registry
 from Pelagia.workers.worker import Worker
 from test_postgres import postgres_repo
@@ -126,6 +129,27 @@ def test_recipe_projection_reuses_exact_products_and_initializes_first_preferenc
     assert descriptors["mask"] == source_products[keys["mask"]]["descriptor"]
     assert observation["roi_payload_ref"] == descriptors["roi"]["payload_ref"]
     assert observation["mask_payload_ref"] == descriptors["mask"]["payload_ref"]
+    assert observation["input_candidate_id"] is None
+    seed_index = observation["metadata"]["seed_roi_index"]
+    seed_image = source_products[f"candidate/{seed_index}/image"]
+    seed_mask = source_products[f"candidate/{seed_index}/mask"]
+    assert observation["metadata"]["recipe_seed_product_ids"] == {
+        "roi": str(seed_image["id"]), "mask": str(seed_mask["id"]),
+    }
+    assert observation["candidate_detection_id"] == seed_image["id"]
+    assert generation_repository.get_input_rows(identities["generation_id"], project_id=environment.project_id) == []
+    outputs_with_seeds = generation_repository.list_outputs(
+        generation["id"], project_id=environment.project_id, limit=250, include_recipe_seeds=True,
+    )
+    with_seed = next(item for item in outputs_with_seeds if item["id"] == observation["id"])
+    assert with_seed["seed_roi"] == seed_image["descriptor"]
+    assert with_seed["seed_mask"] == seed_mask["descriptor"]
+    verified = verify_retained_generation_payloads(
+        postgres_repo, project_id=environment.project_id, generation_id=generation["id"],
+    )
+    assert {item["reference"] for item in verified["payloads"] if item["status"] == "present"} >= {
+        seed_image["descriptor"]["payload_ref"], seed_mask["descriptor"]["payload_ref"],
+    }
 
     preference = RefinementProfileRepository(postgres_repo).preferred(
         project_id=environment.project_id, asset_id=environment.asset_id
@@ -176,9 +200,24 @@ def test_recipe_projection_reuses_exact_products_and_initializes_first_preferenc
 
 
 def test_recipe_descriptor_metadata_is_compact_at_rest_and_hydrated_on_read(
-    postgres_repo, tmp_path,
+    postgres_repo, tmp_path, monkeypatch,
 ):
-    environment, job = _completed_recipe(postgres_repo, tmp_path)
+    def insert_historical_products(self, cursor, *, project, checkpoint_id, products):
+        cursor.executemany(
+            f"""INSERT INTO {self.repository.schema}.processing_recipe_products
+                (id, project_id, checkpoint_id, product_key, role, descriptor, metadata)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)""",
+            [
+                (uuid5(checkpoint_id, item["product_key"]), project, checkpoint_id,
+                 item["product_key"], item["role"], json.dumps(item["descriptor"]),
+                 json.dumps(item["metadata"]))
+                for item in products
+            ],
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ProcessingRecipeProductRepository, "_insert_products", insert_historical_products)
+        environment, job = _completed_recipe(postgres_repo, tmp_path)
     service = RecipeObservationProjectionService(postgres_repo)
     service.project_job(project_id=environment.project_id, job_id=str(job["id"]))
     outputs = RefinementGenerationRepository(postgres_repo).list_outputs(
@@ -188,18 +227,24 @@ def test_recipe_descriptor_metadata_is_compact_at_rest_and_hydrated_on_read(
     output = outputs[0]
     # Detailed reads preserve the old descriptor view without persisting it.
     descriptors = output["metadata"]["recipe_product_descriptors"]
+    result_metadata = output["metadata"]["recipe_result_metadata"]
     with postgres_repo.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             f"SELECT metadata FROM {postgres_repo.schema}.versioned_refined_rois WHERE id=%s",
             (output["id"],),
         )
-        assert "recipe_product_descriptors" not in cursor.fetchone()["metadata"]
+        stored_metadata = cursor.fetchone()["metadata"]
+        assert "recipe_product_descriptors" not in stored_metadata
+        assert "recipe_result_metadata" not in stored_metadata
         # Seed one exact legacy copy to exercise the bounded, proof-carrying
         # historical compactor rather than merely the new projection writer.
         cursor.execute(
             f"""UPDATE {postgres_repo.schema}.versioned_refined_rois
                 SET metadata = metadata || %s::jsonb WHERE id=%s""",
-            (json.dumps({"recipe_product_descriptors": descriptors}), output["id"]),
+            (json.dumps({
+                "recipe_product_descriptors": descriptors,
+                "recipe_result_metadata": result_metadata,
+            }), output["id"]),
         )
         connection.commit()
 
@@ -216,11 +261,122 @@ def test_recipe_descriptor_metadata_is_compact_at_rest_and_hydrated_on_read(
             (output["id"],),
         ).fetchone()["metadata"]
     assert "recipe_product_descriptors" not in metadata
+    assert metadata["recipe_result_metadata"] == result_metadata
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"""UPDATE {postgres_repo.schema}.versioned_refined_rois
+                SET metadata=jsonb_set(metadata, '{{recipe_result_metadata}}', %s::jsonb)
+                WHERE id=%s""",
+            (json.dumps({"unexpected": "historical value"}), output["id"]),
+        )
+        connection.commit()
+    assert projection.compact_projected_result_metadata(
+        project_id=environment.project_id, batch_size=1,
+    ) == {"compacted": 0, "has_more": True, "next_key": str(output["id"])}
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"""UPDATE {postgres_repo.schema}.versioned_refined_rois
+                SET metadata=jsonb_set(metadata, '{{recipe_result_metadata}}', %s::jsonb)
+                WHERE id=%s""",
+            (json.dumps(result_metadata), output["id"]),
+        )
+        connection.commit()
+    assert projection.compact_projected_result_metadata(
+        project_id=environment.project_id, batch_size=1,
+    ) == {"compacted": 1, "has_more": True, "next_key": str(output["id"])}
+    with postgres_repo.connect() as connection:
+        metadata = connection.execute(
+            f"SELECT metadata FROM {postgres_repo.schema}.versioned_refined_rois WHERE id=%s",
+            (output["id"],),
+        ).fetchone()["metadata"]
+    assert "recipe_result_metadata" not in metadata
     restored = RefinementGenerationRepository(postgres_repo).get_output(
         output["id"], project_id=environment.project_id,
     )
     assert restored is not None
     assert restored["metadata"]["recipe_product_descriptors"] == descriptors
+    assert restored["metadata"]["recipe_result_metadata"] == result_metadata
+
+
+def test_recipe_input_retirement_requires_exact_seed_and_preserves_identity(postgres_repo, tmp_path):
+    environment, job = _completed_recipe(postgres_repo, tmp_path)
+    project = environment.project_id
+    generation_id = projected_ids(project, job["id"])["generation_id"]
+    generations = RefinementGenerationRepository(postgres_repo)
+    observation = generations.list_outputs(generation_id, project_id=project, limit=250)[0]
+    metadata = observation["metadata"]
+    seed_ids = metadata["recipe_seed_product_ids"]
+    seed_index = metadata["seed_roi_index"]
+    checkpoint_id = metadata["recipe_checkpoint_id"]
+    repository = ProcessingRecipeProductRepository(postgres_repo)
+    image = repository.get_product(checkpoint_id, f"candidate/{seed_index}/image", project_id=project)
+    mask = repository.get_product(checkpoint_id, f"candidate/{seed_index}/mask", project_id=project)
+    legacy_id = uuid4()
+    frozen = {
+        "projection": metadata["projection"],
+        "frame_id": str(observation["frame_id"]),
+        "run_id": str(observation["acquisition_run_id"]),
+        "roi_index": seed_index,
+        "source_seed_id": metadata["source_seed_id"],
+        "candidate_product_key": image["product_key"],
+        "candidate_descriptor": image["descriptor"],
+        "candidate_mask_descriptor": mask["descriptor"],
+        "lineage_anchor_uses_refined_payload": False,
+    }
+    schema = postgres_repo.schema
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"""INSERT INTO {schema}.refinement_generation_inputs
+                (generation_id, project_id, frame_id, candidate_id, record, roi_payload_ref,
+                 mask_payload_ref, created_at)
+                VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s,%s)""",
+            (generation_id, project, observation["frame_id"], legacy_id,
+             json.dumps({**frozen, "retained_extra": True}), image["descriptor"]["payload_ref"],
+             mask["descriptor"]["payload_ref"], observation["created_at"]),
+        )
+        connection.execute(
+            f"""UPDATE {schema}.versioned_refined_rois
+                SET input_candidate_id=%s,
+                    metadata=metadata - 'recipe_seed_product_ids' - 'seed_roi_index'
+                WHERE id=%s""",
+            (legacy_id, observation["id"]),
+        )
+        connection.commit()
+
+    projection = RecipeObservationProjectionRepository(postgres_repo)
+    assert projection.compact_projected_inputs(project_id=project, batch_size=1)["compacted"] == 0
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"UPDATE {schema}.refinement_generation_inputs SET record=%s::jsonb WHERE candidate_id=%s",
+            (json.dumps(frozen), legacy_id),
+        )
+        connection.commit()
+    frozen_selection = ScientificSelectionRepository(postgres_repo).freeze_observations(
+        project_id=project, owner_user_id=None, request_id=uuid4(), scope={},
+        observation_ids=[observation["id"]],
+    )
+    assert projection.compact_projected_inputs(project_id=uuid4())["compacted"] == 0
+    assert projection.compact_projected_inputs(project_id=project, batch_size=1) == {
+        "compacted": 1, "next_key": str(observation["id"]),
+    }
+    restored = generations.get_output(observation["id"], project_id=project)
+    assert restored["candidate_detection_id"] == legacy_id
+    assert restored["input_candidate_id"] is None
+    assert restored["metadata"]["recipe_seed_product_ids"] == seed_ids
+    assert generations.get_input_rows(generation_id, project_id=project) == []
+    assert projection.compact_projected_inputs(project_id=project)["compacted"] == 0
+    preview = preview_training_export(
+        postgres_repo, project_id=project, owner_user_id=None,
+        selection_id=frozen_selection["id"], task="mask_refinement",
+    )
+    assert preview["missing_candidate_count"] == 0
+    with postgres_repo.connect() as connection:
+        member = connection.execute(
+            f"""SELECT payload_snapshot FROM {schema}.scientific_selection_observations
+                WHERE selection_id=%s AND observation_id=%s""",
+            (frozen_selection["id"], observation["id"]),
+        ).fetchone()
+    assert member["payload_snapshot"]["candidate_mask_payload_ref"] == mask["descriptor"]["payload_ref"]
 
 
 def test_recipe_projection_conflict_rolls_back_checkpoint_marker_and_is_project_scoped(

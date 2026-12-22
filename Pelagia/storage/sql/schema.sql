@@ -1223,8 +1223,6 @@ CREATE TABLE IF NOT EXISTS {schema}.processing_recipe_products (
         REFERENCES {schema}.processing_recipe_checkpoints(id, project_id) ON DELETE RESTRICT
 );
 
-CREATE INDEX IF NOT EXISTS idx_processing_recipe_checkpoints_project_job
-    ON {schema}.processing_recipe_checkpoints (project_id, job_id, unit_key);
 CREATE INDEX IF NOT EXISTS idx_processing_recipe_checkpoints_project_frame
     ON {schema}.processing_recipe_checkpoints (project_id, frame_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_processing_recipe_products_project_checkpoint
@@ -1262,7 +1260,6 @@ CREATE INDEX IF NOT EXISTS idx_{schema}_raw_assets_active_project_keyset
 CREATE INDEX IF NOT EXISTS idx_{schema}_raw_assets_archived_project_keyset
     ON {schema}.raw_assets (project_id, id) WHERE metadata ? 'asset_archive';
 CREATE INDEX IF NOT EXISTS idx_{schema}_raw_assets_collections ON {schema}.raw_assets USING gin (collections);
-CREATE INDEX IF NOT EXISTS idx_{schema}_frames_asset_id ON {schema}.frames (asset_id, frame_index);
 CREATE INDEX IF NOT EXISTS idx_{schema}_detection_candidate_frame_id ON {schema}.detection_candidate (frame_id);
 CREATE INDEX IF NOT EXISTS idx_{schema}_dc_area
     ON {schema}.detection_candidate ((bbox_w::double precision * bbox_h), id);

@@ -14,10 +14,17 @@ from Pelagia.config import CoreConfig
 
 def snapshot(connection,manifest,limit):
     schema=sql.Identifier(manifest['schema'])
+    product_source = sql.Identifier(manifest['schema'], "processing_recipe_logical_products")
+    view_exists = connection.execute(
+        "SELECT to_regclass(%s) IS NOT NULL AS present",
+        (product_source.as_string(connection),),
+    ).fetchone()["present"]
+    if not view_exists:
+        product_source = sql.Identifier(manifest['schema'], "processing_recipe_products")
     def read(statement):
-        return connection.execute(sql.SQL(statement).format(s=schema),(limit,)).fetchall()
+        return connection.execute(sql.SQL(statement).format(s=schema, products=product_source),(limit,)).fetchall()
     products=read("""SELECT c.unit_key,p.product_key,p.descriptor
-        FROM {s}.processing_recipe_products p JOIN {s}.processing_recipe_checkpoints c ON c.id=p.checkpoint_id
+        FROM {products} p JOIN {s}.processing_recipe_checkpoints c ON c.id=p.checkpoint_id
         WHERE (c.result_metadata->'execution_input'->>'frame_index')::int < %s""")
     measurements=read("""SELECT c.unit_key,r.roi_index,r.bbox_x,r.bbox_y,r.bbox_w,r.bbox_h,
         r.crop_bbox_x,r.crop_bbox_y,r.crop_bbox_w,r.crop_bbox_h,r.area,r.perimeter,
@@ -35,7 +42,7 @@ def snapshot(connection,manifest,limit):
     audits=read("""SELECT c.unit_key,p.product_key,
         coalesce(p.metadata->'refinement_metadata'->'heuristic_v2b_audit',
                  p.metadata->'refinement_metadata'->'heuristic_v2_audit') AS audit
-        FROM {s}.processing_recipe_products p JOIN {s}.processing_recipe_checkpoints c ON c.id=p.checkpoint_id
+        FROM {products} p JOIN {s}.processing_recipe_checkpoints c ON c.id=p.checkpoint_id
         WHERE (c.result_metadata->'execution_input'->>'frame_index')::int < %s
           AND p.product_key LIKE 'refined/%%/image'""")
     return {'products':{(r['unit_key'],r['product_key']):r['descriptor'] for r in products},

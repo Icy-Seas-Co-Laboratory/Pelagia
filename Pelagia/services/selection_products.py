@@ -62,7 +62,7 @@ def _rows(repository: Any, project_id: UUID, selection_id: UUID) -> Iterator[dic
             membership.annotation_id, membership.annotation_snapshot,
             membership.review_id, membership.review_snapshot,
             membership.tag_assertion_ids, membership.tag_assertion_snapshots,
-            rois.id, rois.generation_id, rois.asset_id, rois.input_candidate_id AS candidate_detection_id, rois.frame_id,
+            rois.id, rois.generation_id, rois.asset_id, {schema}.refinement_candidate_identity(rois.input_candidate_id, rois.metadata) AS candidate_detection_id, rois.frame_id,
             rois.bbox_x, rois.bbox_y, rois.bbox_w, rois.bbox_h, rois.area, assets.filename AS asset_filename
             FROM {schema}.scientific_selection_observations membership
             JOIN {schema}.versioned_refined_rois rois ON rois.id=membership.observation_id AND rois.project_id=membership.project_id

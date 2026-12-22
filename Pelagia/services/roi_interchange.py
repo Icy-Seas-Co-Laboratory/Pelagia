@@ -620,11 +620,17 @@ def _import_label_history(
              json.dumps({"source_annotation_id":source_row["annotation_id"],"source_record":_row_json(source_row)}),source_row["created_at"]))
         parent_map[str(source_row["annotation_id"])]=annotation_id
     if dataset_type == "classification":
-        reviews = source.execute("""SELECT review.* FROM classification_annotation_reviews review
+        reviews = source.execute("""SELECT review.*,annotation.is_current AS annotation_is_current
+            FROM classification_annotation_reviews review
             JOIN classification_annotations annotation ON annotation.annotation_id=review.annotation_id
-            WHERE annotation.item_id=? ORDER BY review.created_at,review.review_id""", (item_id,)).fetchall()
+            WHERE annotation.item_id=?
+            ORDER BY julianday(review.created_at),review.created_at,review.review_id""", (item_id,)).fetchall()
+        current_review_id = next(
+            (review["review_id"] for review in reversed(reviews) if review["annotation_is_current"]),
+            None,
+        )
         previous: str | None = None
-        for index, review in enumerate(reviews):
+        for review in reviews:
             decision = str(review["decision"])
             status = decision if decision in {"verified", "rejected", "needs_review"} else "needs_review"
             local_id = str(uuid.uuid4())
@@ -632,8 +638,49 @@ def _import_label_history(
                 (id,project_id,versioned_observation_id,actor_username,status,parent_review_id,is_current,created_at)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (local_id,project_id,observation_id,review["reviewer"] or actor_username,status,previous,
-                 index == len(reviews)-1,review["created_at"]))
+                 review["review_id"] == current_review_id, review["created_at"]))
             previous = local_id
+
+
+def _oracle_descriptor_history(source: sqlite3.Connection, item_id: str) -> dict[str, Any] | None:
+    """Project native Oracle descriptor revisions into Pelagia's tag import model."""
+    rows = source.execute("""
+        SELECT assignment.*, definition.scope, definition.name, definition.concept_id,
+               concept.display_name, parent.descriptor_id AS parent_descriptor_id,
+               parent.name AS parent_name, parent.concept_id AS parent_concept_id,
+               parent.scope AS parent_scope
+        FROM item_descriptor_annotations assignment
+        JOIN descriptor_definitions definition ON definition.descriptor_id=assignment.descriptor_id
+        LEFT JOIN taxonomy_concepts concept ON concept.concept_id=definition.concept_id
+        LEFT JOIN descriptor_definitions parent ON parent.descriptor_id=definition.parent_descriptor_id
+        WHERE assignment.item_id=?
+        ORDER BY julianday(assignment.created_at),assignment.created_at,assignment.annotation_id
+    """, (item_id,)).fetchall()
+    if not rows:
+        return None
+    tags = []
+    for row in rows:
+        tag = {
+            "id": row["annotation_id"],
+            "actor_username": row["annotator"],
+            "created_at": row["created_at"],
+            "parent_assertion_id": row["parent_annotation_id"],
+            "is_current": bool(row["is_current"] and row["status"] == "accepted"),
+            "concept": {
+                "stable_concept_id": row["concept_id"] or row["descriptor_id"],
+                "kind": f"{row['scope']}_tag",
+                "name": row["name"],
+                "display_name": row["display_name"],
+            },
+        }
+        if row["parent_descriptor_id"]:
+            tag["parent_concept"] = {
+                "stable_concept_id": row["parent_concept_id"] or row["parent_descriptor_id"],
+                "kind": f"{row['parent_scope']}_tag",
+                "name": row["parent_name"],
+            }
+        tags.append(tag)
+    return {"tag_history": tags}
 
 
 def _restore_extension_assertions(
@@ -1248,7 +1295,10 @@ def import_roi_dataset(
                     _import_label_history(cursor,source_db,schema=repository.schema,project_id=project_id,observation_id=observation_id,item_id=str(row["item_id"]),dataset_type=info["dataset_type"],actor_username=actor_username)
                 _import_oracle_evidence(cursor,source_db,repository,project_id=project_id,import_id=str(import_id),observation_id=observation_id,item_id=str(row["item_id"]),hot_store=hot_store)
                 _restore_extension_evidence(cursor,schema=repository.schema,project_id=project_id,import_id=str(import_id),observation_id=observation_id,record=extension_observation)
-                restored_collections=_restore_extension_assertions(cursor,schema=repository.schema,project_id=project_id,import_id=str(import_id),observation_id=observation_id,record=extension_observation,actor_user_id=actor_user_id,actor_username=actor_username)
+                assertion_record = extension_observation
+                if assertion_record is None:
+                    assertion_record = _oracle_descriptor_history(source_db, str(row["item_id"]))
+                restored_collections=_restore_extension_assertions(cursor,schema=repository.schema,project_id=project_id,import_id=str(import_id),observation_id=observation_id,record=assertion_record,actor_user_id=actor_user_id,actor_username=actor_username)
                 cursor.execute(f"UPDATE {repository.schema}.roi_interchange_items SET source_extensions=source_extensions || %s::jsonb WHERE import_id=%s AND source_item_id=%s",(json.dumps({"restored_collection_names":restored_collections}),import_id,row["item_id"]))
                 connection.commit()
             completed += 1
@@ -1313,15 +1363,19 @@ def preview_training_export(
             count(*) FILTER (WHERE membership.review_snapshot IS NULL
                 OR coalesce(membership.review_snapshot->>'status','') <> 'verified') AS unverified_count,
             count(*) FILTER (WHERE rois.mask_payload_ref IS NULL) AS missing_mask_count,
-            count(*) FILTER (WHERE rois.input_candidate_id IS NULL
-                AND import_item.source_candidate_mask_asset_id IS NULL) AS missing_candidate_count,
+            count(*) FILTER (WHERE CASE WHEN %s AND import_item.source_candidate_mask_asset_id IS NULL THEN
+                {repository.schema}.refinement_candidate_mask_descriptor(
+                    rois.project_id, rois.generation_id, rois.input_candidate_id, rois.metadata
+                )->>'payload_ref' IS NULL
+                ELSE false END) AS missing_candidate_count,
             count(*) FILTER (WHERE membership.collection_membership_snapshot IS NULL) AS unknown_collection_snapshot_count
           FROM {repository.schema}.scientific_selection_observations membership
           JOIN {repository.schema}.versioned_refined_rois rois
             ON rois.id=membership.observation_id AND rois.project_id=membership.project_id
           LEFT JOIN {repository.schema}.roi_interchange_items import_item
             ON import_item.observation_id=rois.id AND import_item.project_id=rois.project_id
-         WHERE membership.selection_id=%s AND membership.project_id=%s""", (selection_id, project_id))
+         WHERE membership.selection_id=%s AND membership.project_id=%s""",
+            (task == "mask_refinement", selection_id, project_id))
         counts = cursor.fetchone()
         cursor.execute(f"""SELECT count(*) AS count FROM (
           SELECT source.import_id
@@ -1532,13 +1586,14 @@ def export_training_dataset(
                 coalesce(history.tag_history,'[]'::jsonb) AS tag_history,
                 coalesce(history.evidence_history,'[]'::jsonb) AS evidence_history,
                 coalesce(lineage.lineage,'{{}}'::jsonb) AS generation_lineage,
-                coalesce(import_candidate.payload_ref,local_candidate.mask_payload_ref) AS candidate_mask_payload_ref,
-                import_candidate.payload_bytes AS candidate_mask_export_bytes,
-                coalesce(import_candidate.encoding,local_candidate.record->>'mask_encoding') AS candidate_mask_encoding,
-                coalesce(import_candidate.encoding,local_candidate.record->>'mask_format') AS candidate_mask_format,
-                coalesce(import_candidate.shape,local_candidate.record->'mask_shape',rois.mask_shape) AS candidate_mask_shape,
-                coalesce(import_candidate.dtype,local_candidate.record->>'mask_dtype',rois.mask_dtype) AS candidate_mask_dtype,
-                coalesce(import_candidate.payload_sha256,local_candidate.mask_payload_ref) AS candidate_mask_sha256
+                coalesce(import_candidate.payload_ref,local_candidate.descriptor->>'payload_ref') AS candidate_mask_payload_ref,
+                coalesce(import_candidate.payload_bytes,
+                         (local_candidate.descriptor->>'payload_byte_count')::bigint) AS candidate_mask_export_bytes,
+                coalesce(import_candidate.encoding,local_candidate.descriptor->>'encoding') AS candidate_mask_encoding,
+                coalesce(import_candidate.encoding,local_candidate.descriptor->>'format') AS candidate_mask_format,
+                coalesce(import_candidate.shape,local_candidate.descriptor->'shape',rois.mask_shape) AS candidate_mask_shape,
+                coalesce(import_candidate.dtype,local_candidate.descriptor->>'dtype',rois.mask_dtype) AS candidate_mask_dtype,
+                coalesce(import_candidate.payload_sha256,local_candidate.descriptor->>'sha256') AS candidate_mask_sha256
                 FROM {repository.schema}.scientific_selection_observations membership
                 JOIN {repository.schema}.versioned_refined_rois rois ON rois.id=membership.observation_id AND rois.project_id=membership.project_id
                 JOIN {repository.schema}.scientific_selections selection_boundary ON selection_boundary.id=membership.selection_id AND selection_boundary.project_id=membership.project_id
@@ -1547,10 +1602,11 @@ def export_training_dataset(
                   ON import_candidate.import_id=import_item.import_id
                  AND import_candidate.project_id=import_item.project_id
                  AND import_candidate.source_asset_id=import_item.source_candidate_mask_asset_id
-                LEFT JOIN {repository.schema}.refinement_generation_inputs local_candidate
-                  ON local_candidate.generation_id=rois.generation_id
-                 AND local_candidate.project_id=rois.project_id
-                 AND local_candidate.candidate_id=rois.input_candidate_id
+                LEFT JOIN LATERAL (
+                  SELECT {repository.schema}.refinement_candidate_mask_descriptor(
+                    rois.project_id, rois.generation_id, rois.input_candidate_id, rois.metadata
+                  ) AS descriptor OFFSET 0
+                ) local_candidate ON true
                 LEFT JOIN LATERAL (SELECT
                   jsonb_agg(frozen.record_snapshot ORDER BY frozen.position) FILTER (WHERE frozen.kind='annotation') AS annotation_history,
                   jsonb_agg(frozen.record_snapshot ORDER BY frozen.position) FILTER (WHERE frozen.kind='review') AS review_history,

@@ -67,6 +67,7 @@ _TABLE_RULES = (
         "processing_recipe_checkpoints",
         "processing_recipe_products",
         "processing_recipe_product_pairs",
+        "processing_recipe_roi_products",
         "processing_run_targets",
         "processing_runs",
         "processing_series",
@@ -390,6 +391,15 @@ _PAYLOAD_RULES = (
     PayloadRule("recipe_products", ("processing_recipe_products",), """
         SELECT item.descriptor->>'payload_ref' AS object_key, NULL::bigint AS declared_bytes
         FROM {schema}.processing_recipe_products item WHERE item.project_id=%s
+    """),
+    PayloadRule("recipe_roi_products", ("processing_recipe_roi_products",), """
+        SELECT ref.object_key, NULL::bigint AS declared_bytes
+        FROM {schema}.processing_recipe_roi_products item
+        CROSS JOIN LATERAL (VALUES
+          (item.image_descriptor->>'payload_ref'),
+          (item.mask_descriptor->>'payload_ref')
+        ) ref(object_key)
+        WHERE item.project_id=%s
     """),
     PayloadRule("finalization_observations", ("project_finalization_observations",), """
         SELECT ref.object_key, NULL::bigint AS declared_bytes

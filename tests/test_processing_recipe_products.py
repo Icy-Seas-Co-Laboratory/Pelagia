@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
+import psycopg
 import pytest
 
 from Pelagia.domain import PipelineStage
@@ -122,7 +123,7 @@ def test_worker_checkpoint_metadata_does_not_hydrate_products(postgres_repo, mon
     assert len(repository.get(created["id"], project_id=project_id)["products"]) == 1
 
 
-def test_shared_image_mask_metadata_is_normalized_without_changing_read_contract(postgres_repo):
+def test_roi_mask_is_owned_by_image_row_without_changing_read_contract(postgres_repo):
     project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
     metadata = {"roi_index": 4, "bbox": [10, 20, 4, 4], "operation_key": "refine.v1"}
     image = _product(
@@ -137,25 +138,153 @@ def test_shared_image_mask_metadata_is_normalized_without_changing_read_contract
     mask["metadata"] = metadata
 
     saved = _publish(postgres_repo, project_id, claimed, binding, products=[image, mask])
+    assert saved["product_count"] == 2
     assert [item["metadata"] for item in saved["products"]] == [metadata, metadata]
+    logical_image, logical_mask = saved["products"]
+    assert logical_image["id"] == uuid5(saved["id"], image["product_key"])
+    assert logical_mask["id"] == uuid5(saved["id"], mask["product_key"])
 
     with postgres_repo.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
-            f"""SELECT product.metadata, product.pair_id, pair.metadata AS pair_metadata
-                FROM {postgres_repo.schema}.processing_recipe_products product
-                JOIN {postgres_repo.schema}.processing_recipe_product_pairs pair
-                  ON pair.id = product.pair_id
-                WHERE product.checkpoint_id = %s ORDER BY product.product_key""",
+            f"""SELECT id, mask_id, metadata, image_descriptor, mask_descriptor
+                FROM {postgres_repo.schema}.processing_recipe_roi_products
+                WHERE checkpoint_id = %s""",
             (saved["id"],),
         )
-        compact_rows = cursor.fetchall()
-    assert len(compact_rows) == 2
-    assert {str(row["pair_id"]) for row in compact_rows} == {str(compact_rows[0]["pair_id"])}
-    assert all(row["metadata"] == {} and row["pair_metadata"] == metadata for row in compact_rows)
+        [row] = cursor.fetchall()
+        assert row == {
+            "id": logical_image["id"],
+            "mask_id": logical_mask["id"],
+            "metadata": metadata,
+            "image_descriptor": image["descriptor"],
+            "mask_descriptor": mask["descriptor"],
+        }
+        for table in ("processing_recipe_products", "processing_recipe_product_pairs"):
+            cursor.execute(
+                f"SELECT count(*) AS count FROM {postgres_repo.schema}.{table} WHERE checkpoint_id = %s",
+                (saved["id"],),
+            )
+            assert cursor.fetchone()["count"] == 0
+
+    repository = ProcessingRecipeProductRepository(postgres_repo)
+    assert repository.get_product(saved["id"], mask["product_key"], project_id=project_id) == logical_mask
+    assert repository.get_product(saved["id"], mask["product_key"], project_id=uuid4()) is None
+    assert repository.list_products(
+        saved["id"], project_id=project_id, after_key=image["product_key"], limit=1,
+    ) == [logical_mask]
+    assert repository.list_products(
+        saved["id"], project_id=project_id, role=mask["role"],
+    ) == [logical_mask]
+    assert postgres_repo.count_frame_payload_references(mask["descriptor"]["payload_ref"]) == 1
+    with postgres_repo.connect() as connection, pytest.raises(psycopg.errors.RaiseException, match="immutable"):
+        connection.execute(
+            f"DELETE FROM {postgres_repo.schema}.processing_recipe_roi_products WHERE id = %s",
+            (row["id"],),
+        )
 
     replay = _publish(postgres_repo, project_id, claimed, binding, products=[image, mask])
     assert replay["publication_fingerprint"] == saved["publication_fingerprint"]
-    assert [item["metadata"] for item in replay["products"]] == [metadata, metadata]
+    assert replay["products"] == saved["products"]
+    summary = _publish(postgres_repo, project_id, claimed, binding, products=[image, mask], include_products=False)
+    assert summary["product_count"] == 2
+
+
+def test_new_recipe_mask_requires_owning_image_and_shared_metadata(postgres_repo):
+    project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
+    image = {**_product(product_key="candidate/1/image"), "role": "candidate_roi_image"}
+    mask = {**_product(product_key="candidate/1/mask"), "role": "candidate_roi_mask", "metadata": {}}
+
+    with pytest.raises(ValueError, match="requires an owning image"):
+        _publish(postgres_repo, project_id, claimed, binding, products=[mask])
+    with pytest.raises(ValueError, match="shared metadata"):
+        _publish(postgres_repo, project_id, claimed, binding, products=[image, mask])
+
+    repository = ProcessingRecipeProductRepository(postgres_repo)
+    assert repository.get_for_job_unit(
+        claimed["id"], f"frame:{binding['frame_id']}", project_id=project_id,
+    ) is None
+
+
+def test_candidate_metadata_is_factored_and_round_trips_exactly(postgres_repo):
+    project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
+    results = {
+        "counts": {"recorded_detection_count": 2, "refined_detection_count": 1},
+        "settings": {"segmentation": {"padding": 50, "mask_augmentation_layers": [{"enabled": False}]}},
+    }
+    products = []
+    for index in (1, 2):
+        bbox = [index, 2, 3, 4]
+        crop = [0, 0, 10, 10]
+        metadata = {
+            "frame_id": binding["frame_id"], "roi_index": index,
+            "bbox": bbox, "crop_bbox": crop, "measurements": {"area": index + 2},
+            "record_metadata": {
+                "object_bbox": bbox,
+                "roi_bbox": crop,
+                "parent_frame_id": binding["frame_id"],
+                "padding": 50,
+                "mask_augmentation_layers": [{"enabled": False}],
+                "stage_counts": {"recorded_detection_count": 2},
+                "candidate_generation_threshold": 80.0,
+                "component_label": index + 10,
+            },
+        }
+        for plane in ("image", "mask"):
+            products.append({
+                **_product(product_key=f"candidate/{index}/{plane}"),
+                "role": f"candidate_roi_{plane}",
+                "metadata": metadata,
+            })
+    saved = _publish(postgres_repo, project_id, claimed, binding, products=products, result_metadata=results)
+    assert saved["result_metadata"]["candidate_metadata_context"] == {"candidate_generation_threshold": 80.0}
+    assert [p["metadata"] for p in saved["products"]] == [p["metadata"] for p in products]
+    with postgres_repo.connect() as connection:
+        rows = connection.execute(
+            f"""SELECT metadata FROM {postgres_repo.schema}.processing_recipe_roi_products
+                WHERE checkpoint_id=%s ORDER BY roi_key""", (saved["id"],),
+        ).fetchall()
+    assert [r["metadata"]["record_metadata"] for r in rows] == [
+        {"component_label": 11}, {"component_label": 12},
+    ]
+    assert all("frame_id" not in r["metadata"] and "roi_index" not in r["metadata"] for r in rows)
+    replay = _publish(postgres_repo, project_id, claimed, binding, products=products, result_metadata=results)
+    assert replay == saved
+
+
+def test_historical_candidate_metadata_compaction_preserves_logical_rows(postgres_repo):
+    project_id, _asset_id, claimed, binding = _claimed_frame_job(postgres_repo)
+    saved = _publish(postgres_repo, project_id, claimed, binding, products=[])
+    schema = postgres_repo.schema
+    pair_id = uuid4()
+    metadata = {
+        "frame_id": binding["frame_id"], "roi_index": 8,
+        "bbox": [1, 2, 3, 4], "crop_bbox": [0, 0, 10, 10],
+        "record_metadata": {"object_bbox": [1, 2, 3, 4], "roi_bbox": [0, 0, 10, 10], "padding": 50},
+    }
+    with postgres_repo.connect() as connection:
+        connection.execute(
+            f"""INSERT INTO {schema}.processing_recipe_product_pairs
+                (id, project_id, checkpoint_id, pair_key, metadata)
+                VALUES (%s,%s,%s,'candidate/8',%s::jsonb)""",
+            (pair_id, project_id, saved["id"], json.dumps(metadata)),
+        )
+        for plane in ("image", "mask"):
+            connection.execute(
+                f"""INSERT INTO {schema}.processing_recipe_products
+                    (id, project_id, checkpoint_id, product_key, role, descriptor, pair_id)
+                    VALUES (%s,%s,%s,%s,%s,'{{}}',%s)""",
+                (uuid4(), project_id, saved["id"], f"candidate/8/{plane}", f"candidate_roi_{plane}", pair_id),
+            )
+        connection.commit()
+    repository = ProcessingRecipeProductRepository(postgres_repo)
+    before = repository.list_products(saved["id"], project_id=project_id)
+    assert repository.compact_candidate_pair_metadata(project_id=uuid4())["compacted"] == 0
+    compacted = repository.compact_candidate_pair_metadata(project_id=project_id, batch_size=1)
+    assert compacted["compacted"] == 1
+    assert compacted["next_key"] == str(pair_id)
+    assert repository.list_products(saved["id"], project_id=project_id) == before
+    assert repository.compact_candidate_pair_metadata(project_id=project_id, after=pair_id)["scanned"] == 0
+    assert repository.compact_candidate_pair_metadata(project_id=project_id)["compacted"] == 0
 
 
 def test_pair_metadata_backfill_is_bounded_and_read_compatible(postgres_repo):

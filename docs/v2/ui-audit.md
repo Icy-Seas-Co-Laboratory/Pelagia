@@ -1,5 +1,17 @@
 # Pelagia v2 UI audit and Review acceptance
 
+## Pelagic Registry standalone workspace — 2026-12-21
+
+| Review and Registry reference | Status | Desktop evidence and open acceptance |
+| --- | --- | --- |
+| ROI gallery, table, inspector, and classification history | Tested foundation | Browser scenario uses a real SQLite dataset, thumbnail and inspector proxies, keyboard selection, and a new working-file export. Full image viewer, physical calibration controls, and mask editing remain open. |
+| Project setup and training set import | Implemented | Project creation, managed SQLite copies, and image-folder preview use native dialog commands. Folder-library mapping and native platform acceptance extend beyond the initial coverage. |
+| Taxonomy, shortcuts, descriptors, and evidence | Incomplete | Dataset label filtering, bundled Pelagia Core mappings, digit shortcuts, review, typed descriptor entry, and a model evidence inspector are present. Descriptor vocabulary suggestions, evidence parity, and named saved views remain open. |
+| Collection organization and cross-dataset comparison | Incomplete | Managed datasets are selectable within a project. Multi-collection membership, cross-file transfers, and intersection views remain open. |
+
+The [browser acceptance scenario](../../apps/pelagic-registry/tests/workspace.browser.mjs)
+uses the actual Python service and a test adapter for the native dialogs and IPC.
+
 ## Status backlog and throughput — 2026-12-18
 
 Status shows queued job records, selected asset entries awaiting planning,

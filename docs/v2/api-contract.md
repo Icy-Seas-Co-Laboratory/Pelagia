@@ -617,6 +617,11 @@ Read APIs are project-authorized:
   decoded through typed scientific array I/O and represented as PNG, without
   silently coercing unsupported scientific dtypes.
 
+Candidate and refined ROI masks are owned by their image rows. The product API
+still exposes logical `/image` and `/mask` keys and stable product UUIDs with
+separate descriptors. The checkpoint product count includes both. Historical
+checkpoints may also carry the nullable `pair_id` for shared metadata.
+
 `AssetSummary.media` exposes whitelisted recorded dimensions, frame count/rate,
 scan rate in Hz, color mode, duration in seconds, SHA-256 and acquisition facts.
 Unknown values remain null; large/sensitive raw registration metadata is not

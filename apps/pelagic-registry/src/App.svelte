@@ -1,0 +1,470 @@
+<script lang="ts">
+  import { invoke } from '@tauri-apps/api/core';
+
+  type JsonRecord = Record<string, unknown>;
+  type Item = {
+    item_id: string;
+    label?: string | null;
+    label_status?: string | null;
+    review?: string | null;
+    annotation_id?: string | null;
+    source?: string | null;
+    image_url?: string | null;
+    width?: number | null;
+    height?: number | null;
+    target_descriptors?: string[];
+    image_descriptors?: string[];
+  };
+
+  let mode = $state<'gallery' | 'table'>('gallery');
+  let theme = $state<'light' | 'dark'>(localStorage.getItem('pelagic-registry.theme') === 'light' ? 'light' : 'dark');
+  let dataset = $state<JsonRecord | null>(null);
+  let datasetPath = $state<string | null>(null);
+  let project = $state<JsonRecord | null>(null);
+  let projectPath = $state<string | null>(null);
+  let labels = $state<JsonRecord[]>([]);
+  let coreVocabulary = $state<JsonRecord | null>(null);
+  let items = $state<Item[]>([]);
+  let selected = $state(new Set<string>());
+  let focusedId = $state<string | null>(null);
+  let detail = $state<JsonRecord | null>(null);
+  let search = $state('');
+  let error = $state<string | null>(null);
+  let notice = $state('Open an Oracle Builder SQLite dataset to begin curation.');
+  let busy = $state(false);
+  let metadataOpen = $state(false);
+  let historyOpen = $state(false);
+  let annotation = $state('');
+  let annotator = $state('');
+  let metadataDocumentsText = $state('');
+  let metadataName = $state('');
+  let metadataTitle = $state('');
+  let metadataDescription = $state('');
+  let metadataVersion = $state('');
+  let selectedCollection = $state('All items');
+  let targetDescriptor = $state('');
+  let imageDescriptor = $state('');
+  let newLabel = $state('');
+  let newLabelConcept = $state('');
+  let projectOpen = $state(false);
+  let projectMode = $state<'create' | 'open'>('create');
+  let projectName = $state('');
+  let projectShortname = $state('');
+  let projectDescription = $state('');
+  let focusRequest = 0;
+  let itemOffset = $state(0);
+  let itemTotal = $state(0);
+  let labelFilter = $state<string | null>(null);
+  let shortcutLabelIds = $state<Record<string, string>>({});
+  let folderImport = $state<JsonRecord | null>(null);
+  let folderImportOpen = $state(false);
+  let folderImportName = $state('');
+  const thumbnailLoading = new Set<string>();
+
+  const displayedItems = $derived(items.filter((item) => {
+    const haystack = [item.item_id, item.label, item.source, ...(item.target_descriptors ?? []), ...(item.image_descriptors ?? [])]
+      .filter(Boolean).join(' ').toLowerCase();
+    return haystack.includes(search.trim().toLowerCase()) && (!labelFilter || item.label === labelFilter);
+  }));
+  const focused = $derived(items.find((item) => item.item_id === focusedId) ?? null);
+  const datasetName = $derived(String(dataset?.name ?? dataset?.title ?? dataset?.dataset_id ?? 'No dataset open'));
+  const writeBlocked = $derived(dataset?.editable === false || Boolean(dataset?.pelagia_preserved));
+  const projectDatasets = $derived(Array.isArray(project?.datasets) ? project.datasets as JsonRecord[] : []);
+  const coreNodes = $derived(Array.isArray((coreVocabulary?.taxonomy as JsonRecord | undefined)?.nodes) ? ((coreVocabulary?.taxonomy as JsonRecord).nodes as JsonRecord[]) : []);
+  const modelEvidence = $derived(Array.isArray(detail?.model_evidence) ? detail.model_evidence as JsonRecord[] : []);
+
+  $effect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('pelagic-registry.theme', theme); });
+  $effect(() => { try { shortcutLabelIds = JSON.parse(localStorage.getItem('pelagic-registry.shortcuts') || '{}') as Record<string, string>; } catch { shortcutLabelIds = {}; } });
+
+  async function call(method: string, params: JsonRecord = {}): Promise<JsonRecord> {
+    return invoke<JsonRecord>('registry_call', { request: { method, params } });
+  }
+
+  function stringAt(value: unknown, ...keys: string[]): string | null {
+    if (!value || typeof value !== 'object') return null;
+    const record = value as JsonRecord;
+    for (const key of keys) if (typeof record[key] === 'string') return record[key] as string;
+    return null;
+  }
+
+  function asItems(value: unknown): Item[] {
+    const rows = Array.isArray(value) ? value : (value as JsonRecord)?.items;
+    if (!Array.isArray(rows)) return [];
+    return rows.map((row): Item => {
+      const record = row as JsonRecord;
+      return {
+        item_id: String(record.item_id ?? record.id ?? ''),
+        label: stringAt(record, 'label', 'label_name', 'current_label'),
+        label_status: stringAt(record, 'label_status', 'annotation_status'),
+        review: stringAt(record, 'review', 'review_decision'),
+        source: stringAt(record, 'source', 'source_key', 'original_filename'),
+        annotation_id: stringAt(record, 'annotation_id'),
+        image_url: stringAt(record, 'image_url', 'thumbnail_url', 'preview_url', 'preview_data_url'),
+        width: typeof record.width === 'number' ? record.width : null,
+        height: typeof record.height === 'number' ? record.height : null,
+        target_descriptors: Array.isArray(record.target_descriptors) ? record.target_descriptors.map(String) : [],
+        image_descriptors: Array.isArray(record.image_descriptors) ? record.image_descriptors.map(String) : [],
+      };
+    }).filter((item) => item.item_id);
+  }
+
+  async function openDataset(): Promise<void> {
+    busy = true; error = null;
+    try {
+      const selectionResult = await invoke<JsonRecord>('pick_dataset_file');
+      const path = String(selectionResult?.path ?? '');
+      if (!path) return;
+      await loadDataset(path);
+    } catch (reason) { error = errorMessage(reason); }
+    finally { busy = false; }
+  }
+
+  async function loadDataset(path: string): Promise<void> {
+      datasetPath = path;
+      const opened = await call('inspect_dataset', { path });
+      dataset = (opened.dataset as JsonRecord | undefined) ?? opened;
+      const labelResult = await call('list_labels', { path });
+      labels = Array.isArray(labelResult.labels) ? labelResult.labels as JsonRecord[] : [];
+      try { coreVocabulary = await call('list_core_vocabulary'); } catch { coreVocabulary = null; }
+      await loadItems(true);
+      focusedId = items[0]?.item_id ?? null;
+      selected = new Set();
+      detail = null;
+      notice = `${items.length.toLocaleString()} ROI${items.length === 1 ? '' : 's'} ready for review.`;
+      if (focusedId) await focus(focusedId);
+  }
+
+  async function manageProject(mode: 'create' | 'open'): Promise<void> {
+    busy = true; error = null;
+    try {
+      const selectedDirectory = await invoke<JsonRecord>('pick_directory');
+      const path = String(selectedDirectory?.path ?? '');
+      if (!path) return;
+      const result = mode === 'create'
+        ? await call('create_project', { path, name: projectName.trim(), shortname: projectShortname.trim(), description: projectDescription.trim() || null })
+        : await call('open_project', { path });
+      const openedProject = (result.project as JsonRecord | undefined) ?? result;
+      project = openedProject;
+      projectPath = String(openedProject.path ?? path);
+      projectOpen = false;
+      notice = `Opened project ${String(openedProject.name ?? openedProject.shortname ?? '')}.`;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function importDataset(): Promise<void> {
+    if (!projectPath) { projectMode = 'create'; projectOpen = true; return; }
+    busy = true; error = null;
+    try {
+      const selectionResult = await invoke<JsonRecord>('pick_dataset_file');
+      const sourcePath = String(selectionResult?.path ?? '');
+      if (!sourcePath) return;
+      const result = await call('import_dataset', { project_path: projectPath, source_path: sourcePath, managed: true });
+      project = result.project as JsonRecord;
+      const imported = result.dataset as JsonRecord;
+      dataset = imported;
+      datasetPath = String(imported.path ?? '');
+      if (!datasetPath) throw new Error('The imported dataset did not return a managed path.');
+      const labelResult = await call('list_labels', { path: datasetPath });
+      labels = Array.isArray(labelResult.labels) ? labelResult.labels as JsonRecord[] : [];
+      await loadItems(true);
+      focusedId = items[0]?.item_id ?? null; selected = new Set(); detail = null;
+      notice = `Imported a managed SQLite working copy with ${items.length.toLocaleString()} ROI${items.length === 1 ? '' : 's'}.`;
+      if (focusedId) await focus(focusedId);
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function previewFolderImport(): Promise<void> {
+    if (!projectPath) { projectMode = 'create'; projectOpen = true; return; }
+    busy = true; error = null;
+    try {
+      const selectedDirectory = await invoke<JsonRecord>('pick_directory');
+      const sourcePath = String(selectedDirectory?.path ?? '');
+      if (!sourcePath) return;
+      const preview = await call('preview_folder_import', { source_path: sourcePath, mode: 'auto' });
+      folderImport = preview;
+      folderImportName = String(preview.name ?? 'Imported folder');
+      folderImportOpen = true;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function importFolder(): Promise<void> {
+    if (!folderImport || !projectPath) return;
+    busy = true; error = null;
+    try {
+      const result = await call('import_folder', { project_path: projectPath, source_path: folderImport.source_path, mode: folderImport.mode, preview_token: folderImport.preview_token, name: folderImportName.trim() || undefined, duplicate_policy: 'error', actor: annotator.trim() || 'local curator' });
+      folderImportOpen = false;
+      project = result.project as JsonRecord;
+      const imported = result.dataset as JsonRecord;
+      const path = String(imported.path ?? '');
+      if (!path) throw new Error('The imported folder did not return a managed dataset path.');
+      await loadDataset(path);
+      notice = `Imported ${Number(folderImport.image_count ?? 0).toLocaleString()} images into a managed working copy.`;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function focus(itemId: string): Promise<void> {
+    focusedId = itemId;
+    const requestedPath = datasetPath;
+    const request = ++focusRequest;
+    if (!requestedPath) return;
+    try {
+      const result = await call('item_detail', { path: requestedPath, item_id: itemId });
+      if (request !== focusRequest || requestedPath !== datasetPath || focusedId !== itemId) return;
+      detail = (result.item as JsonRecord | undefined) ?? result;
+      const preview = stringAt(detail, 'preview_data_url');
+      const annotationId = stringAt(detail, 'annotation_id');
+      if (preview || annotationId) items = items.map((item) => item.item_id === itemId ? { ...item, image_url: preview ?? item.image_url, annotation_id: annotationId ?? item.annotation_id } : item);
+    } catch (reason) { error = errorMessage(reason); }
+  }
+
+  async function loadItems(reset: boolean): Promise<void> {
+    if (!datasetPath) return;
+    const offset = reset ? 0 : itemOffset;
+    const result = await call('browse_items', { path: datasetPath, query: search.trim() || null, limit: 500, offset });
+    const next = asItems(result);
+    items = reset ? next : [...items, ...next.filter((item) => !items.some((existing) => existing.item_id === item.item_id))];
+    itemOffset = offset + next.length;
+    itemTotal = typeof result.total === 'number' ? result.total : items.length;
+  }
+
+  async function loadMore(): Promise<void> {
+    busy = true; error = null;
+    try { await loadItems(false); } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function openCatalogDataset(entry: JsonRecord): Promise<void> {
+    const path = String(entry.path ?? '');
+    if (!path) return;
+    busy = true; error = null;
+    try { await loadDataset(path); } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  function thumbnail(node: HTMLElement, itemId: string): { destroy(): void } {
+    const observer = new IntersectionObserver(async ([entry]) => {
+      if (!entry?.isIntersecting || !datasetPath || thumbnailLoading.has(itemId) || items.find((item) => item.item_id === itemId)?.image_url) return;
+      thumbnailLoading.add(itemId);
+      const requestedPath = datasetPath;
+      try {
+        const result = await call('item_preview', { path: requestedPath, item_id: itemId, max_edge: 240 });
+        const preview = stringAt(result, 'preview_data_url');
+        if (preview && requestedPath === datasetPath) items = items.map((item) => item.item_id === itemId ? { ...item, image_url: preview } : item);
+      } catch { /* A single unavailable preview must not affect the gallery. */ }
+      finally { thumbnailLoading.delete(itemId); observer.disconnect(); }
+    }, { rootMargin: '240px' });
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+
+  function toggle(itemId: string, range = false): void {
+    const next = new Set(selected);
+    if (range && focusedId) {
+      const start = displayedItems.findIndex((item) => item.item_id === focusedId);
+      const end = displayedItems.findIndex((item) => item.item_id === itemId);
+      for (const item of displayedItems.slice(Math.min(start, end), Math.max(start, end) + 1)) next.add(item.item_id);
+    } else if (next.has(itemId)) next.delete(itemId); else next.add(itemId);
+    selected = next;
+  }
+
+  function setShortcut(digit: string, labelId: string): void {
+    shortcutLabelIds = { ...shortcutLabelIds, [digit]: labelId };
+    localStorage.setItem('pelagic-registry.shortcuts', JSON.stringify(shortcutLabelIds));
+  }
+
+  async function saveAnnotation(labelName = annotation): Promise<void> {
+    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
+    if (!labelName.trim() || !ids.length) return;
+    busy = true; error = null;
+    try {
+      const selectedLabel = labels.find((label) => String(label.name) === labelName.trim());
+      if (!selectedLabel?.label_id || !datasetPath) throw new Error('Choose a dataset classification from the loaded vocabulary.');
+      await call('assign_classification', { path: datasetPath, item_ids: ids, label_id: selectedLabel.label_id, actor: annotator.trim() || null, expected_fingerprint: dataset?.fingerprint });
+      notice = `Saved label for ${ids.length} ROI${ids.length === 1 ? '' : 's'}.`;
+      await refresh();
+    } catch (reason) { error = errorMessage(reason); }
+    finally { busy = false; }
+  }
+
+  async function review(decision: string): Promise<void> {
+    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
+    if (!ids.length) return;
+    if (decision === 'verified' && ids.some((id) => items.find((item) => item.item_id === id)?.label_status === 'candidate')) {
+      error = 'Accept or assign a candidate folder label before verification.';
+      return;
+    }
+    busy = true; error = null;
+    try {
+      if (!datasetPath) throw new Error('Open a dataset first.');
+      const annotationIds = ids.map((id) => items.find((item) => item.item_id === id)?.annotation_id).filter((id): id is string => typeof id === 'string');
+      if (!annotationIds.length) throw new Error('Assign a classification before recording its review.');
+      await call('review_classification', { path: datasetPath, annotation_ids: annotationIds, decision, reviewer: annotator.trim() || 'local curator', expected_fingerprint: dataset?.fingerprint });
+      notice = `Marked ${ids.length} ROI${ids.length === 1 ? '' : 's'} ${decision.replace('_', ' ')}.`; await refresh();
+    }
+    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function undoAnnotation(): Promise<void> {
+    if (!focused?.annotation_id || !datasetPath) return;
+    busy = true; error = null;
+    try {
+      await call('undo_classification', { path: datasetPath, annotation_id: focused.annotation_id, actor: annotator.trim() || 'local curator', expected_fingerprint: dataset?.fingerprint });
+      notice = 'Restored the prior classification as a new annotation revision.';
+      await refresh();
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function createLabel(): Promise<void> {
+    if (!datasetPath || !newLabel.trim()) return;
+    busy = true; error = null;
+    try {
+      await call('create_label', { path: datasetPath, name: newLabel.trim(), actor: annotator.trim() || 'local curator', concept_node_id: newLabelConcept || undefined, relationship: newLabelConcept ? 'exact' : undefined, expected_fingerprint: dataset?.fingerprint });
+      newLabel = ''; newLabelConcept = '';
+      const [inspected, result] = await Promise.all([call('inspect_dataset', { path: datasetPath }), call('list_labels', { path: datasetPath })]);
+      dataset = (inspected.dataset as JsonRecord | undefined) ?? inspected;
+      labels = Array.isArray(result.labels) ? result.labels as JsonRecord[] : [];
+      notice = 'Created a dataset label.';
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function assignDescriptor(scope: 'target' | 'image'): Promise<void> {
+    const name = (scope === 'target' ? targetDescriptor : imageDescriptor).trim();
+    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
+    if (!name || !ids.length || !datasetPath) return;
+    busy = true; error = null;
+    try {
+      await call('assign_descriptor', { path: datasetPath, item_ids: ids, scope, name, assigned: true, actor: annotator.trim() || 'local curator', expected_fingerprint: dataset?.fingerprint });
+      if (scope === 'target') targetDescriptor = ''; else imageDescriptor = '';
+      notice = `Assigned ${scope} descriptor to ${ids.length} ROI${ids.length === 1 ? '' : 's'}.`;
+      await refresh();
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function refresh(): Promise<void> {
+    if (!datasetPath) return;
+    const inspected = await call('inspect_dataset', { path: datasetPath });
+    dataset = (inspected.dataset as JsonRecord | undefined) ?? inspected;
+    await loadItems(true);
+    if (focusedId) await focus(focusedId);
+  }
+
+  async function showMetadata(): Promise<void> {
+    if (!datasetPath) return;
+    busy = true; error = null;
+    try {
+      const result = await call('metadata_history', { path: datasetPath });
+      const metadataDataset = (result.dataset && typeof result.dataset === 'object' ? result.dataset : dataset) as JsonRecord;
+      metadataName = String(metadataDataset?.name ?? '');
+      metadataTitle = String(metadataDataset?.title ?? '');
+      metadataDescription = String(metadataDataset?.description ?? '');
+      metadataVersion = String(metadataDataset?.version ?? '');
+      metadataDocumentsText = JSON.stringify({ documents: result.documents ?? [], events: result.events ?? [] }, null, 2);
+      metadataOpen = true;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function saveMetadata(): Promise<void> {
+    if (!datasetPath) return;
+    busy = true; error = null;
+    try {
+      await call('update_metadata', {
+        path: datasetPath,
+        dataset: {
+          name: metadataName.trim() || undefined,
+          title: metadataTitle.trim() || undefined,
+          description: metadataDescription.trim() || undefined,
+          version: metadataVersion.trim() || undefined,
+        },
+        actor: annotator.trim() || 'local curator',
+        expected_fingerprint: dataset?.fingerprint,
+      });
+      metadataOpen = false;
+      notice = 'Saved dataset metadata with a provenance event.';
+      await refresh();
+    } catch (reason) { error = `Metadata was not saved. ${errorMessage(reason)}`; } finally { busy = false; }
+  }
+
+  async function exportDataset(): Promise<void> {
+    busy = true; error = null;
+    try {
+      if (!datasetPath) throw new Error('Open a dataset first.');
+      const destination = await invoke<JsonRecord>('save_export_file', { suggestedName: `${String(dataset?.name ?? 'pelagic-registry')}.sqlite` });
+      const result = await call('export_preservation', { path: datasetPath, destination: destination.path });
+      notice = `Exported ${String(result.path ?? destination.path ?? 'dataset')}.`;
+    }
+    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function showHistory(): Promise<void> {
+    if (!focusedId || !datasetPath) return;
+    busy = true; error = null;
+    try { const result = await call('item_detail', { path: datasetPath, item_id: focusedId }); detail = { ...(detail ?? {}), ...result }; historyOpen = true; }
+    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  function errorMessage(reason: unknown): string { return reason instanceof Error ? reason.message : String(reason); }
+</script>
+
+<svelte:head><meta name="theme-color" content={theme === 'dark' ? '#11191d' : '#eff5f5'} /></svelte:head>
+<svelte:window onkeydown={(event) => {
+  if (event.defaultPrevented) return;
+  const target = event.target as HTMLElement;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return;
+  if (event.key === ' ') { if (focusedId) { event.preventDefault(); toggle(focusedId); } }
+  if (event.key.toLowerCase() === 'v') { event.preventDefault(); review('verified'); }
+  if (event.key.toLowerCase() === 'f') { event.preventDefault(); review('needs_review'); }
+  if (/^[0-9]$/.test(event.key)) { const labelId = shortcutLabelIds[event.key]; const label = labels.find((candidate) => String(candidate.label_id) === labelId); if (label) { event.preventDefault(); saveAnnotation(String(label.name)); } }
+}} />
+
+<main class="app-shell" aria-busy={busy}>
+  <header class="topbar">
+    <div class="brand"><span aria-hidden="true">◒</span><strong>Pelagic Registry</strong><small>local training-set curation</small></div>
+    <div class="dataset-name" title={datasetName}>{datasetName}</div>
+    <div class="top-actions">
+      <button onclick={() => { projectMode = 'open'; projectOpen = true; }} disabled={busy}>Open project</button>
+      <button onclick={() => { projectMode = 'create'; projectOpen = true; }} disabled={busy}>New project</button>
+      <button onclick={importDataset} disabled={busy}>Import as collection</button>
+      <button onclick={previewFolderImport} disabled={busy}>Import folder</button>
+      <button onclick={openDataset} disabled={busy}>Open dataset</button>
+      <button onclick={exportDataset} disabled={busy || !dataset}>Export SQLite</button>
+      <button class="icon-button" aria-label="Toggle theme" onclick={() => theme = theme === 'dark' ? 'light' : 'dark'}>{theme === 'dark' ? '☀' : '◐'}</button>
+    </div>
+  </header>
+
+  {#if error || writeBlocked}<div class="messages">{#if error}<div class="message error" role="alert">{error}<button onclick={() => error = null} aria-label="Dismiss">×</button></div>{/if}{#if writeBlocked}<div class="message warning">This dataset has preservation data that requires the shared Pelagia reconciliation path. Inspection and export remain available.</div>{/if}</div>{/if}
+
+  <section class="workspace">
+    <aside class="left-rail" aria-label="Dataset navigation">
+      <section><h2>Collections</h2><button class:active={selectedCollection === 'All items'} onclick={() => { selectedCollection = 'All items'; refresh(); }}>All items <span>{items.length}</span></button>{#if project}<p>{String(project.name ?? project.shortname ?? 'Project')}</p>{#each projectDatasets as entry (String(entry.dataset_id ?? entry.path))}<button class:active={String(entry.path) === datasetPath} onclick={() => openCatalogDataset(entry)}>{String(entry.name ?? entry.dataset_id ?? 'Dataset')}<small>{entry.managed === true ? 'managed' : 'reference'}</small></button>{/each}{/if}</section>
+      <section><h2>Taxonomy</h2><input aria-label="Search items" bind:value={search} placeholder="Search labels, descriptors…" /><button class:active={!labelFilter} onclick={() => labelFilter = null}>All classifications <span>{displayedItems.length}</span></button>{#each labels as label (String(label.label_id))}<button class:active={labelFilter === String(label.name)} onclick={() => labelFilter = labelFilter === String(label.name) ? null : String(label.name)}>{String(label.name)} </button>{:else}<p>Open a dataset to load its classifications.</p>{/each}{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each coreNodes as node (String(node.id))}<option value={String(node.id)}>{String(node.display_name ?? node.name ?? node.id)}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
+      <section class="rail-bottom"><h2>Dataset</h2><button onclick={showMetadata} disabled={!dataset}>Metadata and provenance</button><button onclick={showHistory} disabled={!focusedId}>Focused history</button></section>
+    </aside>
+
+    <section class="result-pane" aria-label="ROI browser">
+      <header class="result-tools"><div><strong>{displayedItems.length.toLocaleString()} ROIs</strong>{#if selected.size}<span class="selection-count">{selected.size} selected</span>{/if}</div><div class="view-switch" aria-label="View"><button class:active={mode === 'gallery'} onclick={() => mode = 'gallery'}>Gallery</button><button class:active={mode === 'table'} onclick={() => mode = 'table'}>Table</button></div></header>
+      {#if !dataset}<div class="empty-state"><h1>Ready to curate</h1><p>{notice}</p><button class="primary" onclick={openDataset} disabled={busy}>Choose a SQLite dataset</button></div>
+      {:else if mode === 'gallery'}<div class="gallery">{#each displayedItems as item (item.item_id)}
+        <button use:thumbnail={item.item_id} class:focused={item.item_id === focusedId} class:selected={selected.has(item.item_id)} class="roi-tile" aria-pressed={selected.has(item.item_id)} onclick={(event) => { focus(item.item_id); if (event.detail === 2 || event.shiftKey) toggle(item.item_id, event.shiftKey); }} onkeydown={(event) => { if (event.key === ' ') { event.preventDefault(); toggle(item.item_id); } if (event.key === 'Enter') focus(item.item_id); }}>
+          <div class="thumbnail">{#if item.image_url}<img src={item.image_url} alt={`ROI ${item.item_id}`} />{:else}<span>ROI</span>{/if}</div>
+          <div class="tile-meta"><strong>{item.label ?? 'Unlabeled'}</strong><small>{item.source ?? item.item_id}</small><div>{#if item.label_status === 'candidate'}<span class="badge candidate">Candidate label</span>{/if}{#if item.review}<span class="badge">{item.review}</span>{/if}{#each item.target_descriptors ?? [] as descriptor}<span class="tag">{descriptor}</span>{/each}</div></div>
+        </button>{/each}</div>
+      {:else}<div class="table-wrap"><table><thead><tr><th>ROI</th><th>Human label</th><th>Review</th><th>Source</th><th>Descriptors</th></tr></thead><tbody>{#each displayedItems as item (item.item_id)}<tr class:focused={item.item_id === focusedId} class:selected={selected.has(item.item_id)} tabindex="0" onclick={(event) => { focus(item.item_id); if (event.shiftKey) toggle(item.item_id, true); }} onkeydown={(event) => { if (event.key === ' ') { event.preventDefault(); toggle(item.item_id); } }}><td><button onclick={() => toggle(item.item_id)} aria-label={`Select ${item.item_id}`}>{selected.has(item.item_id) ? '✓' : '○'}</button></td><td>{item.label ?? 'Unlabeled'}</td><td>{item.review ?? 'Unreviewed'}</td><td>{item.source ?? item.item_id}</td><td>{[...(item.target_descriptors ?? []), ...(item.image_descriptors ?? [])].join(', ') || '—'}</td></tr>{/each}</tbody></table></div>{/if}
+      {#if itemOffset < itemTotal}<div class="load-more"><button onclick={loadMore} disabled={busy}>Load more ROIs</button><small>{itemOffset.toLocaleString()} of {itemTotal.toLocaleString()} loaded</small></div>{/if}
+    </section>
+
+    <aside class="inspector" aria-label="Focused ROI inspector">
+      {#if focused}<div class="inspector-heading"><small>Focused ROI</small><h1>{focused.label ?? 'Unlabeled'}</h1><code>{focused.item_id}</code></div><div class="focus-preview">{#if focused.image_url}<img src={focused.image_url} alt={`Focused ROI ${focused.item_id}`} />{:else}<span>Preview unavailable</span>{/if}</div>
+      <section><h2>Annotate</h2>{#if focused.label_status === 'candidate'}<p class="candidate-callout">Folder-import candidate. Choose its classification and use Accept / assign label before verification.</p>{/if}<label>Classification<input bind:value={annotation} list="dataset-labels" placeholder="Choose a dataset label" disabled={writeBlocked} /><datalist id="dataset-labels">{#each labels as label}<option value={String(label.name)}></option>{/each}</datalist></label><label>Actor<input bind:value={annotator} placeholder="Your name" disabled={writeBlocked} /></label><button class="primary" onclick={() => saveAnnotation()} disabled={busy || writeBlocked || !annotation.trim()}>Accept / assign label</button></section>
+      <section><h2>Review</h2><div class="button-row"><button onclick={() => review('verified')} disabled={busy || writeBlocked || focused.label_status === 'candidate'}>Verify <kbd>V</kbd></button><button onclick={() => review('needs_review')} disabled={busy || writeBlocked}>Flag <kbd>F</kbd></button><button onclick={undoAnnotation} disabled={busy || writeBlocked || !focused.annotation_id}>Undo label</button></div><details><summary>Label shortcuts</summary><div class="shortcut-grid">{#each ['0','1','2','3','4','5','6','7','8','9'] as digit}<label><kbd>{digit}</kbd><select value={shortcutLabelIds[digit] ?? ''} onchange={(event) => setShortcut(digit, (event.currentTarget as HTMLSelectElement).value)}><option value="">Unassigned</option>{#each labels as label}<option value={String(label.label_id)}>{String(label.name)}</option>{/each}</select></label>{/each}</div></details></section>
+      <section><h2>Descriptors</h2><p class="chip-row">{#each [...(focused.target_descriptors ?? []), ...(focused.image_descriptors ?? [])] as tag}<span class="tag">{tag}</span>{:else}<span class="muted">No descriptors</span>{/each}</p><label>Target descriptor<input bind:value={targetDescriptor} placeholder="e.g. damaged" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('target'); } }} /></label><label>Image descriptor<input bind:value={imageDescriptor} placeholder="e.g. blurry" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('image'); } }} /></label></section>
+      <section><h2>Model evidence</h2>{#each modelEvidence as evidence (String(evidence.model_artifact_id ?? evidence.created_at ?? evidence.prediction_name))}<div class="evidence-row"><strong>{String(evidence.prediction_name ?? 'No prediction')}</strong>{#if typeof evidence.prediction_confidence === 'number'}<span>{Math.round(evidence.prediction_confidence * 100)}%</span>{/if}<small>{String(evidence.model_name ?? 'Unknown model')} · {String(evidence.run_status ?? 'unknown status')}</small><details><summary>Model provenance</summary><dl><dt>Artifact</dt><dd>{String(evidence.model_artifact_id ?? 'Unknown')}</dd><dt>Recorded</dt><dd>{String(evidence.created_at ?? 'Unknown')}</dd></dl></details></div>{:else}<p class="muted">No model evidence.</p>{/each}</section>
+      <section><h2>Provenance</h2><dl><dt>Source</dt><dd>{focused.source ?? 'Unknown'}</dd><dt>Label</dt><dd>{focused.label_status ?? 'None'}</dd><dt>Review</dt><dd>{focused.review ?? 'Unreviewed'}</dd></dl><button onclick={showHistory}>View history</button></section>
+      {:else}<div class="empty-inspector">Select an ROI to inspect its imagery, curation state, provenance, and history.</div>{/if}
+    </aside>
+  </section>
+
+  <footer><span>{busy ? 'Working…' : notice}</span><span>{dataset ? 'SQLite working copy' : 'No file open'}</span></footer>
+</main>
+
+{#if projectOpen}<div class="modal-backdrop"><div class="modal project-modal" role="dialog" aria-modal="true" aria-labelledby="project-title"><header><h1 id="project-title">{projectMode === 'create' ? 'Create project' : 'Open project'}</h1><button onclick={() => projectOpen = false}>×</button></header>{#if projectMode === 'create'}<div class="form-fields"><label>Name<input bind:value={projectName} placeholder="Gulf of Alaska 2026" /></label><label>Shortname<input bind:value={projectShortname} placeholder="goa-2026" /></label><label>Description<textarea bind:value={projectDescription} placeholder="Self-contained curation workspace"></textarea></label></div><p>Select an empty directory for the project workspace.</p>{:else}<p>Select an existing Pelagic Registry project directory.</p>{/if}<footer><button onclick={() => projectOpen = false}>Cancel</button><button class="primary" onclick={() => manageProject(projectMode)} disabled={busy || (projectMode === 'create' && (!projectName.trim() || !projectShortname.trim()))}>{projectMode === 'create' ? 'Choose workspace' : 'Choose project'}</button></footer></div></div>{/if}
+{#if folderImportOpen && folderImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-import-title"><header><h1 id="folder-import-title">Import folder preview</h1><button onclick={() => folderImportOpen = false}>×</button></header><div class="form-fields"><label>Dataset name<input bind:value={folderImportName} /></label><p>{Number(folderImport.image_count ?? 0).toLocaleString()} images found. Mode {String(folderImport.mode ?? 'auto')}.</p>{#if Array.isArray(folderImport.classes) && folderImport.classes.length}<p>Classes {folderImport.classes.map(String).join(', ')}</p>{/if}{#if Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length}<p class="warning-text">{folderImport.duplicate_groups.length} duplicate image groups must be resolved before the default import can proceed.</p>{/if}{#if Array.isArray(folderImport.errors) && folderImport.errors.length}<pre>{folderImport.errors.map(String).join('\n')}</pre>{/if}</div><footer><button onclick={() => folderImportOpen = false}>Cancel</button><button class="primary" onclick={importFolder} disabled={busy || (Array.isArray(folderImport.errors) && folderImport.errors.length > 0) || (Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length > 0)}>Create managed dataset</button></footer></div></div>{/if}
+{#if metadataOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="metadata-title"><header><h1 id="metadata-title">Dataset metadata</h1><button onclick={() => metadataOpen = false}>×</button></header><div class="form-fields"><label>Name<input bind:value={metadataName} disabled={writeBlocked} /></label><label>Title<input bind:value={metadataTitle} disabled={writeBlocked} /></label><label>Description<textarea bind:value={metadataDescription} disabled={writeBlocked}></textarea></label><label>Version<input bind:value={metadataVersion} disabled={writeBlocked} /></label><details><summary>Raw source documents and event history</summary><pre>{metadataDocumentsText}</pre></details></div><footer><button onclick={() => metadataOpen = false}>Cancel</button><button class="primary" onclick={saveMetadata} disabled={busy || writeBlocked}>Save metadata</button></footer></div></div>{/if}
+{#if historyOpen}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="history-title"><header><h1 id="history-title">ROI history</h1><button onclick={() => historyOpen = false}>×</button></header><pre>{JSON.stringify(detail?.history ?? [], null, 2)}</pre><footer><button onclick={() => historyOpen = false}>Close</button></footer></div></div>{/if}

@@ -1,0 +1,174 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Serialize};
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex},
+};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::{DialogExt, FilePath};
+
+struct ServiceProcess {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+#[derive(Clone)]
+struct AccessGrant {
+    path: PathBuf,
+    descendants: bool,
+}
+
+#[derive(Serialize)]
+struct SelectedPath {
+    path: String,
+}
+
+#[derive(Default)]
+struct RegistryState {
+    service: Mutex<Option<ServiceProcess>>,
+    permitted_paths: Mutex<Vec<AccessGrant>>,
+}
+
+impl RegistryState {
+    fn permit_existing(&self, path: PathBuf, descendants: bool) -> Result<String, String> {
+        let path = path.canonicalize().map_err(|_| "Could not resolve the selected path.".to_string())?;
+        self.permitted_paths.lock().map_err(|_| "Registry state is unavailable.".to_string())?.push(AccessGrant { path: path.clone(), descendants });
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    fn permit_new_file(&self, path: PathBuf) -> Result<String, String> {
+        let parent = path.parent().ok_or("The selected location has no parent directory.")?.canonicalize().map_err(|_| "Could not resolve the selected location.")?;
+        let path = parent.join(path.file_name().ok_or("The selected location has no filename.")?);
+        self.permitted_paths.lock().map_err(|_| "Registry state is unavailable.".to_string())?.push(AccessGrant { path: path.clone(), descendants: false });
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    fn permits(&self, path: &Path) -> Result<bool, String> {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let permitted = self.permitted_paths.lock().map_err(|_| "Registry state is unavailable.".to_string())?;
+        Ok(permitted.iter().any(|grant| canonical == grant.path || (grant.descendants && canonical.starts_with(&grant.path))))
+    }
+}
+
+fn service_command(app: &AppHandle) -> Result<Command, String> {
+    let mut command = if cfg!(debug_assertions) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let python = root.join(".venv/bin/python");
+        if !python.is_file() {
+            return Err("The managed Python environment is unavailable. Run ./scripts/pelagia_env sync dev.".into());
+        }
+        let mut value = Command::new(python);
+        value.arg(root.join("apps/pelagic-registry/service/pelagic_registry_service.py"));
+        value
+    } else {
+        let resources = app.path().resource_dir().map_err(|_| "Could not locate Registry resources.".to_string())?;
+        let program = resources.join("service/pelagic-registry-service").join(if cfg!(windows) { "pelagic-registry-service.exe" } else { "pelagic-registry-service" });
+        if !program.is_file() {
+            return Err("The bundled Registry service is unavailable.".into());
+        }
+        Command::new(program)
+    };
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    Ok(command)
+}
+
+fn service<'a>(app: &AppHandle, state: &'a RegistryState) -> Result<std::sync::MutexGuard<'a, Option<ServiceProcess>>, String> {
+    let mut state_guard = state.service.lock().map_err(|_| "Registry service state is unavailable.".to_string())?;
+    let restart = state_guard.as_mut().map(|entry| entry.child.try_wait().ok().flatten().is_some()).unwrap_or(true);
+    if restart {
+        let mut child = service_command(app)?.spawn().map_err(|error| format!("Could not start the Registry service: {error}"))?;
+        let stdin = child.stdin.take().ok_or("Registry service stdin is unavailable.")?;
+        let stdout = child.stdout.take().ok_or("Registry service stdout is unavailable.")?;
+        *state_guard = Some(ServiceProcess { child, stdin, stdout: BufReader::new(stdout) });
+    }
+    Ok(state_guard)
+}
+
+fn validate_paths(state: &RegistryState, params: &Value) -> Result<(), String> {
+    let params = params.as_object().ok_or("Registry request params must be an object.")?;
+    // Service methods accept only these top-level location fields. Do not walk
+    // arbitrary metadata, where strings named `path` are scientific metadata.
+    for key in ["path", "destination", "project_path", "source_path"] {
+        if let Some(value) = params.get(key) {
+            let candidate = value.as_str().ok_or_else(|| format!("{key} must be a string path."))?;
+            if !state.permits(Path::new(candidate))? {
+                return Err("Choose files and folders through Pelagic Registry before using them.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn registry_call_blocking(app: &AppHandle, state: &RegistryState, request: Value) -> Result<Value, String> {
+    let method = request.get("method").and_then(Value::as_str).filter(|value| !value.trim().is_empty()).ok_or("Registry request requires a method.")?;
+    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+    if !params.is_object() { return Err("Registry request params must be an object.".into()); }
+    validate_paths(&state, &params)?;
+    let mut process = service(app, state)?;
+    let process = process.as_mut().ok_or("Registry service is unavailable.")?;
+    let line = serde_json::to_string(&json!({"method": method, "params": params})).map_err(|_| "Could not encode Registry request.".to_string())?;
+    process.stdin.write_all(line.as_bytes()).and_then(|_| process.stdin.write_all(b"\n")).and_then(|_| process.stdin.flush()).map_err(|_| "Registry service stopped while handling the request.".to_string())?;
+    let mut response = String::new();
+    process.stdout.read_line(&mut response).map_err(|_| "Registry service returned no response.".to_string())?;
+    let response: Value = serde_json::from_str(&response).map_err(|_| "Registry service returned malformed data.".to_string())?;
+    if let Some(error) = response.get("error").and_then(Value::as_str) { return Err(error.to_string()); }
+    response.get("result").cloned().ok_or("Registry service response had no result.".into())
+}
+
+#[tauri::command]
+async fn registry_call(app: AppHandle, state: State<'_, Arc<RegistryState>>, request: Value) -> Result<Value, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || registry_call_blocking(&app, &state, request))
+        .await
+        .map_err(|_| "Registry service request could not be completed.".to_string())?
+}
+
+fn selected_path(path: Option<FilePath>, state: &RegistryState, descendants: bool) -> Result<Option<SelectedPath>, String> {
+    let Some(path) = path else { return Ok(None); };
+    let path = path.as_path().ok_or("The selected location is not a local path.")?;
+    Ok(Some(SelectedPath { path: state.permit_existing(path.to_path_buf(), descendants)? }))
+}
+
+#[tauri::command]
+async fn pick_dataset_file(app: AppHandle, state: State<'_, Arc<RegistryState>>) -> Result<Option<SelectedPath>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        selected_path(app.dialog().file().add_filter("SQLite dataset", &["sqlite", "db", "sqlite3"]).blocking_pick_file(), &state, false)
+    }).await.map_err(|_| "Dataset picker could not be completed.".to_string())?
+}
+
+#[tauri::command]
+async fn pick_directory(app: AppHandle, state: State<'_, Arc<RegistryState>>) -> Result<Option<SelectedPath>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        selected_path(app.dialog().file().blocking_pick_folder(), &state, true)
+    }).await.map_err(|_| "Folder picker could not be completed.".to_string())?
+}
+
+#[tauri::command]
+async fn save_export_file(app: AppHandle, state: State<'_, Arc<RegistryState>>, suggested_name: Option<String>) -> Result<Option<SelectedPath>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = suggested_name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "pelagic-registry-export.sqlite".into());
+        let path = app.dialog().file().set_file_name(&name).add_filter("SQLite dataset", &["sqlite"]).blocking_save_file();
+        // A save grant is exact. A later request cannot use it to write sibling files.
+        let Some(path) = path else { return Ok(None); };
+        let path = path.as_path().ok_or("The selected location is not a local path.")?.to_path_buf();
+        Ok(Some(SelectedPath { path: state.permit_new_file(path)? }))
+    }).await.map_err(|_| "Export location picker could not be completed.".to_string())?
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Arc::new(RegistryState::default()))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| { if let Some(window) = app.get_webview_window("main") { let _ = window.set_focus(); } }))
+        .invoke_handler(tauri::generate_handler![registry_call, pick_dataset_file, pick_directory, save_export_file])
+        .run(tauri::generate_context!())
+        .expect("failed to run Pelagic Registry");
+}

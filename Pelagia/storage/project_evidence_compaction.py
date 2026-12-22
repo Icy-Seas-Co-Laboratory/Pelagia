@@ -8,6 +8,7 @@ immutable archive identity and the original JSONB is restored on demand.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
@@ -42,6 +43,35 @@ class HistoricalEvidenceRangeResult(HistoricalEvidenceCompactionResult):
 
 class HistoricalEvidenceCompactionError(ValueError):
     """A historical evidence archive cannot be safely created or restored."""
+
+
+def _historical_evidence_projection(packet: Any) -> Any:
+    """Retain only the compact Review projection beside a lossless archive.
+
+    Existing gallery queries already omit these two high-cardinality fields.
+    The historical archive retains their exact values for export and detail
+    hydration, while all other packet fields remain inline for legacy readers.
+    """
+    if not isinstance(packet, dict):
+        return packet
+    evidence = packet.get("evidence")
+    nested = isinstance(evidence, dict)
+    if not nested:
+        # Older direct writes stored the model evidence packet itself rather
+        # than the current envelope containing an ``evidence`` member.
+        evidence = packet
+    projected_evidence = dict(evidence)
+    changed = False
+    for key, nested_key in (("prototype", "similarities"), ("knn", "neighbors")):
+        value = projected_evidence.get(key)
+        if isinstance(value, dict) and nested_key in value:
+            projected = dict(value)
+            projected.pop(nested_key)
+            projected_evidence[key] = projected
+            changed = True
+    if not changed:
+        return packet
+    return {**packet, "evidence": projected_evidence} if nested else projected_evidence
 
 
 class HistoricalClassificationEvidenceCompactor:
@@ -159,17 +189,28 @@ class HistoricalClassificationEvidenceCompactor:
                 project = UUID(str(project_id))
                 for index, row in enumerate(selected):
                     copy.write_row((archive_id, project, UUID(str(row["id"])), index))
+            projections = json.dumps([
+                {"id": str(row["id"]), "evidence_packet": _historical_evidence_projection(row["evidence_packet"])}
+                for row in selected
+            ])
             cursor.execute(
-                f"""UPDATE {self.schema}.classification_evidence evidence
-                    SET oracle_result=jsonb_build_object(
-                        'pelagia_historical_raw_archive',
-                        jsonb_build_object('archive_id', %s::text, 'index', member.row_index,
-                                           'format', %s::text)
-                    )
-                    FROM {self.schema}.preset_ml_historical_result_archive_members member
-                    WHERE member.archive_id=%s AND member.project_id=%s
-                      AND evidence.id=member.evidence_id AND evidence.project_id=member.project_id""",
-                (str(archive_id), HISTORICAL_RAW_ARCHIVE_FORMAT, archive_id, project_id),
+                f"""WITH projected AS (
+                    SELECT (entries.entry->>'id')::uuid AS evidence_id,
+                           entries.entry->'evidence_packet' AS evidence_packet
+                    FROM jsonb_array_elements(%s::jsonb) AS entries(entry)
+                )
+                UPDATE {self.schema}.classification_evidence evidence
+                SET oracle_result=jsonb_build_object(
+                    'pelagia_historical_raw_archive',
+                    jsonb_build_object('archive_id', %s::text, 'index', member.row_index,
+                                       'format', %s::text)
+                ),
+                evidence_packet=projected.evidence_packet
+                FROM {self.schema}.preset_ml_historical_result_archive_members member
+                JOIN projected ON projected.evidence_id=member.evidence_id
+                WHERE member.archive_id=%s AND member.project_id=%s
+                  AND evidence.id=member.evidence_id AND evidence.project_id=member.project_id""",
+                (projections, str(archive_id), HISTORICAL_RAW_ARCHIVE_FORMAT, archive_id, project_id),
             )
             if cursor.rowcount != len(selected):
                 raise HistoricalEvidenceCompactionError("Historical evidence changed during compaction.")

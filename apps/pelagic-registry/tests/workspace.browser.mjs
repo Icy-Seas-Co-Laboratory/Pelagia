@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import { chromium, expect } from '@playwright/test';
+import { build, preview } from 'vite';
+
+const app = resolve(import.meta.dirname, '..');
+const python = resolve(app, '../../.venv/bin/python');
+
+test('curates and exports a real Oracle SQLite dataset through the Registry workspace', { timeout: 45_000 }, async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'registry-browser-'));
+  const source = join(temporary, 'source.sqlite');
+  const destination = join(temporary, 'export.sqlite');
+  const project = join(temporary, 'project');
+  const library = join(temporary, 'image-library');
+  let browser;
+  let sidecar;
+  let server;
+  try {
+    execFileSync(python, [join(import.meta.dirname, 'make_browser_fixture.py'), source, library]);
+    const originalSource = await readFile(source);
+    await mkdir(project);
+    const dist = join(temporary, 'frontend');
+    await build({ root: app, build: { outDir: dist, emptyOutDir: true } });
+    server = await preview({ root: app, build: { outDir: dist }, preview: { host: '127.0.0.1', port: 0 } });
+    sidecar = spawn(python, [join(app, 'service/pelagic_registry_service.py')], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    const lines = createInterface({ input: sidecar.stdout })[Symbol.asyncIterator]();
+    let pending = Promise.resolve();
+    function call(request) {
+      const operation = pending.then(async () => {
+        sidecar.stdin.write(`${JSON.stringify(request)}\n`);
+        const reply = await lines.next();
+        assert.equal(reply.done, false, 'Registry service exited unexpectedly');
+        const output = JSON.parse(reply.value);
+        if (output.error) throw new Error(output.error);
+        return output.result;
+      });
+      pending = operation.catch(() => {});
+      return operation;
+    }
+
+    browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(8_000);
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    const folders = [project, library];
+    await page.exposeFunction('registryTestInvoke', async (command, args) => {
+      if (command === 'pick_dataset_file') return { path: source };
+      if (command === 'pick_directory') return { path: folders.shift() };
+      if (command === 'save_export_file') return { path: destination };
+      assert.equal(command, 'registry_call');
+      return call(args.request);
+    });
+    await page.addInitScript(() => {
+      window.__TAURI_INTERNALS__ = { invoke: (...args) => window.registryTestInvoke(...args) };
+    });
+    await page.goto(server.resolvedUrls.local[0]);
+    await page.getByRole('button', { name: 'New project', exact: true }).click();
+    const createProject = page.getByRole('dialog', { name: 'Create project' });
+    await createProject.getByLabel('Name', { exact: true }).fill('Registry Browser');
+    await createProject.getByLabel('Shortname').fill('registry-browser');
+    await createProject.getByRole('button', { name: 'Choose workspace' }).click();
+    await expect(createProject).toBeHidden();
+    await page.getByRole('button', { name: 'Import as collection', exact: true }).click();
+    await expect(page.locator('.roi-tile')).toHaveCount(10);
+    const editedTile = page.locator('.roi-tile').filter({ hasText: 'station-03-roi-000.png' });
+    await expect(editedTile).toContainText('copepod');
+    await editedTile.focus();
+    await page.keyboard.press('Space');
+    await expect(editedTile).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.focus-preview img')).toBeVisible();
+    await expect.poll(() => page.locator('.focus-preview img').evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+    const classification = page.getByLabel('Classification', { exact: true });
+    await classification.fill('detritus');
+    await page.getByRole('textbox', { name: 'Actor' }).fill('browser curator');
+    await page.getByRole('button', { name: 'Assign label' }).click();
+    await expect(editedTile).toContainText('detritus');
+    await editedTile.focus();
+    await page.keyboard.press('v');
+    await expect(editedTile).toContainText(/verified/i);
+    const targetTag = page.getByLabel('Target descriptor');
+    await targetTag.fill('damaged');
+    await targetTag.press('Enter');
+    await expect(editedTile).toContainText('damaged');
+    await page.getByRole('button', { name: 'Metadata and provenance' }).click();
+    const metadata = page.getByRole('dialog', { name: 'Dataset metadata', exact: true });
+    await metadata.getByLabel('Title', { exact: true }).fill('Reviewed ROI fixture');
+    await metadata.getByRole('button', { name: 'Save metadata' }).click();
+    await expect(metadata).toBeHidden();
+    await page.getByRole('button', { name: 'Table', exact: true }).click();
+    await expect(page.getByRole('row')).toHaveCount(11);
+    await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+    await expect.poll(() => page.locator('.roi-tile img').count()).toBe(10);
+    assert.ok(await page.locator('.roi-tile').evaluateAll((tiles) => tiles.every((tile) => {
+      const image = tile.querySelector('img').getBoundingClientRect();
+      const metadata = tile.querySelector('.tile-meta').getBoundingClientRect();
+      return image.bottom <= metadata.top + 1;
+    })), 'Thumbnail boxes must end before the tile metadata');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight),
+      'Desktop workspace controls must fit the viewport');
+
+    const captures = process.env.PELAGIC_REGISTRY_QA_CAPTURE;
+    if (captures) {
+      await mkdir(captures, { recursive: true });
+      await page.screenshot({ path: join(captures, 'registry-dark.png') });
+    }
+    await page.getByRole('button', { name: 'Toggle theme' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    if (captures) await page.screenshot({ path: join(captures, 'registry-light.png') });
+    await page.setViewportSize({ width: 390, height: 850 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    if (captures) await page.screenshot({ path: join(captures, 'registry-narrow.png') });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole('button', { name: 'Export SQLite' }).click();
+    await expect.poll(async () => {
+      try {
+        return (await call({ method: 'inspect_dataset', params: { path: destination } })).title;
+      } catch {
+        return undefined;
+      }
+    }).toBe('Reviewed ROI fixture');
+    const exported = await call({ method: 'browse_items', params: { path: destination } });
+    const exportedItem = exported.items.find((item) => item.source_key === 'station-03-roi-000.png');
+    assert.equal(exportedItem.label_name, 'detritus');
+    assert.equal(exportedItem.review_decision, 'verified');
+    assert.deepEqual(exportedItem.target_descriptors, ['damaged']);
+    assert.deepEqual(await readFile(source), originalSource, 'Managed import must preserve the original dataset');
+
+    await page.getByRole('button', { name: 'Import folder', exact: true }).click();
+    const folderImport = page.getByRole('dialog', { name: 'Import folder preview' });
+    await expect(folderImport).toContainText('2 images found');
+    await expect(folderImport).toContainText('copepod');
+    await folderImport.getByRole('button', { name: 'Create managed dataset' }).click();
+    await expect(folderImport).toBeHidden();
+    await expect(page.locator('.roi-tile')).toHaveCount(2);
+    await expect(page.locator('.roi-tile').first()).toContainText(/candidate/i);
+    await page.getByText('Add dataset label', { exact: true }).click();
+    await page.getByRole('complementary', { name: 'Dataset navigation' }).getByLabel('Name', { exact: true }).fill('animalia');
+    await page.getByLabel('Pelagia Core concept').selectOption('taxon_animalia');
+    await page.getByRole('button', { name: 'Create label', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'animalia', exact: true })).toBeVisible();
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await browser?.close();
+    if (sidecar && sidecar.exitCode === null) {
+      sidecar.stdin.end();
+      await once(sidecar, 'exit');
+    }
+    if (server) await new Promise((done) => server.httpServer.close(done));
+    await rm(temporary, { recursive: true, force: true });
+  }
+});

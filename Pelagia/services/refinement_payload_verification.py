@@ -69,14 +69,15 @@ def verify_retained_generation_payloads(
         raise ValueError(f"Payload verification is limited to {MAX_VERIFIED_RECORDS} retained inputs.")
     for row in inputs:
         record = row["record"]
-        add(row["roi_payload_ref"], record.get("roi_payload_bytes"))
-        add(row.get("mask_payload_ref"), record.get("mask_payload_bytes"))
+        for plane, descriptor_key in (("roi", "candidate_descriptor"), ("mask", "candidate_mask_descriptor")):
+            descriptor = record.get(descriptor_key) or {}
+            add(row.get(f"{plane}_payload_ref"), descriptor.get("payload_byte_count", record.get(f"{plane}_payload_bytes")))
 
     output_count = 0
     after_id: UUID | str | None = None
     while True:
         page = generations.list_outputs(
-            generation_id, project_id=project_id, after_id=after_id, limit=250,
+            generation_id, project_id=project_id, after_id=after_id, limit=250, include_recipe_seeds=True,
         )
         if not page:
             break
@@ -86,6 +87,14 @@ def verify_retained_generation_payloads(
         for row in page:
             add(row.get("roi_payload_ref"), row.get("roi_payload_bytes"))
             add(row.get("mask_payload_ref"), row.get("mask_payload_bytes"))
+            seed_ids = (row.get("metadata") or {}).get("recipe_seed_product_ids") or {}
+            for plane in ("roi", "mask"):
+                if seed_ids.get(plane) is None:
+                    continue
+                descriptor = row[f"seed_{plane}"]
+                if descriptor is None:
+                    raise ValueError("Generation contains an unavailable recipe seed product.")
+                add(descriptor["payload_ref"], descriptor.get("payload_byte_count"))
         if len(page) < 250:
             break
         after_id = page[-1]["id"]

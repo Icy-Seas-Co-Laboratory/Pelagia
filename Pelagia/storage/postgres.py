@@ -115,6 +115,7 @@ REQUIRED_SCHEMA_TABLES = (
     "processing_recipe_checkpoints",
     "processing_recipe_products",
     "processing_recipe_product_pairs",
+    "processing_recipe_roi_products",
     "scientific_selections",
     "scientific_selection_observations",
     "preferred_refinement_revisions",
@@ -3263,7 +3264,7 @@ class PostgresRepository:
                         )
                         + (
                             SELECT COUNT(*)
-                            FROM {self.schema}.processing_recipe_products products
+                            FROM {self.schema}.processing_recipe_logical_products products
                             WHERE products.descriptor->>'payload_ref' = %s
                         ) AS count
                     """,
