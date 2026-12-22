@@ -106,7 +106,7 @@ def test_registry_windows_tag_build_binds_source_before_using_credentials() -> N
     credential_setup = workflow.index("Configure SSL.com CodeSignTool release identity")
     assert binding < build < credential_setup
     source_check = workflow[binding:build]
-    assert 'git merge-base --is-ancestor "$source" "$GITHUB_SHA"' in source_check
+    assert 'registry_release_source.py "$RELEASE_TAG" "$GITHUB_SHA"' in source_check
     assert 'git checkout --detach "$source"' in source_check
     assert "git restore --source=" in source_check
     assert 'PELAGIA_SIGNING_SOURCE_SHA=$source' in source_check

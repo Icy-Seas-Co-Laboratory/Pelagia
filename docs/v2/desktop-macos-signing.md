@@ -9,6 +9,11 @@ DMG, its SHA-256 checksum, and the notary evidence. Registry also runs a SQLite
 smoke test through the signed service inside the app. Download the artifacts for
 the intended source commit from that workflow run.
 
+To rebuild a Registry release, dispatch from the default branch with the
+existing `pelagic-registry-vX.Y.Z` tag in the `registry_tag` input. The job
+checks that the tag matches the Registry version and is in the default branch's
+history. The artifact records both the app source and workflow revisions.
+
 Configure these secrets in the default-branch-only `desktop-release`
 environment. The workflow uses the same secret names and file encodings as Icy
 Seas Courier.

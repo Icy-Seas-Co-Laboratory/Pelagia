@@ -28,13 +28,16 @@ def test_macos_ci_builds_all_apps_before_signing_and_requires_notarization():
     assert "uses: ./.github/workflows/desktop-release-preflight.yml" in workflow
     assert "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)" in workflow
     assert "environment: ${{ needs.environment-preflight.outputs.environment-name }}" in workflow
-    assert "application: [client, server, registry]" in workflow
+    assert '["client","server","registry"]' in workflow
     for identifier in ("org.pelagia.client", "org.icyseas.pelagia.server", "org.pelagia.registry"):
-        assert f"identifier: {identifier}" in workflow
+        assert f"'{identifier}'" in workflow
     assert "runner: macos-15-intel" in workflow
     signing = workflow.index("Sign and notarize the application and disk image")
     upload = workflow.index("Preserve notarized disk image and verification evidence")
-    assert "build --bundles app --no-sign" in workflow[:signing]
+    assert "build --bundles app,dmg --no-sign" in workflow[:signing]
+    assert '"$support/bundle_dmg.sh"' in workflow[:signing]
+    assert '"$support/icon.icns"' in workflow[:signing]
+    assert 'registry_release_source.py "$RELEASE_TAG" "$GITHUB_SHA"' in workflow[:signing]
     assert "APPLE_CERTIFICATE:" not in workflow[:signing]
     assert '--dmg-output "$DMG_OUTPUT" --notarize' in workflow[signing:upload]
     assert "Smoke-test the signed Registry service" in workflow[signing:upload]

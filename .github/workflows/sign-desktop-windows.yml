@@ -50,25 +50,12 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.registry_tag }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^pelagic-registry-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Expected a pelagic-registry-vMAJOR.MINOR.PATCH tag." >&2
-            exit 1
-          fi
-          source="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
-          git merge-base --is-ancestor "$source" "$GITHUB_SHA"
+          source="$(python scripts/registry_release_source.py "$RELEASE_TAG" "$GITHUB_SHA")"
           git checkout --detach "$source"
           # Run the current build and verification scripts against the tagged app.
           git restore --source="$GITHUB_SHA" -- \
             apps/pelagic-registry/scripts/build_service_sidecar.py \
             scripts/sign_windows_desktop.py scripts/test_windows_desktop_install.py
-          python - "$RELEASE_TAG" <<'PYTHON'
-          import json
-          import sys
-          from pathlib import Path
-          version = json.loads(Path("apps/pelagic-registry/src-tauri/tauri.conf.json").read_text())["version"]
-          if sys.argv[1] != f"pelagic-registry-v{version}":
-              raise SystemExit("The Registry version in the selected source does not match its tag.")
-          PYTHON
           echo "PELAGIA_SIGNING_SOURCE_SHA=$source" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with: { node-version: '24.23.0', cache: npm }

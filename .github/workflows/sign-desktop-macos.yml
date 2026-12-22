@@ -2,6 +2,10 @@ name: Sign and notarize Pelagia macOS installers
 
 on:
   workflow_dispatch:
+    inputs:
+      registry_tag:
+        description: Existing Pelagic Registry release tag to rebuild (blank builds all apps from main)
+        type: string
 
 permissions:
   actions: read
@@ -20,35 +24,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        application: [client, server, registry]
+        application: ${{ fromJSON(inputs.registry_tag != '' && '["registry"]' || '["client","server","registry"]') }}
         platform:
           - runner: macos-15
             arch: arm64
           - runner: macos-15-intel
             arch: x64
-        include:
-          - application: client
-            path: apps/desktop-client
-            product: Pelagia Client
-            identifier: org.pelagia.client
-          - application: server
-            path: apps/desktop-server
-            product: Pelagia Server
-            identifier: org.icyseas.pelagia.server
-          - application: registry
-            path: apps/pelagic-registry
-            product: Pelagic Registry
-            identifier: org.pelagia.registry
+    env:
+      APP_PATH: ${{ matrix.application == 'registry' && 'apps/pelagic-registry' || format('apps/desktop-{0}', matrix.application) }}
+      APP_PRODUCT: ${{ matrix.application == 'registry' && 'Pelagic Registry' || (matrix.application == 'server' && 'Pelagia Server' || 'Pelagia Client') }}
+      APP_IDENTIFIER: ${{ matrix.application == 'registry' && 'org.pelagia.registry' || (matrix.application == 'server' && 'org.icyseas.pelagia.server' || 'org.pelagia.client') }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: { node-version: '24.23.0', cache: npm }
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ inputs.registry_tag != '' && '0' || '1' }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with: { python-version: '3.12' }
+      - name: Bind build to an existing Registry release tag
+        if: inputs.registry_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.registry_tag }}
+        run: |
+          source="$(python scripts/registry_release_source.py "$RELEASE_TAG" "$GITHUB_SHA")"
+          git checkout --detach "$source"
+          echo "PELAGIA_SIGNING_SOURCE_SHA=$source" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version: '24.23.0', cache: npm }
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
         if: matrix.application == 'server'
         with: { version: '0.13.13' }
@@ -65,7 +71,10 @@ jobs:
           application: ${{ matrix.application }}
           contracts-token: ${{ secrets.ORACLE_CONTRACTS_READ_TOKEN || github.token }}
       - name: Build application before importing signing credentials
-        run: node scripts/desktop_tauri_build.mjs "${{ matrix.path }}" build --bundles app --no-sign
+        run: |
+          node scripts/desktop_tauri_build.mjs "$APP_PATH" build --bundles app,dmg --no-sign
+          support="$APP_PATH/src-tauri/target/release/bundle/dmg"
+          test -x "$support/bundle_dmg.sh" && test -f "$support/icon.icns"
       - name: Sign and notarize the application and disk image
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -73,8 +82,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          APP_BUNDLE: ${{ matrix.path }}/src-tauri/target/release/bundle/macos/${{ matrix.product }}.app
-          APP_IDENTIFIER: ${{ matrix.identifier }}
+          APP_BUNDLE: ${{ env.APP_PATH }}/src-tauri/target/release/bundle/macos/${{ env.APP_PRODUCT }}.app
           DMG_OUTPUT: distribution/macos/pelagia-${{ matrix.application }}-macos-${{ matrix.platform.arch }}.dmg
         run: |
           : "${APPLE_CERTIFICATE:?Missing Developer ID certificate}"
@@ -119,13 +127,30 @@ jobs:
         run: |
           python apps/pelagic-registry/scripts/build_service_sidecar.py --smoke-only --executable \
             'apps/pelagic-registry/src-tauri/target/release/bundle/macos/Pelagic Registry.app/Contents/Resources/service/pelagic-registry-service/pelagic-registry-service'
+      - name: Record the application source and workflow revisions
+        env:
+          APPLICATION_SOURCE: ${{ env.PELAGIA_SIGNING_SOURCE_SHA || github.sha }}
+        run: |
+          python - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+
+          evidence = {
+              "source_sha": os.environ["APPLICATION_SOURCE"],
+              "workflow_sha": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+          }
+          Path("distribution/macos/source-run.json").write_text(json.dumps(evidence, indent=2) + "\n")
+          PYTHON
       - name: Preserve notarized disk image and verification evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pelagia-signed-${{ matrix.application }}-macos-${{ matrix.platform.arch }}-${{ github.sha }}
+          name: pelagia-signed-${{ matrix.application }}-macos-${{ matrix.platform.arch }}-${{ env.PELAGIA_SIGNING_SOURCE_SHA || github.sha }}
           retention-days: 14
           if-no-files-found: error
           path: |
             distribution/macos/*.dmg
             distribution/macos/*.notary.json
             distribution/macos/SHA256SUMS
+            distribution/macos/source-run.json
