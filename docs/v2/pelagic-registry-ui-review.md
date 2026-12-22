@@ -36,3 +36,16 @@ and 390×850 viewports, keyboard selection, a filtered batch review, and actual
 gallery pixel measurements at 2× display density. The automation substitutes
 test adapters for operating-system file choosers. Representative project
 performance and full native dialog interaction remain separate checks.
+
+## Compact workspace implementation plan
+
+1. Give navigation and the inspector independent, keyboard-operable tabs.
+   Keep the preview and viewer entry point above the inspector tabs. Show
+   applied filters in the results and let each filter be removed individually.
+2. Put selection, outside-results counts, batch operations, and supported
+   undo in one results toolbar. Keep focused-ROI edits independent. Check
+   filtered, paginated, and frozen selections against SQLite.
+3. Add pointer and keyboard rail resizing with separate preferences for
+   standard and wide windows. Move density to the gallery footer and keep
+   fit tiles as the default for new users. Verify that drawers, pixel scale,
+   metadata, and mask curation still work at narrow sizes.
