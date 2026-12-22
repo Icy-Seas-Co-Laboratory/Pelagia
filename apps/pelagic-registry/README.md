@@ -12,9 +12,9 @@ uv pip install --python .venv/bin/python -r apps/pelagic-registry/requirements-d
 npm run desktop:dev -w @pelagia/pelagic-registry
 ```
 
-Create a project in an empty directory and use **Import as collection** to put a managed SQLite copy inside it. **Import folder** previews PNG, JPEG, or TIFF ROIs and top-level metadata documents before building a new dataset. Class-folder labels enter as candidates. Loose folders start unlabeled, and **Add dataset label** can link a new label to the shipped Pelagia Core vocabulary. Use **Open dataset** for intentional edits to an existing compatible working file. Label, review, descriptor, and metadata changes are saved to the active working database when applied. **Export SQLite** writes a complete standalone SQLite snapshot to a new path.
+Create a project in an empty directory and use **Import as collection** to put a managed SQLite copy inside it. **Import folder** previews PNG, JPEG, or TIFF ROIs and top-level metadata documents before building a new dataset. Class-folder labels enter as candidates. Loose folders start unlabeled, and **Add dataset label** can link a new label to the shipped Pelagia Core vocabulary. Use **Open dataset** for intentional edits to an existing compatible working file. Label, review, descriptor, and metadata changes are saved to the active working database when applied. **Save a Copy** writes a complete standalone SQLite snapshot to a new path.
 
-Working Oracle V1.5 classification datasets and supported Pelagia-bound classification archives are editable. Registry checks Pelagia bindings and reconciles classification, reviews, descriptors, and flags atomically. Use **Create training release** for a frozen Oracle checkpoint and **Fork working copy** to edit a new revision of a frozen dataset. Native working mask-refinement files support pixel-aligned truth-mask revision with candidate overlays. Registry 0.2 keeps previously recorded ROI geometry and revision history available for inspection. Bound mask archives and unsupported preservation records support inspection and full preservation export. The [roadmap](../../docs/v2/pelagic-registry-roadmap.md) records the broader scope.
+Working Oracle V1.5 classification datasets and supported Pelagia-bound classification archives are editable. Registry checks Pelagia bindings and reconciles classification, reviews, descriptors, and flags atomically. Use **Create training release** for a frozen Oracle checkpoint and **Fork working copy** to edit a new revision of a frozen dataset. Native working mask-refinement files support pixel-aligned truth-mask revision with candidate overlays. Registry keeps previously recorded ROI geometry and revision history available for inspection. Bound mask archives and unsupported preservation records support inspection and full preservation export. The [roadmap](../../docs/v2/pelagic-registry-roadmap.md) records the broader scope.
 
 ## Verify and bundle
 
@@ -40,7 +40,8 @@ paths, and dataset records.
 
 The gallery shows scale bars in source pixels when raster dimensions and display
 space permit. **Original pixels** resets to one source pixel per display pixel.
-The scale slider changes display magnification. Image inversion applies to the
+The gallery scale slider sizes the previews in **Fit tiles** and changes source
+pixel magnification in **Original pixels**. Image inversion applies to the
 intensity image separately from masks, overlays, and stored ROI data.
 
 The taxonomy browser groups class names on underscores or whitespace. Selecting
@@ -71,3 +72,23 @@ query, order, collection scope, and gallery or table layout during the session.
 preview of the values to be saved. The scientific metadata template is available
 within the dialog. Saving merges supplied metadata fields, leaving omitted
 stored values in place.
+
+## Edit history and database copies
+
+**Dataset → Edit History** lists recorded edits and recovery checkpoints for
+the open database. **Save checkpoint** records a named point. Registry also
+saves a session-start checkpoint before the first curation write to each
+working database during an app session. Checkpoints use local app storage and
+contain a full SQLite copy, including image payloads.
+
+**Revert this session** and **Restore as a copy** ask where to save the restored
+SQLite file, then open that file for editing. The original retains its edits
+and history. For an individual ROI, open **History → View full ROI history**
+and choose **Restore classification** beside a recorded revision. Registry
+records the restoration in the edit history. Dataset-wide recovery is
+available at recorded checkpoints.
+
+**Save a Copy** saves the complete SQLite database. **Export a Copy** exports
+the active collection, or the complete database in All items. The curation
+menu also offers **Export Selection as a Copy**. Ordinary copies leave the
+current database open for further edits.

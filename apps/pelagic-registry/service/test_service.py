@@ -145,6 +145,32 @@ def test_collection_file_uses_the_selected_location_and_never_overwrites(tmp_pat
     assert destination.read_bytes() == original
 
 
+def test_restore_session_and_named_checkpoint_as_independent_copies(tmp_path: Path, monkeypatch):
+    import uuid
+
+    monkeypatch.setenv("PELAGIC_REGISTRY_HISTORY_DIR", str(tmp_path / "history"))
+    path = make_dataset(tmp_path / "source.sqlite")
+    session = str(uuid.uuid4())
+    assigned = call("assign_classification", path=path, item_ids=["item-a"],
+                    label_id="label-a", actor="curator", history_session=session)
+    named = call("create_dataset_checkpoint", path=path, name="After labeling", actor="curator")
+    call("set_roi_flag", path=path, item_ids=["item-a"], flagged=True, history_session=session)
+    history = call("dataset_history", path=path)
+    assert {point["checkpoint_id"] for point in history["checkpoints"]} == {session, named["checkpoint_id"]}
+    assert any(event["event_type"] == "pelagic_registry.classification_assigned" for event in history["events"])
+    for checkpoint, expected_label in ((session, None), (named["checkpoint_id"], "copepod")):
+        destination = str(tmp_path / f"{checkpoint}.sqlite")
+        result = call("restore_dataset_checkpoint", path=path, destination=destination,
+                      checkpoint_id=checkpoint, actor="curator")
+        detail = call("item_detail", path=result["path"], item_id="item-a")
+        assert detail["label_name"] == expected_label and detail["flagged"] is False
+        assert call("dataset_history", path=destination)["events"][0]["event_type"] == "pelagic_registry.checkpoint_restored"
+        with pytest.raises(service.ServiceError, match="already exists"):
+            call("restore_dataset_checkpoint", path=path, destination=destination, checkpoint_id=checkpoint)
+    original = call("item_detail", path=path, item_id="item-a")
+    assert original["annotation_id"] == assigned["annotation_ids"][0] and original["flagged"] is True
+
+
 def test_frozen_and_pelagia_bound_files_reject_writes(tmp_path: Path):
     path = make_dataset(tmp_path / "source.sqlite")
     with sqlite3.connect(path) as connection:
@@ -327,6 +353,11 @@ def test_frozen_selection_applies_to_all_matches_and_rejects_later_state(tmp_pat
     assert page["total"] == 4 and len(page["items"]) == 1
     snapshot = call("freeze_selection", path=path, filters=query, sort="source_key_asc")
     assert snapshot["item_count"] == 4 and "item_ids" not in snapshot
+    snapshot_with_items = call(
+        "freeze_selection", path=path, filters=query, sort="source_key_asc",
+        include_item_ids=True,
+    )
+    assert snapshot_with_items["item_ids"] == ["item-0", "item-1", "item-2", "item-a"]
     result = call("assign_classification", path=path, selection_token=snapshot["selection_token"], label_id="label-a", actor="curator")
     assert result["count"] == 4
     with pytest.raises(ValueError, match="stale"):

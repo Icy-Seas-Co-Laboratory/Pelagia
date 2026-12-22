@@ -297,6 +297,7 @@ def _query(
                 "coalesce((SELECT flagged FROM registry_roi_flag_events f WHERE f.item_id=i.item_id ORDER BY sequence DESC LIMIT 1),0)=?"
             )
             values.append(int(bool(filters["flagged"])))
+    geometry_needed = False
     for key, column, comparator in (
         ("min_width", "g.bbox_w", ">="),
         ("max_width", "g.bbox_w", "<="),
@@ -304,6 +305,7 @@ def _query(
         ("max_height", "g.bbox_h", "<="),
     ):
         if filters.get(key) not in (None, ""):
+            geometry_needed = True
             clauses.append(f"{column}{comparator}?")
             number = float(filters[key])
             if not math.isfinite(number) or number < 0:
@@ -313,9 +315,10 @@ def _query(
             values.append(number)
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     if count:
+        geometry = " LEFT JOIN item_geometry g ON g.item_id=i.item_id" if geometry_needed else ""
         return list(
             connection.execute(
-                f"SELECT count(*) FROM dataset_items i LEFT JOIN item_geometry g ON g.item_id=i.item_id{where}",
+                f"SELECT count(*) FROM dataset_items i{geometry}{where}",
                 values,
             )
         )

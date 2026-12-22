@@ -16,6 +16,8 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
   const temporary = await mkdtemp(join(tmpdir(), 'registry-browser-'));
   const source = join(temporary, 'source.sqlite');
   const destination = join(temporary, 'export.sqlite');
+  const savedCopy = join(temporary, 'full-copy.sqlite');
+  const restored = join(temporary, 'session-restored.sqlite');
   const preferencesFile = join(temporary, 'preferences.toml');
   const mask = join(temporary, 'mask.sqlite');
   const large = join(temporary, 'large.sqlite');
@@ -37,6 +39,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     server = await preview({ root: app, build: { outDir: dist }, preview: { host: '127.0.0.1', port: 0 } });
     sidecar = spawn(python, [join(app, 'service/pelagic_registry_service.py')], {
       stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, PELAGIC_REGISTRY_HISTORY_DIR: join(temporary, 'history') },
     });
     const lines = createInterface({ input: sidecar.stdout })[Symbol.asyncIterator]();
     let pending = Promise.resolve();
@@ -64,6 +67,8 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
       if (command === 'pick_dataset_file') return { path: databases.shift() };
       if (command === 'pick_directory') return { path: folders.shift() };
       if (command === 'save_export_file') {
+        if (args.title === 'Save a Copy') return { path: savedCopy };
+        if (args.title === 'Save restored database') return { path: restored };
         if (args.title === 'Save imported SQLite collection') return { path: managed };
         if (args.title === 'Save folder collection') return { path: folderDestination };
         if (args.title === 'Save new SQLite collection') {
@@ -89,8 +94,8 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(chooser).toBeHidden();
     await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
     const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
-    await shortcuts.getByLabel('Verify focused ROI').fill('e');
-    await shortcuts.getByLabel('Verify focused ROI').press('Tab');
+    await shortcuts.getByLabel('Verify ROIs').fill('e');
+    await shortcuts.getByLabel('Verify ROIs').press('Tab');
     await shortcuts.getByRole('button', { name: 'Close preferences' }).click();
     await page.locator('.command-menu summary').filter({ hasText: /^Open$/ }).click();
     await page.getByRole('button', { name: 'New project', exact: true }).click();
@@ -128,11 +133,14 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await scale.fill('0.1');
     await expect.poll(() => originalTile.evaluate((tile) => Math.round(tile.getBoundingClientRect().height * devicePixelRatio))).toBe(18);
     await page.getByRole('button', { name: 'Fit tiles', exact: true }).click();
-    const density = page.getByRole('combobox', { name: 'Density' });
-    await density.selectOption('dense');
-    await expect(page.locator('.gallery')).toHaveClass(/dense/);
-    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('pelagic-registry.profiles'))[0].settings.density)).toBe('dense');
-    await density.selectOption('comfortable');
+    await expect(scale).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Density', exact: true })).toHaveCount(0);
+    await scale.fill('1');
+    const fittedHeight = await originalTile.evaluate((tile) => tile.getBoundingClientRect().height);
+    await scale.fill('2');
+    await expect.poll(() => originalTile.evaluate((tile) => tile.getBoundingClientRect().height)).toBe(fittedHeight * 2);
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('pelagic-registry.profiles'))[0].settings.tile_scale)).toBe(2);
+    await scale.fill('1');
 
     const navigationResize = page.getByRole('separator', { name: 'Resize navigation' });
     const initialWidth = Number(await navigationResize.getAttribute('aria-valuenow'));
@@ -154,20 +162,35 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect.poll(() => page.locator('.focus-preview img').evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
     const classification = page.getByLabel('Classification', { exact: true });
     await classification.fill('detritus');
-    await page.getByRole('button', { name: 'Assign label' }).click();
+    await page.getByRole('button', { name: 'Accept / assign label' }).click();
     await expect(editedTile).toContainText('detritus');
     await editedTile.focus();
     await page.keyboard.press('e');
     await expect(editedTile).toContainText(/verified/i);
     await expect(editedTile).toContainText('conflict');
+    await page.getByRole('tab', { name: 'History' }).click();
+    await page.getByRole('button', { name: 'View full ROI history' }).click();
+    const roiHistory = page.getByRole('dialog', { name: 'ROI history' });
+    await roiHistory.getByRole('article').filter({ has: page.getByText('copepod', { exact: true }) })
+      .getByRole('button', { name: 'Restore classification', exact: true }).click();
+    await expect(editedTile.locator('.tile-label strong')).toHaveText('copepod');
+    await roiHistory.getByRole('article').filter({ has: page.getByText('detritus', { exact: true }) })
+      .getByRole('button', { name: 'Restore classification', exact: true }).click();
+    await expect(editedTile.locator('.tile-label strong')).toHaveText('detritus');
+    await expect(editedTile).toContainText('verified');
+    await roiHistory.getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByRole('button', { name: /Prediction conflict/ }).click();
     await expect(page.getByRole('tabpanel', { name: 'Evidence' })).toContainText('Prototype similarity 0.420');
     await expect(page.getByRole('tabpanel', { name: 'Evidence' })).toContainText('Nearest-neighbor similarity 0.970');
-    await page.getByRole('tab', { name: 'Curate' }).click();
-    const targetTag = page.getByLabel('Target descriptor');
-    await targetTag.fill('damaged');
-    await targetTag.press('Enter');
+    await page.getByRole('tab', { name: 'Summary' }).click();
+    const curation = page.getByRole('region', { name: 'Curation actions' });
+    await curation.getByText('Actions', { exact: true }).click();
+    await curation.getByRole('button', { name: 'Add target descriptor' }).click();
+    const descriptor = page.getByRole('dialog', { name: 'Add target descriptor' });
+    await descriptor.getByLabel('Descriptor', { exact: true }).fill('damaged');
+    await descriptor.getByRole('button', { name: 'Apply', exact: true }).click();
     await expect(editedTile).toContainText('damaged');
+    await expect(page.getByRole('tabpanel', { name: 'Summary' })).toContainText('damaged');
     await page.getByRole('button', { name: 'Metadata and provenance' }).click();
     const metadata = page.getByRole('dialog', { name: 'Dataset metadata', exact: true });
     await expect(metadata).toHaveCSS('background-color', 'rgb(24, 35, 40)');
@@ -186,6 +209,16 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(metadata).toBeHidden();
     await page.getByRole('button', { name: 'Table', exact: true }).click();
     await expect(page.getByRole('row')).toHaveCount(11);
+    const tablePreview = page.getByRole('button', { name: 'Select ROI · station-03-roi-000.png' });
+    await expect.poll(() => tablePreview.locator('img').evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+    const originalPreviewWidth = (await tablePreview.boundingBox()).width;
+    await page.getByRole('slider', { name: 'Thumbnail scale' }).fill('2');
+    await expect.poll(async () => (await tablePreview.boundingBox()).width).toBe(originalPreviewWidth * 2);
+    await tablePreview.click();
+    await expect(tablePreview).toHaveAttribute('aria-pressed', 'false');
+    await tablePreview.click();
+    await expect(tablePreview).toHaveAttribute('aria-pressed', 'true');
+    if (captures) await page.screenshot({ path: join(captures, 'registry-table-dark.png') });
     await page.getByRole('button', { name: 'Gallery', exact: true }).click();
     await expect.poll(() => page.locator('.roi-tile img').count()).toBe(10);
     assert.ok(await page.locator('.roi-tile').evaluateAll((tiles) => tiles.every((tile) => {
@@ -223,8 +256,12 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await saveView.getByRole('button', { name: 'Save view', exact: true }).click();
     const savedTab = page.getByRole('tab', { name: 'Verified detritus' });
     await expect(savedTab).toHaveAttribute('aria-selected', 'true');
+    await curation.getByText('Actions', { exact: true }).click();
     await page.getByRole('button', { name: 'Freeze matching selection' }).click();
-    await expect(page.getByText('1 frozen matches')).toBeVisible();
+    await expect(page.getByText('1 frozen match', { exact: true })).toBeVisible();
+    await curation.getByRole('button', { name: /^Verify/ }).click();
+    await expect(curation.getByText('1 selected', { exact: true })).toBeVisible();
+    await expect(editedTile).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('button', { name: 'Deselect all' }).click();
     await editedTile.click();
     await page.getByRole('button', { name: 'Open ROI viewer' }).click();
@@ -289,7 +326,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(inspectorResize).toHaveAttribute('aria-valuenow', String(standardWidth + 8));
     await inspectorResize.dblclick();
     await page.locator('.command-menu summary').filter({ hasText: /^Dataset$/ }).click();
-    await page.getByRole('button', { name: 'Export SQLite' }).click();
+    await page.getByRole('button', { name: 'Export a Copy', exact: true }).click();
     await expect.poll(async () => {
       try {
         return (await call({ method: 'inspect_dataset', params: { path: destination } })).title;
@@ -305,6 +342,18 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     assert.equal(exportedItem.review_decision, 'verified');
     assert.deepEqual(exportedItem.target_descriptors, ['damaged']);
     assert.deepEqual(await readFile(source), originalSource, 'Managed import must preserve the original dataset');
+    await page.locator('.command-menu summary').filter({ hasText: /^Dataset$/ }).click();
+    await page.getByRole('button', { name: 'Save a Copy', exact: true }).click();
+    await expect(page.getByRole('status')).toContainText('full-copy.sqlite');
+    assert.equal((await call({ method: 'browse_items', params: { path: savedCopy } })).total, 10);
+    await page.locator('.command-menu summary').filter({ hasText: /^Dataset$/ }).click();
+    await page.locator('.command-menu').getByRole('button', { name: 'Edit History', exact: true }).click();
+    const datasetHistory = page.getByRole('dialog', { name: 'Dataset edit history' });
+    await expect(datasetHistory.getByRole('button', { name: 'Revert this session…' })).toBeVisible();
+    await datasetHistory.getByLabel('Checkpoint name').fill('Reviewed first label');
+    await datasetHistory.getByRole('button', { name: 'Save checkpoint', exact: true }).click();
+    await expect(datasetHistory.getByText('Reviewed first label', { exact: true })).toBeVisible();
+    await datasetHistory.getByRole('button', { name: 'Close', exact: true }).click();
 
     await page.locator('.command-menu summary').filter({ hasText: /^Dataset$/ }).click();
     await page.getByRole('button', { name: 'Compare datasets', exact: true }).click();
@@ -328,11 +377,33 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(folderImport).toBeHidden();
     await expect(page.locator('.roi-tile')).toHaveCount(2);
     await expect(page.locator('.roi-tile').first()).toContainText(/candidate/i);
+    const folderTiles = page.locator('.roi-tile');
+    await folderTiles.first().click();
+    await folderTiles.last().click({ modifiers: ['Shift'] });
+    await expect(curation).toContainText('2 selected');
+    await expect(curation.getByRole('button', { name: /^Verify/ })).toBeDisabled();
+    await curation.getByLabel('Classification', { exact: true }).fill('copepod');
+    await curation.getByRole('button', { name: 'Accept / assign label' }).click();
+    await expect(page.getByRole('status')).toContainText('Saved label for 2 ROIs');
+    await expect(page.locator('.roi-tile .candidate')).toHaveCount(0);
     await page.getByRole('tab', { name: 'Filters' }).click();
-    await page.getByText('Add dataset label', { exact: true }).click();
-    await page.getByRole('complementary', { name: 'Dataset navigation' }).getByLabel('Name', { exact: true }).fill('animalia');
-    await page.getByLabel('Pelagia Core concept').selectOption('taxon_animalia');
-    await page.getByRole('button', { name: 'Create label', exact: true }).click();
+    const addLabel = page.getByRole('button', { name: 'Add dataset label…', exact: true });
+    await addLabel.click();
+    const labelDialog = page.getByRole('dialog', { name: 'Add dataset label' });
+    const labelName = labelDialog.getByLabel('Name', { exact: true });
+    await expect(labelName).toBeFocused();
+    await labelName.fill('discarded label');
+    await labelName.press('Escape');
+    await expect(labelDialog).toBeHidden();
+    await addLabel.click();
+    await expect(labelName).toHaveValue('');
+    await labelName.fill('copepod');
+    await labelName.press('Enter');
+    await expect(labelDialog.getByRole('alert')).toContainText('Classification label already exists');
+    await labelName.fill('animalia');
+    await labelDialog.getByLabel('Pelagia Core concept').selectOption('taxon_animalia');
+    await labelDialog.getByRole('button', { name: 'Create label', exact: true }).click();
+    await expect(labelDialog).toBeHidden();
     await expect(page.getByRole('button', { name: 'animalia', exact: true })).toBeVisible();
     await page.locator('.command-menu summary').filter({ hasText: /^Open$/ }).click();
     await page.getByRole('button', { name: 'Open dataset', exact: true }).click();
@@ -359,7 +430,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(page.getByRole('button', { name: 'Revise bounding box' })).toHaveCount(0);
     await page.locator('.command-menu summary').filter({ hasText: /^Open$/ }).click();
     await page.getByRole('button', { name: 'Open dataset', exact: true }).click();
-    await expect(page.locator('.roi-tile')).toHaveCount(500);
+    await expect(page.locator('.roi-tile')).toHaveCount(150);
     await expect(page.getByRole('region', { name: 'ROI browser' }).locator('.result-tools')).toContainText('650 ROIs');
     const order = page.getByRole('combobox', { name: 'Sort ROIs' });
     await order.selectOption('random');
@@ -386,31 +457,27 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const outsideBatch = page.locator('.roi-tile').nth(3);
     const singleSource = await outsideBatch.locator('.tile-meta small').textContent();
     await outsideBatch.click();
-    const inspector = page.getByRole('complementary', { name: 'Focused ROI inspector' });
-    await inspector.getByRole('button', { name: /^Verify/ }).click();
-    await expect(outsideBatch).toContainText('verified');
-    const individuallyReviewed = await call({ method: 'browse_items', params: { path: large, filters: { review: 'verified' } } });
-    assert.deepEqual(individuallyReviewed.items.map((item) => item.source_key), [singleSource]);
-    await page.locator('.roi-tile').filter({ hasText: selectedRows[2] }).click();
+    const batch = page.getByRole('region', { name: 'Curation actions' });
+    await outsideBatch.focus();
+    await page.keyboard.press('e');
+    await expect(page.getByRole('status')).toContainText('Marked 3 ROIs verified');
+    const reviewed = await call({ method: 'browse_items', params: { path: large, filters: { review: 'verified' } } });
+    assert.deepEqual(reviewed.items.map((item) => item.source_key).sort(), [...selectedRows].sort());
+    await expect(outsideBatch).not.toContainText('verified');
+    assert.ok(!selectedRows.includes(singleSource));
+
     await page.getByRole('tab', { name: 'Filters' }).click();
     await page.getByRole('textbox', { name: 'Search items' }).fill(selectedRows[2]);
     await page.getByRole('button', { name: 'Apply filters' }).click();
     await expect(page.locator('.roi-tile')).toHaveCount(1);
-    await expect(page.getByText('3 selected · 2 outside loaded results')).toBeVisible();
-    await page.getByRole('button', { name: 'Verify selected', exact: true }).click();
-    await expect(page.locator('.roi-tile')).toContainText('verified');
-    const reviewed = await call({ method: 'browse_items', params: { path: large, filters: { review: 'verified' } } });
-    assert.deepEqual(reviewed.items.map((item) => item.source_key).sort(), [...selectedRows, singleSource].sort());
+    await expect(batch.getByText('3 selected · 2 outside loaded results')).toBeVisible();
+    await batch.getByLabel('Classification', { exact: true }).fill('copepod_calanoid');
+    await batch.getByRole('button', { name: 'Accept / assign label' }).click();
+    await expect(page.getByRole('status')).toContainText('Saved label for 3 ROIs');
+    const labeled = await call({ method: 'browse_items', params: { path: large, filters: { label: 'copepod_calanoid' } } });
+    assert.deepEqual(labeled.items.map((item) => item.source_key).sort(), [...selectedRows, 'station-03-roi-006.png'].sort());
     await page.getByRole('button', { name: 'Clear filters' }).click();
-    await expect(page.locator('.roi-tile')).toHaveCount(500);
-    const batch = page.getByRole('region', { name: 'Batch actions' });
-    await batch.locator('summary').filter({ hasText: 'Actions' }).click();
-    await batch.getByRole('button', { name: 'Assign label', exact: true }).click();
-    const batchDialog = page.getByRole('dialog', { name: 'Assign batch label' });
-    await batchDialog.getByLabel('Classification').fill('copepod');
-    await batchDialog.getByRole('button', { name: 'Apply to 3 ROIs' }).click();
-    await expect(batchDialog).toBeHidden();
-    await expect(batch.getByRole('button', { name: 'Undo batch label' })).toBeVisible();
+    await expect(page.locator('.roi-tile')).toHaveCount(150);
     await first.focus();
     await page.keyboard.press('Control+z');
     await expect(page.getByRole('status')).toContainText('Undid classification edit.');
@@ -423,7 +490,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(deselect).toBeDisabled();
     await first.focus();
     await page.keyboard.press('Control+a');
-    await expect(batch).toContainText('650 selected · 150 outside loaded results');
+    await expect(batch).toContainText('650 selected · 500 outside loaded results');
     await first.click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
     await expect(first).toHaveAttribute('aria-pressed', 'false');
     await expect(batch).toContainText('649 selected');
@@ -446,6 +513,15 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await drawerResize.dblclick();
     await page.getByRole('button', { name: 'Close inspector' }).click();
     if (captures) await page.screenshot({ path: join(captures, 'registry-500-roi-layout.png') });
+    await page.locator('.command-menu summary').filter({ hasText: /^Dataset$/ }).click();
+    await page.locator('.command-menu').getByRole('button', { name: 'Edit History', exact: true }).click();
+    await datasetHistory.getByRole('button', { name: 'Revert this session…' }).click();
+    await expect(datasetHistory).toBeHidden();
+    await expect(page.getByRole('status')).toContainText('Opened the restored copy');
+    const sessionCopyVerified = await call({ method: 'browse_items', params: { path: restored, filters: { review: 'verified' } } });
+    assert.equal(sessionCopyVerified.total, 0);
+    const originalVerified = await call({ method: 'browse_items', params: { path: large, filters: { review: 'verified' } } });
+    assert.equal(originalVerified.total, 3);
     await page.reload();
     await expect(chooser).toBeVisible();
     await chooser.getByRole('button', { name: 'Continue' }).click();

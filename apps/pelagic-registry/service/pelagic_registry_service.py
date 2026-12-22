@@ -89,6 +89,9 @@ def _connection(
                     )
             else:
                 _assert_writable(connection)
+            from registry_history import before_edit
+
+            before_edit(path, connection)
         return connection
     except Exception:
         connection.close()
@@ -864,7 +867,9 @@ def freeze_selection(params: dict[str, Any]) -> dict[str, Any]:
             sort=str(params.get("sort", "updated_desc")),
         )
         connection.commit()
-        return {key: value for key, value in result.items() if key != "item_ids"}
+        if params.get("include_item_ids") is not True:
+            result.pop("item_ids")
+        return result
 
 
 def select_matching_items(params: dict[str, Any]) -> dict[str, Any]:
@@ -1636,8 +1641,8 @@ def restore_classifications(params: dict[str, Any]) -> dict[str, Any]:
     targets = params.get("targets")
     actor = params.get("actor")
     direction = params.get("direction")
-    if direction not in ("undo", "redo") or not isinstance(targets, list) or not targets:
-        raise ServiceError("Choose a classification edit to undo or redo")
+    if direction not in ("undo", "redo", "restore") or not isinstance(targets, list) or not targets:
+        raise ServiceError("Choose a classification revision to restore")
     if not params.get("expected_fingerprint"):
         raise ServiceError("Classification history requires the current dataset fingerprint")
     with closing(_connection(path, writable=True)) as connection:
@@ -1670,7 +1675,8 @@ def restore_classifications(params: dict[str, Any]) -> dict[str, Any]:
                     "UPDATE classification_annotations SET is_current=1 WHERE annotation_id=?", (annotation_id,),
                 )
             _sync_bound_item(connection, prepared, item_id, "classification", actor, {"annotation_id": annotation_id})
-        _event(connection, info, f"pelagic_registry.classification_{direction}", actor, {"targets": targets})
+        event_type = "classification_restored" if direction == "restore" else f"classification_{direction}"
+        _event(connection, info, f"pelagic_registry.{event_type}", actor, {"targets": targets})
         fingerprint = _edit_fingerprint(connection, dataset_fingerprint(connection))
         connection.commit()
     return {"count": len(revisions), "edit_fingerprint": fingerprint}
@@ -2278,6 +2284,8 @@ def export_preservation(params: dict[str, Any]) -> dict[str, Any]:
         raise ServiceError("Export destination must be a new path")
     source_connection = _connection(source)
     try:
+        source_connection.execute("BEGIN")
+        _assert_expected_fingerprint(source_connection, params)
         report = validate_database(source_connection)
         if not report["valid"]:
             raise ServiceError(
@@ -2291,9 +2299,9 @@ def export_preservation(params: dict[str, Any]) -> dict[str, Any]:
         os.close(file_descriptor)
         temporary = Path(temporary_name)
         try:
-            with sqlite3.connect(temporary) as target:
+            with closing(sqlite3.connect(temporary)) as target:
                 source_connection.backup(target)
-            with sqlite3.connect(temporary) as target:
+            with closing(sqlite3.connect(temporary)) as target:
                 report = validate_database(target)
             if not report["valid"]:
                 raise ServiceError(
@@ -2305,6 +2313,68 @@ def export_preservation(params: dict[str, Any]) -> dict[str, Any]:
                 temporary.unlink()
     finally:
         source_connection.close()
+    return _open_info(destination)
+
+
+def dataset_history(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_history import available, list_checkpoints
+
+    path = _path(params["path"])
+    offset = max(0, int(params.get("offset", 0)))
+    with closing(_connection(path)) as connection:
+        connection.execute("BEGIN")
+        info = _assert_dataset_readable(connection)
+        events = connection.execute(
+            """SELECT event_id,event_type,created_at,actor,details_json
+               FROM dataset_events WHERE dataset_id=? ORDER BY rowid DESC LIMIT 101 OFFSET ?""",
+            (info["dataset_id"], offset),
+        ).fetchall()
+        return {
+            "events": [_row(event) for event in events[:100]],
+            "has_more": len(events) > 100,
+            "checkpoints": list_checkpoints(path, info["dataset_id"]) if offset == 0 else [],
+            "checkpoint_available": available() and info["lifecycle"] == "working",
+        }
+
+
+def create_dataset_checkpoint(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_history import checkpoint
+
+    path = _path(params["path"])
+    name = str(params.get("name") or "").strip()
+    if not name or len(name) > 120:
+        raise ServiceError("Enter a checkpoint name of up to 120 characters.")
+    with closing(_connection(path)) as connection:
+        connection.execute("BEGIN")
+        if _assert_dataset_readable(connection)["lifecycle"] != "working":
+            raise ServiceError("Checkpoints require a working dataset.")
+        _assert_expected_fingerprint(connection, params)
+        return checkpoint(path, connection, name=name, actor=params.get("actor"))
+
+
+def restore_dataset_checkpoint(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_history import checkpoint_source
+
+    path = _path(params["path"])
+    destination = _path(params["destination"])
+    identifier = str(params["checkpoint_id"])
+    with closing(_connection(path)) as connection:
+        dataset_id = _assert_dataset_readable(connection)["dataset_id"]
+    snapshot = checkpoint_source(path, dataset_id, identifier)
+
+    def build(temporary: Path) -> None:
+        with closing(_connection(snapshot)) as source, closing(sqlite3.connect(temporary)) as target:
+            source.backup(target)
+            target.row_factory = sqlite3.Row
+            info = read_dataset_info(target)
+            if info["dataset_id"] != dataset_id or info["lifecycle"] != "working":
+                raise ServiceError("The checkpoint does not contain the expected working dataset.")
+            _event(target, info, "pelagic_registry.checkpoint_restored", params.get("actor"), {
+                "checkpoint_id": identifier,
+            })
+            target.commit()
+
+    _build_and_publish(destination, build)
     return _open_info(destination)
 
 
@@ -2441,19 +2511,39 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "attach_metadata_document": attach_metadata_document,
     "import_dataset": import_dataset,
     "export_preservation": export_preservation,
+    "dataset_history": dataset_history,
+    "create_dataset_checkpoint": create_dataset_checkpoint,
+    "restore_dataset_checkpoint": restore_dataset_checkpoint,
     "fork_working_copy": fork_working_copy,
     "create_training_release": create_training_release,
 }
 
+HISTORY_EDIT_METHODS = frozenset({
+    "create_collection", "update_collection", "archive_collection", "add_collection_members",
+    "remove_collection_members", "transfer_collection_members", "undo_collection_operation",
+    "create_label", "assign_classification", "review_classification", "undo_classification",
+    "restore_classifications", "assign_descriptor", "set_roi_flag", "update_metadata",
+    "attach_metadata_document", "save_truth_mask", "transfer_items",
+})
+
 
 def dispatch(request: dict[str, Any]) -> dict[str, Any]:
+    from registry_history import capture_session
+
     method = request.get("method")
     params = request.get("params", {})
     if method not in METHODS:
         raise ServiceError(f"Unknown method {method!r}")
     if not isinstance(params, dict):
         raise ServiceError("params must be an object")
-    return METHODS[method](params)
+    session_id = params.get("history_session")
+    if not session_id or method not in HISTORY_EDIT_METHODS:
+        return METHODS[method](params)
+    token = capture_session.set((str(session_id), params.get("actor") or params.get("reviewer")))
+    try:
+        return METHODS[method](params)
+    finally:
+        capture_session.reset(token)
 
 
 def main() -> None:

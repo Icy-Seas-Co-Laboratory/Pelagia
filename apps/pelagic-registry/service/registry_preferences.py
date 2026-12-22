@@ -19,6 +19,7 @@ SETTING_KEYS = (
     "density",
     "pixel_tiles",
     "tile_scale",
+    "table_thumbnail_scale",
     "standard_left",
     "standard_right",
     "wide_left",

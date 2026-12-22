@@ -102,6 +102,8 @@ fn service_command(app: &AppHandle) -> Result<Command, String> {
         }
         Command::new(program)
     };
+    let history = app.path().app_local_data_dir().map_err(|_| "Could not locate Registry checkpoint storage.".to_string())?.join("history");
+    command.env("PELAGIC_REGISTRY_HISTORY_DIR", history);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     Ok(command)
 }

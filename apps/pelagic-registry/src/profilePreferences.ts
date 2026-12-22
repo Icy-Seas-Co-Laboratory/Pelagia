@@ -1,4 +1,4 @@
-export const actions = { verify: 'Verify focused ROI', review: 'Mark focused ROI for review', flag: 'Toggle focused ROI flag', viewer: 'Open ROI viewer' };
+export const actions = { verify: 'Verify ROIs', review: 'Mark ROIs for review', flag: 'Toggle ROI flags', viewer: 'Open ROI viewer' };
 export type ShortcutAction = keyof typeof actions;
 
 export type Preferences = {
@@ -10,6 +10,7 @@ export type Preferences = {
   density: 'comfortable' | 'compact' | 'dense';
   pixel_tiles: boolean;
   tile_scale: number;
+  table_thumbnail_scale: number;
   standard_left: number;
   standard_right: number;
   wide_left: number;
@@ -58,6 +59,7 @@ export function normalizeSettings(value: unknown): Preferences {
     density: settings.density === 'compact' || settings.density === 'dense' ? settings.density : 'comfortable',
     pixel_tiles: settings.pixel_tiles === true,
     tile_scale: numeric('tile_scale', 1, 0.1, 10),
+    table_thumbnail_scale: numeric('table_thumbnail_scale', 1, 0.5, 3),
     standard_left: numeric('standard_left', 210, 196, 360),
     standard_right: numeric('standard_right', 280, 252, 440),
     wide_left: numeric('wide_left', 224, 196, 360),

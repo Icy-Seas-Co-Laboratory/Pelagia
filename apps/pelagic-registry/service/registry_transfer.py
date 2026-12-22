@@ -744,6 +744,7 @@ def _finish_move(
     actor: str | None,
 ) -> None:
     from registry_collections import remove_members
+    from registry_history import before_edit
 
     with closing(_connect(source_path, writable=True)) as source, source:
         source.execute("BEGIN IMMEDIATE")
@@ -759,10 +760,13 @@ def _finish_move(
                 "Source collection membership changed after copy. The destination is safe"
             )
         if present:
+            before_edit(source_path, source)
             remove_members(source, collection_id, sorted(present), actor=actor)
 
 
 def transfer_items(params: Mapping[str, Any]) -> dict[str, Any]:
+    from registry_history import before_edit
+
     source_path = _path(params.get("source_path"), "source_path")
     destination_path = _path(params.get("destination_path"), "destination_path")
     if source_path == destination_path:
@@ -791,6 +795,7 @@ def transfer_items(params: Mapping[str, Any]) -> dict[str, Any]:
             raise RegistryTransferError(
                 "Source and destination dataset types must match"
             )
+        before_edit(destination_path, destination)
         _receipt_schema(destination)
         prior = destination.execute(
             "SELECT * FROM registry_transfer_receipts WHERE transfer_id=?",
