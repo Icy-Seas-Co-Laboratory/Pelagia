@@ -70,7 +70,9 @@ def _path(value: str) -> Path:
     return path
 
 
-def _connection(path: Path, *, writable: bool = False) -> sqlite3.Connection:
+def _connection(
+    path: Path, *, writable: bool = False, native_revision: bool = False
+) -> sqlite3.Connection:
     mode = "rw" if writable else "ro"
     connection = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True)
     try:
@@ -79,7 +81,14 @@ def _connection(path: Path, *, writable: bool = False) -> sqlite3.Connection:
         connection.execute("PRAGMA foreign_keys = ON")
         if writable:
             connection.execute("BEGIN IMMEDIATE")
-            _assert_writable(connection)
+            if native_revision:
+                info = _assert_dataset_readable(connection)
+                if info["lifecycle"] != "working" or _has_pelagia_extension(connection):
+                    raise ServiceError(
+                        "This operation requires a native working dataset"
+                    )
+            else:
+                _assert_writable(connection)
         return connection
     except Exception:
         connection.close()
@@ -103,7 +112,7 @@ def _read_only_reason(
             f"Dataset is {info['lifecycle']!r}. Create a working copy before editing."
         )
     if info["dataset_type"] != "classification":
-        return "Mask-refinement datasets support inspection and preservation export."
+        return "Classification controls are unavailable in mask-refinement datasets."
     if _has_pelagia_extension(connection):
         tables = {
             row[0]
@@ -179,6 +188,11 @@ def _open_info(path: Path) -> dict[str, Any]:
             "pelagia_preserved": _has_pelagia_extension(connection),
             "editable": reason is None,
             "read_only_reason": reason,
+            "can_edit_mask": info["dataset_type"] == "mask_refinement"
+            and info["lifecycle"] == "working"
+            and not _has_pelagia_extension(connection),
+            "can_revise_geometry": info["lifecycle"] == "working"
+            and not _has_pelagia_extension(connection),
             "can_fork": info["lifecycle"] == "frozen",
             "can_release": info["lifecycle"] == "working",
         }
@@ -1225,6 +1239,127 @@ def _item_model_evidence(
     return [dict(row) for row in rows]
 
 
+def _geometry_state(connection: sqlite3.Connection, item_id: str) -> dict[str, Any]:
+    row = connection.execute(
+        "SELECT * FROM item_geometry WHERE item_id=?", (item_id,)
+    ).fetchone()
+    result: dict[str, Any] = {"geometry": dict(row) if row else None}
+    if connection.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='registry_geometry_revisions'"
+    ).fetchone():
+        result["geometry_history"] = [
+            dict(entry, action="Geometry revision")
+            for entry in connection.execute(
+                """SELECT * FROM registry_geometry_revisions
+                WHERE source_item_id=? OR derived_item_id=? ORDER BY created_at DESC""",
+                (item_id, item_id),
+            )
+        ]
+    return result
+
+
+def mask_workspace(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_mask_edit import aligned_asset_preview, image_dimensions, mask_state
+
+    with closing(_connection(_path(params["path"]))) as connection:
+        connection.execute("BEGIN")
+        info = _assert_dataset_readable(connection)
+        result = mask_state(connection, str(params["item_id"]))
+        width, height = image_dimensions(result["image"]["shape_json"])
+        image = aligned_asset_preview(
+            connection, result["image"]["asset_id"], width, height
+        )
+        truth = aligned_asset_preview(
+            connection,
+            (result["current_truth"] or {}).get("asset_id"),
+            width,
+            height,
+            mask=True,
+        )
+        candidate = aligned_asset_preview(
+            connection,
+            (result["candidate"] or {}).get("asset_id"),
+            width,
+            height,
+            mask=True,
+        )
+        return {
+            **result,
+            "width": width,
+            "height": height,
+            "image_data_url": image,
+            "truth_data_url": truth,
+            "candidate_data_url": candidate,
+            "editable": bool(image and (not result["current_truth"] or truth))
+            and info["lifecycle"] == "working"
+            and not _has_pelagia_extension(connection),
+            "edit_fingerprint": _edit_fingerprint(
+                connection, dataset_fingerprint(connection)
+            ),
+        }
+
+
+def save_truth_mask(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_mask_edit import write_accepted_truth_mask
+
+    if not params.get("expected_fingerprint"):
+        raise ServiceError("Open the mask workspace before saving a revision")
+    with closing(
+        _connection(_path(params["path"]), writable=True, native_revision=True)
+    ) as connection:
+        _assert_expected_fingerprint(connection, params)
+        item_id = str(params["item_id"])
+        actor = str(params.get("actor") or "")
+        result = write_accepted_truth_mask(
+            connection,
+            item_id,
+            params["truth_png_base64"],
+            coordinate_grid=params["coordinate_grid"],
+            actor=actor,
+            notes=params.get("notes"),
+        )
+        _event(
+            connection,
+            read_dataset_info(connection),
+            "pelagic_registry.truth_mask",
+            actor,
+            {"item_id": item_id, **result},
+        )
+        connection.commit()
+        return result
+
+
+def revise_geometry(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_geometry import revise_object_bounds
+
+    if not params.get("expected_fingerprint"):
+        raise ServiceError("Open the ROI before revising geometry")
+    with closing(
+        _connection(_path(params["path"]), writable=True, native_revision=True)
+    ) as connection:
+        _assert_expected_fingerprint(connection, params)
+        actor = str(params.get("actor") or "")
+        result = revise_object_bounds(
+            connection,
+            str(params["item_id"]),
+            params.get("bbox"),
+            coordinate_grid=params.get("coordinate_grid"),
+            actor=actor,
+            reason=str(params.get("reason") or ""),
+            crop=params.get("crop"),
+        )
+        if not result.get("unchanged"):
+            _event(
+                connection,
+                read_dataset_info(connection),
+                "pelagic_registry.geometry",
+                actor,
+                result,
+            )
+        connection.commit()
+        return result
+
+
 def item_detail(params: dict[str, Any]) -> dict[str, Any]:
     from registry_flags import flag_history
 
@@ -1236,7 +1371,7 @@ def item_detail(params: dict[str, Any]) -> dict[str, Any]:
         if info["dataset_type"] == "mask_refinement":
             result = _mask_item_detail(connection, item_id)
             result["model_evidence"] = _item_model_evidence(connection, item_id)
-            return result
+            return {**result, **_geometry_state(connection, item_id)}
         row = connection.execute(
             """SELECT i.*,a.asset_id,CASE WHEN length(a.payload)<=33554432 THEN a.payload END AS payload,a.encoding,a.media_type,a.shape_json,a.dtype,a.original_filename,
              ann.annotation_id,ann.label_id,ann.created_at AS annotation_created_at,ann.annotator,ann.source,ann.confidence,ann.status,ann.notes,
@@ -1265,12 +1400,18 @@ def item_detail(params: dict[str, Any]) -> dict[str, Any]:
         flags = flag_history(connection, item_id)
         result["flag_history"] = flags
         result["flagged"] = bool(flags and flags[-1]["flagged"])
-        result["review_history"] = [dict(entry) for entry in connection.execute("""SELECT r.*
+        result["review_history"] = [
+            dict(entry)
+            for entry in connection.execute(
+                """SELECT r.*
             FROM classification_annotation_reviews r
             JOIN classification_annotations a ON a.annotation_id=r.annotation_id
-            WHERE a.item_id=? ORDER BY julianday(r.created_at) DESC,r.review_id DESC""", (item_id,))]
+            WHERE a.item_id=? ORDER BY julianday(r.created_at) DESC,r.review_id DESC""",
+                (item_id,),
+            )
+        ]
         result["model_evidence"] = _item_model_evidence(connection, item_id)
-        return result
+        return {**result, **_geometry_state(connection, item_id)}
     finally:
         connection.close()
 
@@ -1617,6 +1758,8 @@ def list_labels(params: dict[str, Any]) -> dict[str, Any]:
     connection = _connection(_path(params["path"]))
     try:
         info = _assert_dataset_readable(connection)
+        if info["dataset_type"] != "classification":
+            return {"labels": []}
         rows = connection.execute(
             "SELECT label_id,class_index,name,parent_label_id,metadata_json FROM classification_labels WHERE dataset_id=? ORDER BY class_index,name",
             (info["dataset_id"],),
@@ -2052,6 +2195,9 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "browse_items": browse_items,
     "item_detail": item_detail,
     "item_preview": item_preview,
+    "mask_workspace": mask_workspace,
+    "save_truth_mask": save_truth_mask,
+    "revise_geometry": revise_geometry,
     "list_labels": list_labels,
     "list_core_vocabulary": list_core_vocabulary,
     "list_collections": list_collections,

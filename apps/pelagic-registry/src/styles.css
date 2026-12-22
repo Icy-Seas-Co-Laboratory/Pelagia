@@ -23,3 +23,5 @@ button, input, textarea { font: inherit; } button { border: 1px solid var(--line
 
 .gallery.compact { grid-template-columns: repeat(auto-fill, minmax(min(100%, 135px), 1fr)); }
 .gallery.compact .thumbnail { min-height: 72px; }
+
+.mask-modal { width: min(900px, 94vw); height: min(760px, 94dvh); }

@@ -431,3 +431,67 @@ def test_registry_oracle_edit_imports_into_pelagia_with_prior_annotations_and_re
             ("target_tag", "damaged", "registry-curator"),
             ("image_tag", "blurred", "registry-curator"),
         }
+
+
+def test_registry_truth_mask_release_imports_into_pelagia(roi_repository, tmp_path):
+    import base64
+    import io
+
+    from oracle_data_contracts.datasets.repository import SQLiteDatasetRepository
+    from oracle_data_contracts.datasets.schema import initialize_database
+    from PIL import Image
+
+    working = tmp_path / "mask-working.sqlite"
+    released = tmp_path / "mask-release.sqlite"
+    image = bytes([20, 90, 180, 30, 100, 200])
+    candidate = bytes([0, 0, 1, 0, 1, 1])
+    truth = bytes([0, 255, 255, 0, 0, 255])
+    with closing(sqlite3.connect(working)) as connection, connection:
+        initialize_database(connection, "mask_refinement", name="mask-round-trip")
+        repo = SQLiteDatasetRepository(connection)
+        raster = repo.add_asset(image, encoding="raw", shape=[2, 3], dtype="uint8")
+        initial = repo.add_asset(candidate, encoding="raw", shape=[2, 3], dtype="uint8")
+        item = repo.add_item(source_key="roi-01", image_shape=[2, 3])
+        repo.add_mask_item(
+            item_id=item,
+            image_asset_id=raster.asset_id,
+            candidate_mask_asset_id=initial.asset_id,
+        )
+
+    state = _call("mask_workspace", path=str(working), item_id=item)
+    output = io.BytesIO()
+    Image.frombytes("L", (3, 2), truth).save(output, format="PNG")
+    revision = _call(
+        "save_truth_mask",
+        path=str(working),
+        item_id=item,
+        actor="mask curator",
+        coordinate_grid="image_pixels",
+        expected_fingerprint=state["edit_fingerprint"],
+        truth_png_base64=base64.b64encode(output.getvalue()).decode(),
+    )
+    state = _call("inspect_dataset", path=str(working))
+    release = _call(
+        "create_training_release",
+        path=str(working),
+        destination=str(released),
+        expected_fingerprint=state["edit_fingerprint"],
+    )
+    assert release["lifecycle"] == "frozen"
+    project = _import_copy(roi_repository, released)
+    with roi_repository.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""SELECT source_mask_asset_id,source_candidate_mask_asset_id
+            FROM {roi_repository.schema}.roi_interchange_items WHERE project_id=%s""",
+            (project,),
+        )
+        [imported] = cursor.fetchall()
+        assert imported["source_mask_asset_id"] == revision["asset_id"]
+        assert imported["source_candidate_mask_asset_id"] == initial.asset_id
+
+    with closing(sqlite3.connect(released)) as connection:
+        payload = connection.execute(
+            "SELECT payload FROM assets WHERE asset_id=?", (revision["asset_id"],)
+        ).fetchone()[0]
+        with Image.open(io.BytesIO(payload)) as mask:
+            assert mask.tobytes() == truth

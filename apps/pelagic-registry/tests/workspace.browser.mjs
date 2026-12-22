@@ -16,13 +16,14 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
   const temporary = await mkdtemp(join(tmpdir(), 'registry-browser-'));
   const source = join(temporary, 'source.sqlite');
   const destination = join(temporary, 'export.sqlite');
+  const mask = join(temporary, 'mask.sqlite');
   const project = join(temporary, 'project');
   const library = join(temporary, 'image-library');
   let browser;
   let sidecar;
   let server;
   try {
-    execFileSync(python, [join(import.meta.dirname, 'make_browser_fixture.py'), source, library]);
+    execFileSync(python, [join(import.meta.dirname, 'make_browser_fixture.py'), source, library, mask]);
     const originalSource = await readFile(source);
     await mkdir(project);
     const dist = join(temporary, 'frontend');
@@ -52,8 +53,9 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
     const folders = [project, library];
+    const databases = [source, source, mask];
     await page.exposeFunction('registryTestInvoke', async (command, args) => {
-      if (command === 'pick_dataset_file') return { path: source };
+      if (command === 'pick_dataset_file') return { path: databases.shift() };
       if (command === 'pick_directory') return { path: folders.shift() };
       if (command === 'save_export_file') return { path: destination };
       assert.equal(command, 'registry_call');
@@ -178,6 +180,32 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await page.getByLabel('Pelagia Core concept').selectOption('taxon_animalia');
     await page.getByRole('button', { name: 'Create label', exact: true }).click();
     await expect(page.getByRole('button', { name: 'animalia', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Open dataset', exact: true }).click();
+    await expect(page.locator('.roi-tile')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Edit truth mask' }).click();
+    const editor = page.getByRole('dialog', { name: 'Mask editor' });
+    await expect(editor).toContainText('132 × 118 intrinsic pixels');
+    await editor.getByLabel('Candidate overlay').check();
+    await expect(editor.getByRole('img', { name: 'Candidate mask overlay' })).toBeVisible();
+    await editor.getByRole('button', { name: 'Initialize from candidate' }).click();
+    await editor.locator('canvas.overlay').click({ position: { x: 10, y: 10 } });
+    await editor.getByRole('button', { name: 'Undo', exact: true }).click();
+    await editor.getByLabel('Notes').fill('Browser truth mask');
+    await editor.getByRole('button', { name: 'Save mask revision' }).click();
+    await expect(editor).toBeHidden();
+    const maskItems = await call({ method: 'browse_items', params: { path: mask } });
+    const state = await call({ method: 'mask_workspace', params: { path: mask, item_id: maskItems.items[0].item_id } });
+    assert.equal(state.current_annotation.notes, 'Browser truth mask');
+    assert.ok(state.candidate_data_url && state.truth_data_url);
+
+    await page.getByRole('button', { name: 'Revise bounding box' }).click();
+    const geometry = page.getByRole('dialog', { name: 'Revise bounding box' });
+    await geometry.getByLabel('X', { exact: true }).fill('1');
+    await geometry.getByLabel('Width', { exact: true }).fill('131');
+    await geometry.getByLabel('Reason').fill('Discard edge pixel from object extent');
+    await geometry.getByRole('button', { name: 'Create revised ROI' }).click();
+    await expect(geometry).toBeHidden();
+    await expect(page.locator('.roi-tile')).toHaveCount(2);
     assert.deepEqual(pageErrors, []);
   } finally {
     await browser?.close();

@@ -77,6 +77,30 @@ def build_fixture(path):
             )
 
 
+def build_mask_fixture(path):
+    with closing(sqlite3.connect(path)) as connection, connection:
+        initialize_database(connection, "mask_refinement", name="browser-mask")
+        repo = SQLiteDatasetRepository(connection)
+        image = specimen(0)
+        pixels = np.asarray(image)
+        shape = [image.height, image.width]
+        asset = repo.add_asset(
+            pixels.tobytes(), encoding="raw", shape=shape, dtype="uint8"
+        )
+        candidate = repo.add_asset(
+            (pixels > 100).astype(np.uint8).tobytes(),
+            encoding="raw",
+            shape=shape,
+            dtype="uint8",
+        )
+        item = repo.add_item(source_key="mask-roi", image_shape=shape)
+        repo.add_mask_item(
+            item_id=item,
+            image_asset_id=asset.asset_id,
+            candidate_mask_asset_id=candidate.asset_id,
+        )
+
+
 if __name__ == "__main__":
     build_fixture(sys.argv[1])
     if len(sys.argv) > 2:
@@ -85,4 +109,8 @@ if __name__ == "__main__":
             folder = library / name
             folder.mkdir(parents=True)
             specimen(index).save(folder / f"roi-{index}.png")
-        (library / "metadata.toml").write_text('[dataset]\ntitle = "Folder source metadata"\n', encoding="utf-8")
+        (library / "metadata.toml").write_text(
+            '[dataset]\ntitle = "Folder source metadata"\n', encoding="utf-8"
+        )
+    if len(sys.argv) > 3:
+        build_mask_fixture(sys.argv[3])

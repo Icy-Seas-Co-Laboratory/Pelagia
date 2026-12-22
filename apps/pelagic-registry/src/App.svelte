@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import RoiViewer from './RoiViewer.svelte';
+  import MaskEditor from './MaskEditor.svelte';
 
   type JsonRecord = Record<string, unknown>;
   type Item = {
@@ -43,6 +44,12 @@
   let savedViews = $state<JsonRecord[]>([]); let savedViewName = $state('');
   let frozenSelection = $state<JsonRecord | null>(null);
   let viewerOpen = $state(false);
+  let maskWorkspace = $state<JsonRecord | null>(null);
+  let geometryDraft = $state<[number | undefined, number | undefined, number | undefined, number | undefined] | null>(null);
+  let geometryReason = $state('');
+  let cropEnabled = $state(false);
+  let cropDraft = $state<[number | undefined, number | undefined, number | undefined, number | undefined]>([0, 0, undefined, undefined]);
+  let revisionError = $state<string | null>(null);
   let error = $state<string | null>(null);
   let notice = $state('Open an Oracle Builder SQLite dataset to begin curation.');
   let busy = $state(false);
@@ -227,15 +234,10 @@
       const result = await call('import_dataset', { project_path: projectPath, source_path: sourcePath, managed: true });
       project = result.project as JsonRecord;
       const imported = result.dataset as JsonRecord;
-      dataset = imported;
-      datasetPath = String(imported.path ?? '');
-      if (!datasetPath) throw new Error('The imported dataset did not return a managed path.');
-      const labelResult = await call('list_labels', { path: datasetPath });
-      labels = Array.isArray(labelResult.labels) ? labelResult.labels as JsonRecord[] : [];
-      await loadItems(true);
-      focusedId = items[0]?.item_id ?? null; selected = new Set(); detail = null;
+      const path = String(imported.path ?? '');
+      if (!path) throw new Error('The imported dataset did not return a managed path.');
+      await loadDataset(path);
       notice = `Imported a managed SQLite working copy with ${items.length.toLocaleString()} ROI${items.length === 1 ? '' : 's'}.`;
-      if (focusedId) await focus(focusedId);
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
@@ -630,6 +632,58 @@
     if (focusedId) await focus(focusedId);
   }
 
+  async function openMaskWorkspace(): Promise<void> {
+    if (!datasetPath || !focusedId) return;
+    busy = true; error = null; revisionError = null;
+    try {
+      const workspace = await call('mask_workspace', { path: datasetPath, item_id: focusedId });
+      if (!workspace.image_data_url) throw new Error('A pixel-aligned ROI image is unavailable for this workspace.');
+      maskWorkspace = workspace;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function saveTruthMask(png: string, notes: string): Promise<void> {
+    if (!datasetPath || !maskWorkspace) return;
+    busy = true; revisionError = null;
+    try {
+      await call('save_truth_mask', {
+        path: datasetPath, item_id: maskWorkspace.item_id, truth_png_base64: png,
+        coordinate_grid: maskWorkspace.coordinate_grid, actor: annotator.trim() || 'local curator',
+        notes, expected_fingerprint: maskWorkspace.edit_fingerprint,
+      });
+      maskWorkspace = null;
+      notice = 'Saved an accepted truth-mask revision.';
+      await refresh();
+    } catch (reason) { revisionError = errorMessage(reason); } finally { busy = false; }
+  }
+
+  function openGeometry(): void {
+    if (!detail || detail.item_id !== focusedId) return;
+    const geometry = detail.geometry as JsonRecord | null;
+    const shape = Array.isArray(detail.shape_json) ? detail.shape_json : JSON.parse(String(detail.shape_json ?? '[]'));
+    geometryDraft = geometry?.coordinate_space === 'image_pixels'
+      ? [Number(geometry.bbox_x), Number(geometry.bbox_y), Number(geometry.bbox_w), Number(geometry.bbox_h)]
+      : [0, 0, Number(shape[1]) || undefined, Number(shape[0]) || undefined];
+    cropDraft = [0, 0, Number(shape[1]) || undefined, Number(shape[0]) || undefined];
+    cropEnabled = false;
+    geometryReason = ''; revisionError = null;
+  }
+
+  async function saveGeometry(): Promise<void> {
+    if (!datasetPath || !focusedId || !geometryDraft) return;
+    busy = true; revisionError = null;
+    try {
+      const result = await call('revise_geometry', {
+        path: datasetPath, item_id: focusedId, bbox: geometryDraft, crop: cropEnabled ? cropDraft : null, coordinate_grid: 'image_pixels',
+        reason: geometryReason.trim(), actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint,
+      });
+      geometryDraft = null; collectionId = null; frozenSelection = null;
+      focusedId = String(result.item_id);
+      notice = result.unchanged ? 'The bounding box already matches.' : 'Created an ROI geometry revision for review.';
+      await refresh();
+    } catch (reason) { revisionError = errorMessage(reason); } finally { busy = false; }
+  }
+
   async function showMetadata(): Promise<void> {
     if (!datasetPath) return;
     busy = true; error = null;
@@ -738,7 +792,7 @@
 
 <svelte:head><meta name="theme-color" content={theme === 'dark' ? '#11191d' : '#eff5f5'} /></svelte:head>
 <svelte:window onkeydown={(event) => {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || viewerOpen || maskWorkspace || geometryDraft || historyOpen) return;
   const target = event.target as HTMLElement;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return;
   if (event.key === ' ') { if (focusedId) { event.preventDefault(); toggle(focusedId); } }
@@ -792,11 +846,14 @@
 
     <aside class="inspector" aria-label="Focused ROI inspector">
       {#if focused}<div class="inspector-heading"><small>Focused ROI</small><h1>{focused.label ?? 'Unlabeled'}</h1><code>{focused.item_id}</code></div><div class="focus-preview">{#if focused.image_url}<img src={focused.image_url} alt={`Focused ROI ${focused.item_id}`} />{:else}<span>Preview unavailable</span>{/if}</div>
-      <section><h2>Annotate</h2>{#if focused.label_status === 'candidate'}<p class="candidate-callout">Folder-import candidate. Choose its classification and use Accept / assign label before verification.</p>{/if}<label>Classification<input bind:value={annotation} list="dataset-labels" placeholder="Choose a dataset label" disabled={writeBlocked} /><datalist id="dataset-labels">{#each labels as label}<option value={String(label.name)}></option>{/each}</datalist></label><label>Actor<input bind:value={annotator} placeholder="Your name" disabled={writeBlocked} /></label><button class="primary" onclick={() => saveAnnotation()} disabled={busy || writeBlocked || !annotation.trim()}>Accept / assign label</button></section>
+      <section><h2>Annotate</h2>{#if focused.label_status === 'candidate'}<p class="candidate-callout">Folder-import candidate. Choose its classification and use Accept / assign label before verification.</p>{/if}<label>Classification<input bind:value={annotation} list="dataset-labels" placeholder="Choose a dataset label" disabled={writeBlocked} /><datalist id="dataset-labels">{#each labels as label}<option value={String(label.name)}></option>{/each}</datalist></label><label>Actor<input bind:value={annotator} placeholder="Your name" disabled={writeBlocked && dataset?.can_edit_mask !== true} /></label><button class="primary" onclick={() => saveAnnotation()} disabled={busy || writeBlocked || !annotation.trim()}>Accept / assign label</button></section>
       <section><h2>Review</h2><div class="button-row"><button onclick={() => review('verified')} disabled={busy || writeBlocked || focused.label_status === 'candidate'}>Verify <kbd>V</kbd></button><button onclick={() => review('needs_review')} disabled={busy || writeBlocked}>Needs review <kbd>F</kbd></button><button onclick={() => setFlagged(!focused.flagged)} disabled={busy || writeBlocked}>{focused.flagged ? 'Clear flag' : 'Flag ROI'}</button><button onclick={undoAnnotation} disabled={busy || writeBlocked || !focused.annotation_id}>Undo label</button></div><details><summary>Label shortcuts</summary><div class="shortcut-grid">{#each ['0','1','2','3','4','5','6','7','8','9'] as digit}<label><kbd>{digit}</kbd><select value={shortcutLabelIds[digit] ?? ''} onchange={(event) => setShortcut(digit, (event.currentTarget as HTMLSelectElement).value)}><option value="">Unassigned</option>{#each labels as label}<option value={String(label.label_id)}>{String(label.name)}</option>{/each}</select></label>{/each}</div></details></section>
       <section><h2>Descriptors</h2><p class="chip-row">{#each [...(focused.target_descriptors ?? []), ...(focused.image_descriptors ?? [])] as tag}<span class="tag">{tag}</span>{:else}<span class="muted">No descriptors</span>{/each}</p><label>Target descriptor<input bind:value={targetDescriptor} placeholder="e.g. damaged" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('target'); } }} /></label><label>Image descriptor<input bind:value={imageDescriptor} placeholder="e.g. blurry" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('image'); } }} /></label></section>
       <section><h2>Model evidence</h2>{#each modelEvidence as evidence (String(evidence.model_artifact_id ?? evidence.created_at ?? evidence.prediction_name))}<div class="evidence-row"><strong>{String(evidence.prediction_name ?? 'No prediction')}</strong>{#if typeof evidence.prediction_confidence === 'number'}<span>{Math.round(evidence.prediction_confidence * 100)}%</span>{/if}<small>{String(evidence.model_name ?? 'Unknown model')} · {String(evidence.run_status ?? 'unknown status')}</small><details><summary>Model provenance</summary><dl><dt>Artifact</dt><dd>{String(evidence.model_artifact_id ?? 'Unknown')}</dd><dt>Recorded</dt><dd>{String(evidence.created_at ?? 'Unknown')}</dd></dl></details></div>{:else}<p class="muted">No model evidence.</p>{/each}</section>
-      <section><h2>Provenance</h2><dl><dt>Source</dt><dd>{focused.source ?? 'Unknown'}</dd><dt>Label</dt><dd>{focused.label_status ?? 'None'}</dd><dt>Review</dt><dd>{focused.review ?? 'Unreviewed'}</dd></dl><button onclick={() => viewerOpen = true}>Open ROI viewer</button><button onclick={showHistory}>View history</button></section>
+      <section><h2>Provenance</h2><dl><dt>Source</dt><dd>{focused.source ?? 'Unknown'}</dd><dt>Label</dt><dd>{focused.label_status ?? 'None'}</dd><dt>Review</dt><dd>{focused.review ?? 'Unreviewed'}</dd></dl><button onclick={() => viewerOpen = true}>Open ROI viewer</button><button onclick={showHistory}>View history</button>
+      {#if dataset?.dataset_type === 'mask_refinement'}<button onclick={openMaskWorkspace} disabled={busy}>{dataset.can_edit_mask ? 'Edit truth mask' : 'View masks'}</button>{/if}
+      {#if dataset?.can_revise_geometry}<button onclick={openGeometry} disabled={busy || detail?.item_id !== focusedId}>Revise bounding box</button>{/if}
+      </section>
       {:else}<div class="empty-inspector">Select an ROI to inspect its imagery, curation state, provenance, and history.</div>{/if}
     </aside>
   </section>
@@ -815,4 +872,35 @@
 {#if folderImportOpen && folderImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-import-title"><header><h1 id="folder-import-title">Import folder preview</h1><button onclick={() => folderImportOpen = false}>×</button></header><div class="form-fields"><label>Dataset name<input bind:value={folderImportName} /></label><p>{Number(folderImport.image_count ?? 0).toLocaleString()} images found. Mode {String(folderImport.mode ?? 'auto')}.</p><label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label>{#if Array.isArray(folderImport.classes) && folderImport.classes.length}<p>Classes {folderImport.classes.map(String).join(', ')}</p>{/if}{#if Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length}<p class="warning-text">{folderImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}{#if Array.isArray(folderImport.errors) && folderImport.errors.length}<pre>{folderImport.errors.map(String).join('\n')}</pre>{/if}</div><footer><button onclick={() => folderImportOpen = false}>Cancel</button><button class="primary" onclick={importFolder} disabled={busy || (Array.isArray(folderImport.errors) && folderImport.errors.length > 0) || (folderDuplicatePolicy === 'error' && Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length > 0)}>Create managed dataset</button></footer></div></div>{/if}
 {#if imageImportOpen && imageImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="image-import-title"><header><h1 id="image-import-title">Import images preview</h1><button onclick={() => imageImportOpen = false}>×</button></header><div class="form-fields"><label>Dataset name<input bind:value={imageImportName} /></label><p>{Number(imageImport.image_count ?? 0).toLocaleString()} images found.</p>{#if Array.isArray(imageImport.duplicate_groups) && imageImport.duplicate_groups.length}<p class="warning-text">{imageImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}<label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label></div><footer><button onclick={() => imageImportOpen = false}>Cancel</button><button class="primary" onclick={importImages} disabled={busy}>Create managed dataset</button></footer></div></div>{/if}
 {#if metadataOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="metadata-title"><header><h1 id="metadata-title">Dataset metadata</h1><button onclick={() => metadataOpen = false}>×</button></header><div class="form-fields"><label>Name<input bind:value={metadataName} disabled={writeBlocked} /></label><label>Title<input bind:value={metadataTitle} disabled={writeBlocked} /></label><label>Description<textarea bind:value={metadataDescription} disabled={writeBlocked}></textarea></label><label>Version<input bind:value={metadataVersion} disabled={writeBlocked} /></label><details><summary>Scientific and curation context</summary>{#each ['contributors','license','citation','source','acquisition','instrument','calibration','imaging','curation'] as key}<label>{key}<textarea value={metadataDetails[key] ?? ''} oninput={(event) => metadataDetails = { ...metadataDetails, [key]: (event.currentTarget as HTMLTextAreaElement).value }} disabled={writeBlocked}></textarea></label>{/each}</details><details><summary>Raw source documents and event history</summary><pre>{metadataDocumentsText}</pre></details></div><footer><button onclick={attachMetadataDocument} disabled={busy || writeBlocked}>Attach document</button><button onclick={() => metadataOpen = false}>Cancel</button><button class="primary" onclick={saveMetadata} disabled={busy || writeBlocked}>Save metadata</button></footer></div></div>{/if}
-{#if historyOpen}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="history-title"><header><h1 id="history-title">ROI history</h1><button onclick={() => historyOpen = false}>×</button></header><div class="history-rows">{#each [...historyEntries(detail?.history), ...historyEntries(detail?.review_history), ...historyEntries(detail?.flag_history)].sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))) as entry}<article><strong>{historyKind(entry)}</strong><span>{historyActor(entry)}</span><small>{historyTime(entry)}</small><small>{String(entry.label_name ?? entry.flagged ?? entry.notes ?? '')}</small><details><summary>Raw record</summary><pre>{JSON.stringify(entry, null, 2)}</pre></details></article>{:else}<p class="muted">No recorded history.</p>{/each}</div><footer><button onclick={() => historyOpen = false}>Close</button></footer></div></div>{/if}
+{#if historyOpen}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="history-title"><header><h1 id="history-title">ROI history</h1><button onclick={() => historyOpen = false}>×</button></header><div class="history-rows">{#each [...historyEntries(detail?.history), ...historyEntries(detail?.review_history), ...historyEntries(detail?.flag_history), ...historyEntries(detail?.geometry_history)].sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))) as entry}<article><strong>{historyKind(entry)}</strong><span>{historyActor(entry)}</span><small>{historyTime(entry)}</small><small>{String(entry.label_name ?? entry.flagged ?? entry.notes ?? entry.reason ?? '')}</small><details><summary>Raw record</summary><pre>{JSON.stringify(entry, null, 2)}</pre></details></article>{:else}<p class="muted">No recorded history.</p>{/each}</div><footer><button onclick={() => historyOpen = false}>Close</button></footer></div></div>{/if}
+
+{#if maskWorkspace}
+  <div class="modal-backdrop"><div class="modal mask-modal" role="dialog" aria-modal="true" aria-label="Mask editor">
+    {#if revisionError}<p class="message error" role="alert">{revisionError}</p>{/if}
+    <MaskEditor workspace={maskWorkspace} saving={busy} onclose={() => maskWorkspace = null} onsave={saveTruthMask} />
+  </div></div>
+{/if}
+{#if geometryDraft}
+  <div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="geometry-title">
+    <header><h1 id="geometry-title">Revise bounding box</h1></header>
+    <div class="form-fields">
+      <p>Use pixels in the stored ROI image, measured from the top left. A correction creates a new ROI for review and retains the original image, annotations, and evidence on the source ROI.</p>
+      <div class="range-inputs">
+        <label>X<input type="number" min="0" bind:value={geometryDraft[0]} /></label>
+        <label>Y<input type="number" min="0" bind:value={geometryDraft[1]} /></label>
+        <label>Width<input type="number" min="1" bind:value={geometryDraft[2]} /></label>
+        <label>Height<input type="number" min="1" bind:value={geometryDraft[3]} /></label>
+      </div>
+      <label><input type="checkbox" bind:checked={cropEnabled} /> Create a cropped image</label>
+      {#if cropEnabled}<div class="range-inputs">
+        <label>Crop X<input type="number" min="0" bind:value={cropDraft[0]} /></label>
+        <label>Crop Y<input type="number" min="0" bind:value={cropDraft[1]} /></label>
+        <label>Crop width<input type="number" min="1" bind:value={cropDraft[2]} /></label>
+        <label>Crop height<input type="number" min="1" bind:value={cropDraft[3]} /></label>
+      </div>{/if}
+      <label>Reason<textarea bind:value={geometryReason}></textarea></label>
+      {#if revisionError}<p class="message error" role="alert">{revisionError}</p>{/if}
+    </div>
+    <footer><button onclick={() => geometryDraft = null}>Cancel</button><button class="primary" onclick={saveGeometry} disabled={busy || !geometryReason.trim() || geometryDraft.some((value) => value === undefined) || (cropEnabled && cropDraft.some((value) => value === undefined))}>Create revised ROI</button></footer>
+  </div></div>
+{/if}

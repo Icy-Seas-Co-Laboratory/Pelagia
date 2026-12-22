@@ -9,18 +9,20 @@ order and acceptance checks.
 Oracle V1.5 working classification files support direct and managed-copy edits,
 label history, reviews, image and target descriptors, and core dataset metadata.
 Native folder import previews class mappings and duplicate content before
-building a managed SQLite file. Mask-refinement datasets support inspection and
-preservation export. Focused PostgreSQL tests cover import of Registry-edited
-Oracle data and re-import of a real Pelagia archive copied by Registry.
+building a managed SQLite file. Native mask-refinement datasets support
+revisioned truth-mask edits and Oracle training checkpoints. Focused PostgreSQL
+tests cover import of Registry-edited classification and mask data and
+re-export of a real Pelagia archive edited by Registry.
 
 Curators can create dataset labels and materialize mappings to the bundled
 Pelagia Core catalog. Supported Pelagia classification archives now reconcile
 assignment, review, descriptor, and flag edits with their preservation records.
 The PostgreSQL round-trip test covers re-import and re-export, stale source
 rejection, and rollback after an interrupted edit. An Oracle frozen checkpoint
-retains the preservation graph and can be forked to a working copy. Independent
-collection membership, comparison, transfers, and mask editing are tracked as
-separate milestones.
+retains the preservation graph and can be forked to a working copy. Registry supports collection membership and subset exports, exact comparison and
+recoverable native transfers, saved review views, frozen bulk selections, and
+native bounding-box and crop revisions. The roadmap records compatibility
+limits and checks still outstanding.
 
 This tracker is the maintained implementation checklist for the architecture
 specification and UI standard. Status is intentionally conservative: a control

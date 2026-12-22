@@ -45,9 +45,9 @@ def _display_array(array: np.ndarray) -> np.ndarray:
     return np.clip(values, 0, 255).astype(np.uint8)
 
 
-def _array_image(
-    payload: bytes, coding: str, shape: object, dtype: str, bgr: bool
-) -> Image.Image:
+def decode_preview_array(
+    payload: bytes, coding: str, shape: object, dtype: str
+) -> np.ndarray:
     dimensions = json.loads(shape) if isinstance(shape, str) else shape
     if not isinstance(dimensions, (list, tuple)) or len(dimensions) not in (2, 3):
         raise ValueError("Unsupported ROI raster shape")
@@ -72,9 +72,13 @@ def _array_image(
         )
     if len(payload) != expected_bytes:
         raise ValueError("ROI bytes do not match its raster metadata")
-    raster = _display_array(
-        np.frombuffer(payload, dtype=raster_type).reshape(dimensions)
-    )
+    return np.frombuffer(payload, dtype=raster_type).reshape(dimensions)
+
+
+def _array_image(
+    payload: bytes, coding: str, shape: object, dtype: str, bgr: bool
+) -> Image.Image:
+    raster = _display_array(decode_preview_array(payload, coding, shape, dtype))
     if raster.ndim == 3 and raster.shape[2] == 1:
         raster = raster[:, :, 0]
     elif raster.ndim == 3 and bgr:
@@ -103,6 +107,7 @@ def preview_data_url(
     *,
     max_edge: int = 768,
     bgr: bool = False,
+    exact_size: tuple[int, int] | None = None,
 ) -> str | None:
     if not payload or len(payload) > MAX_PREVIEW_PAYLOAD:
         return None
@@ -112,9 +117,13 @@ def preview_data_url(
             if dtype is None:
                 return None
             with _array_image(payload, coding, shape, dtype, bgr) as image:
+                if exact_size is not None and image.size != exact_size:
+                    return None
                 return _png_data_url(image, max_edge)
         with Image.open(io.BytesIO(payload), formats=_IMAGE_FORMATS) as image:
             if image.width * image.height > MAX_PREVIEW_PIXELS:
+                return None
+            if exact_size is not None and image.size != exact_size:
                 return None
             return _png_data_url(image, max_edge)
     except (

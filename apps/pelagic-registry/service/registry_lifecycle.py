@@ -191,11 +191,42 @@ def _training_readiness(
               AND ma.is_current=1 AND ma.status='accepted'
             WHERE ma.annotation_id IS NULL ORDER BY mi.item_id"""
         ).fetchall()
+        from registry_mask_edit import (
+            MaskEditError,
+            aligned_asset_preview,
+            image_dimensions,
+        )
+
+        invalid_rasters = []
+        for item_id, image_id, shape, candidate_id, truth_id in connection.execute(
+            """SELECT mi.item_id,mi.image_asset_id,img.shape_json,mi.candidate_mask_asset_id,ma.mask_asset_id
+            FROM mask_refinement_items mi JOIN assets img ON img.asset_id=mi.image_asset_id
+            JOIN mask_annotations ma ON ma.item_id=mi.item_id AND ma.is_current=1 AND ma.status='accepted'
+            WHERE mi.candidate_mask_asset_id IS NOT NULL"""
+        ):
+            try:
+                width, height = image_dimensions(shape)
+                valid = (
+                    aligned_asset_preview(connection, image_id, width, height)
+                    and aligned_asset_preview(
+                        connection, candidate_id, width, height, mask=True
+                    )
+                    and aligned_asset_preview(
+                        connection, truth_id, width, height, mask=True
+                    )
+                )
+            except MaskEditError:
+                valid = False
+            if not valid:
+                invalid_rasters.append(item_id)
         return {
             "task": dataset_type,
-            "ready": not missing_candidate and not missing_truth,
+            "ready": not missing_candidate
+            and not missing_truth
+            and not invalid_rasters,
             "missing_candidate_masks": [row[0] for row in missing_candidate],
             "missing_current_accepted_truth_masks": [row[0] for row in missing_truth],
+            "invalid_or_misaligned_rasters": invalid_rasters,
         }
     raise RegistryLifecycleError(f"Unsupported training task {dataset_type!r}")
 

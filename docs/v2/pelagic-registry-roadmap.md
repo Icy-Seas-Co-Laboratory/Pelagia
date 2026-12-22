@@ -154,6 +154,14 @@ operations in the native app as well as the browser harness.
 
 ## 5. Mask and geometry editing
 
+**Implemented for native Oracle V1.5 working files.** The mask workspace
+shows candidate and truth overlays on the exact stored ROI grid. Edits append
+an accepted revision and preserve the source image and candidate. Native
+bounding-box and supported lossless crop corrections create a derived ROI with
+explicit source geometry and fresh review requirements. Bound mask and geometry
+writes remain outside the supported preservation contract. Geometry revisions
+use whole-file export pending subset lineage support.
+
 - Add candidate and truth-mask overlays and a focused mask editor with brush,
   erase, and undo. Save a new accepted mask revision with the actor, source
   revision, and coordinate frame. Keep candidate masks and original image bytes
