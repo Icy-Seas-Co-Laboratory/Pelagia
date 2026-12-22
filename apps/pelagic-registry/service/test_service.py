@@ -96,6 +96,35 @@ def test_classification_curation_history_and_export(tmp_path: Path):
     assert exported["fingerprint"] == call("inspect_dataset", path=path)["fingerprint"]
 
 
+def test_restore_first_classification_and_reject_stale_history(tmp_path: Path):
+    path = make_dataset(tmp_path / "source.sqlite")
+    prepared = call("prepare_dataset", path=path)
+    collections = call("list_collections", path=path)["collections"]
+    assert [(row["name"], row["member_count"]) for row in collections] == [("sample", 1)]
+    call("prepare_dataset", path=path)
+    assert call("list_collections", path=path)["collections"] == collections
+    assert call("select_matching_items", path=path, filters={})["item_ids"] == ["item-a"]
+    assigned = call(
+        "assign_classification", path=path, item_ids=["item-a"], label_id="label-a",
+        expected_fingerprint=prepared["edit_fingerprint"],
+    )
+    change = assigned["changes"][0]
+    assert change["before"] is None
+    undone = call(
+        "restore_classifications", path=path, direction="undo",
+        targets=[{"item_id": "item-a", "annotation_id": change["before"]}],
+        expected_fingerprint=assigned["edit_fingerprint"],
+    )
+    assert call("item_detail", path=path, item_id="item-a")["label_name"] is None
+    redo = [{"item_id": "item-a", "annotation_id": change["after"]}]
+    with pytest.raises(service.ServiceError, match="changed since"):
+        call("restore_classifications", path=path, direction="redo", targets=redo,
+             expected_fingerprint=assigned["edit_fingerprint"])
+    call("restore_classifications", path=path, direction="redo", targets=redo,
+         expected_fingerprint=undone["edit_fingerprint"])
+    assert call("item_detail", path=path, item_id="item-a")["label_name"] == "copepod"
+
+
 def test_frozen_and_pelagia_bound_files_reject_writes(tmp_path: Path):
     path = make_dataset(tmp_path / "source.sqlite")
     with sqlite3.connect(path) as connection:
@@ -147,6 +176,10 @@ def test_folder_preview_and_managed_class_import(tmp_path: Path):
         "detritus",
     ]
     assert imported["project"]["datasets"][0]["name"] == "folder-data"
+    call("prepare_dataset", path=path, actor="curator")
+    assert {
+        row["name"]: row["member_count"] for row in call("list_collections", path=path)["collections"]
+    } == {"folder-data": 2}
 
 
 def test_folder_import_rejects_duplicate_content_by_default(tmp_path: Path):

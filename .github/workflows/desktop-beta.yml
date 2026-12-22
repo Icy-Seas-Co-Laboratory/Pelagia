@@ -36,6 +36,7 @@ concurrency:
 
 jobs:
   prepare:
+    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'pelagic-registry-v')
     runs-on: ubuntu-24.04
     outputs:
       source_sha: ${{ steps.context.outputs.source_sha }}

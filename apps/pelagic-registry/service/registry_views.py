@@ -391,6 +391,12 @@ def query_items(
     }
 
 
+def matching_item_ids(
+    connection: sqlite3.Connection, filters: dict[str, Any], sort: str
+) -> list[str]:
+    return [row["item_id"] for row in _query(connection, filters, sort)]
+
+
 def ensure_selection_schema(connection: sqlite3.Connection) -> None:
     connection.execute("""CREATE TABLE IF NOT EXISTS registry_selection_snapshots (
         selection_token TEXT PRIMARY KEY,dataset_id TEXT NOT NULL,revision_id TEXT NOT NULL,edit_fingerprint TEXT NOT NULL,

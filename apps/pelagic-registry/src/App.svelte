@@ -1,7 +1,7 @@
 <script lang="ts">
   import { SvelteMap } from 'svelte/reactivity';
   import scientificMetadataExample from '../../../docs/metadata.example.toml?raw';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { dialogFocus } from './dialogFocus';
   import RoiViewer from './RoiViewer.svelte';
@@ -42,6 +42,7 @@
     ['bytes_desc', 'Byte size · largest'], ['bytes_asc', 'Byte size · smallest'],
   ];
   type EditScope = 'focused' | 'batch';
+  type ClassificationChange = { item_id: string; before: string | null; after: string };
   type RailSide = 'left' | 'right';
   const navigationTabs = ['Collections', 'Filters'] as const;
   const inspectorTabs = ['Curate', 'Evidence', 'History'] as const;
@@ -73,6 +74,9 @@
   let batchValue = $state('');
   let batchLabelUndo = $state<string[]>([]);
   let batchUndoFingerprint = $state('');
+  let undoEdits: ClassificationChange[][] = [];
+  let redoEdits: ClassificationChange[][] = [];
+  let historyFingerprint = '';
   let collectionEditId = $state<string | null>(null);
   let navigation: HTMLElement | undefined = $state();
   let inspector: HTMLElement | undefined = $state();
@@ -389,7 +393,7 @@
   }
 
   async function loadDataset(path: string): Promise<void> {
-    const opened = await call('inspect_dataset', { path });
+    const opened = await call('prepare_dataset', { path, actor: annotator });
     if (datasetPath !== path) {
       clearTimeout(filterTimer); collectionId = null; clearFilterDraft(); sort = 'dataset_order'; randomSeed = '';
       activeView = 'dataset'; openViews = []; datasetView = null;
@@ -399,6 +403,7 @@
     dataset = (opened.dataset as JsonRecord | undefined) ?? opened;
     focusedId = null; selected = new Set(); selectionAnchor = null; detail = null; frozenSelection = null;
     batchLabelUndo = []; collectionEventId = ''; inspectorTab = 'Curate';
+    undoEdits = []; redoEdits = []; historyFingerprint = '';
     narrowPanel = null; annotation = ''; targetDescriptor = ''; imageDescriptor = ''; datasetTotal = Number(dataset.item_count ?? 0);
     items = []; itemOffset = 0; itemTotal = 0;
     const labelResult = await call('list_labels', { path });
@@ -443,7 +448,7 @@
       const selectionResult = await invoke<JsonRecord>('pick_dataset_file');
       const sourcePath = String(selectionResult?.path ?? '');
       if (!sourcePath) return;
-      const result = await call('import_dataset', { project_path: projectPath, source_path: sourcePath, managed: true });
+      const result = await call('import_dataset', { project_path: projectPath, source_path: sourcePath, managed: true, actor: annotator });
       project = result.project as JsonRecord;
       const imported = result.dataset as JsonRecord;
       const path = String(imported.path ?? '');
@@ -621,8 +626,15 @@
     if (!datasetPath || !itemTotal || busy || browsing) return;
     busy = true; error = null;
     try {
+      if (writeBlocked) {
+        const result = await call('select_matching_items', { path: datasetPath, filters: appliedFilters,
+          collection_id: collectionId, sort: appliedSort, expected_fingerprint: editFingerprint });
+        selected = new Set(Array.isArray(result.item_ids) ? result.item_ids.map(String) : []);
+        return;
+      }
       frozenSelection = await call('freeze_selection', { path: datasetPath, filters: appliedFilters,
         collection_id: collectionId, sort: appliedSort, expected_fingerprint: editFingerprint });
+      selected = new Set();
       items = items.map((item) => ({ ...item, frozen: true }));
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
@@ -984,6 +996,76 @@
     selected = next;
   }
 
+  function activateItem(itemId: string, event: MouseEvent): void {
+    if (event.shiftKey) toggle(itemId, true);
+    else if (event.ctrlKey || event.metaKey || event.detail === 2) toggle(itemId);
+    else selectionAnchor = itemId;
+    void focus(itemId);
+  }
+
+  async function moveFocus(direction: string, extend: boolean): Promise<void> {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>('.result-pane [data-roi-id]'));
+    const active = document.activeElement?.closest<HTMLElement>('[data-roi-id]');
+    const current = active ?? nodes.find((node) => node.dataset.roiId === focusedId);
+    const index = current ? nodes.indexOf(current) : -1;
+    let next: HTMLElement | undefined;
+    if (!current) next = nodes[0];
+    else if (mode === 'table' || direction === 'ArrowLeft' || direction === 'ArrowRight') {
+      const reverse = direction === 'ArrowLeft' || direction === 'ArrowUp';
+      next = nodes[index + (reverse ? -1 : 1)];
+    } else {
+      const origin = current.getBoundingClientRect();
+      const center = origin.left + origin.width / 2;
+      const directionSign = direction === 'ArrowUp' ? -1 : 1;
+      let rowDistance = Infinity;
+      let horizontalDistance = Infinity;
+      for (const node of nodes) {
+        const bounds = node.getBoundingClientRect();
+        const distance = directionSign * (bounds.top - origin.top);
+        const horizontal = Math.abs(bounds.left + bounds.width / 2 - center);
+        if (distance < 1 || distance > rowDistance || (distance === rowDistance && horizontal >= horizontalDistance)) continue;
+        next = node;
+        rowDistance = distance;
+        horizontalDistance = horizontal;
+      }
+    }
+    if (!next && (direction === 'ArrowDown' || direction === 'ArrowRight') && itemOffset < itemTotal) {
+      const previousCount = nodes.length;
+      await loadMore();
+      await tick();
+      next = document.querySelectorAll<HTMLElement>('.result-pane [data-roi-id]')[previousCount];
+    }
+    const id = next?.dataset.roiId;
+    if (!id) return;
+    if (extend) {
+      selectionAnchor ??= current?.dataset.roiId ?? focusedId;
+      toggle(id, true);
+    } else selectionAnchor = id;
+    next?.focus();
+    void focus(id);
+  }
+
+  async function stepClassificationHistory(direction: 'undo' | 'redo'): Promise<void> {
+    const from = direction === 'undo' ? undoEdits : redoEdits;
+    const to = direction === 'undo' ? redoEdits : undoEdits;
+    const changes = from.at(-1);
+    if (busy || writeBlocked || !datasetPath || !changes || historyFingerprint !== editFingerprint) return;
+    busy = true; error = null;
+    try {
+      const result = await call('restore_classifications', { path: datasetPath, direction, actor: annotator,
+        expected_fingerprint: editFingerprint, targets: changes.map((change) => ({
+          item_id: change.item_id, annotation_id: direction === 'undo' ? change.before : change.after,
+        })) });
+      from.pop(); to.push(changes);
+      frozenSelection = null;
+      batchLabelUndo = [];
+      await refresh();
+      historyFingerprint = String(result.edit_fingerprint ?? '');
+      if (focused) annotation = focused.label ?? '';
+      notice = direction === 'undo' ? 'Undid classification edit.' : 'Redid classification edit.';
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
   async function saveAnnotation(labelName = annotation, scope: EditScope = 'focused'): Promise<void> {
     const { ids, token, count } = editTarget(scope);
     if (busy || writeBlocked || !labelName.trim() || !count) return;
@@ -992,6 +1074,9 @@
       const selectedLabel = labels.find((label) => String(label.name) === labelName.trim());
       if (!selectedLabel?.label_id || !datasetPath) throw new Error('Choose a dataset classification from the loaded vocabulary.');
       const result = await call('assign_classification', { path: datasetPath, item_ids: ids, selection_token: token, label_id: selectedLabel.label_id, actor: annotator, expected_fingerprint: editFingerprint });
+      if (historyFingerprint !== editFingerprint) undoEdits = [];
+      redoEdits = [];
+      if (Array.isArray(result.changes)) undoEdits.push(result.changes as ClassificationChange[]);
       if (scope === 'batch') {
         batchLabelUndo = result.can_undo === true && Array.isArray(result.annotation_ids) ? result.annotation_ids.map(String) : [];
         batchOperation = null;
@@ -999,6 +1084,7 @@
       frozenSelection = null;
       notice = `Saved label for ${count.toLocaleString()} ROI${count === 1 ? '' : 's'}.`;
       await refresh();
+      historyFingerprint = String(result.edit_fingerprint ?? '');
       if (scope === 'batch') batchUndoFingerprint = editFingerprint;
     } catch (reason) { error = errorMessage(reason); }
     finally { busy = false; }
@@ -1250,7 +1336,7 @@
 
 <svelte:head><meta name="theme-color" content={theme === 'dark' ? '#11191d' : '#eff5f5'} /></svelte:head>
 <svelte:window onresize={() => { displayRatio = window.devicePixelRatio || 1; viewport = window.innerWidth; }} onkeydown={(event) => {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.defaultPrevented || event.altKey || event.isComposing) return;
   if (event.key === 'Escape') {
     const menu = document.querySelector<HTMLDetailsElement>('.command-menu[open]');
     if (menu) { menu.open = false; menu.querySelector('summary')?.focus(); }
@@ -1260,6 +1346,19 @@
   if (busy || profileOpen || viewerOpen || document.querySelector('.modal-backdrop')) return;
   const target = event.target as HTMLElement;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return;
+  if (event.metaKey || event.ctrlKey) {
+    const key = event.key.toLowerCase();
+    if (!dataset || !['a', 'z', 'y'].includes(key)) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (key === 'a' && !event.shiftKey) void freezeCurrentSelection();
+    else if (key === 'z' && !event.shiftKey) void stepClassificationHistory('undo');
+    else if (key === 'y' || (key === 'z' && event.shiftKey)) void stepClassificationHistory('redo');
+    return;
+  }
+  if (!browsing && event.key.startsWith('Arrow') && (target === document.body || target.closest('[data-roi-id]'))) {
+    event.preventDefault(); void moveFocus(event.key, event.shiftKey); return;
+  }
   if (event.key === ' ' && !target.closest('button, summary, a, [role=button]')) { if (focusedId) { event.preventDefault(); toggle(focusedId); } }
   const key = shortcutKey(event.key);
   if (!key) return;
@@ -1423,9 +1522,9 @@ onclick={(event) => {
         {@const raster = intrinsicTiles.get(item.item_id)}
         <button class:focused={item.item_id === focusedId} class:selected={(frozenSelection ? item.frozen : selected.has(item.item_id))} class:tiny-tile={pixelTiles && width < 100} class="roi-tile"
           style:--pixel-width={pixelTiles ? `${width}px` : null} style:--pixel-height={pixelTiles ? `${height}px` : null}
-          aria-label={`${item.label ?? 'Unlabeled'} · ${item.source ?? item.item_id}`}
+          data-roi-id={item.item_id} aria-label={`${item.label ?? 'Unlabeled'} · ${item.source ?? item.item_id}`}
           aria-pressed={(frozenSelection ? item.frozen : selected.has(item.item_id))} title={`${item.label ?? 'Unlabeled'} · ${item.source ?? item.item_id}`}
-          onclick={(event) => { focus(item.item_id); if (event.detail === 2 || event.shiftKey) toggle(item.item_id, event.shiftKey); }}
+          onclick={(event) => activateItem(item.item_id, event)}
           onkeydown={(event) => { if (event.key === ' ') { event.preventDefault(); focus(item.item_id); toggle(item.item_id, event.shiftKey); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}>
           {#if pixelTiles}
             <div class="thumbnail" use:intrinsicTile={item.item_id} data-raster={raster ? (raster.proxy ? 'proxy' : 'intrinsic') : 'loading'}>
@@ -1449,7 +1548,7 @@ onclick={(event) => {
             </div>
           </div>
         </button>{/each}</div>
-      {:else}<div class="table-wrap"><table><thead><tr><th>ROI</th>{#each visibleColumns as column}<th>{column}</th>{/each}</tr></thead><tbody>{#each displayedItems as item (item.item_id)}<tr class:focused={item.item_id === focusedId} class:selected={(frozenSelection ? item.frozen : selected.has(item.item_id))} tabindex="0" onclick={(event) => { focus(item.item_id); if (event.shiftKey) toggle(item.item_id, true); }} onkeydown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === ' ') { event.preventDefault(); toggle(item.item_id); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}><td><button onclick={(event) => { event.stopPropagation(); toggle(item.item_id); }} aria-pressed={(frozenSelection ? item.frozen : selected.has(item.item_id))} aria-label={`Select ${item.item_id}`}>{(frozenSelection ? item.frozen : selected.has(item.item_id)) ? '✓' : '○'}</button></td>{#if tableColumns.includes('Human label')}<td>{item.label ?? 'Unlabeled'}</td>{/if}{#if tableColumns.includes('Review')}<td>{item.review ?? 'Unreviewed'}</td>{/if}{#if visibleColumns.includes('Model evidence')}<td>{evidenceCaption(item.evidence) || '—'}</td>{/if}{#if tableColumns.includes('Source')}<td>{item.source ?? item.item_id}</td>{/if}{#if tableColumns.includes('Descriptors')}<td>{[...(item.target_descriptors ?? []), ...(item.image_descriptors ?? [])].join(', ') || '—'}</td>{/if}</tr>{/each}</tbody></table></div>{/if}
+      {:else}<div class="table-wrap"><table><thead><tr><th>ROI</th>{#each visibleColumns as column}<th>{column}</th>{/each}</tr></thead><tbody>{#each displayedItems as item (item.item_id)}<tr class:focused={item.item_id === focusedId} class:selected={(frozenSelection ? item.frozen : selected.has(item.item_id))} data-roi-id={item.item_id} tabindex="0" onclick={(event) => activateItem(item.item_id, event)} onkeydown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === ' ') { event.preventDefault(); focus(item.item_id); toggle(item.item_id, event.shiftKey); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}><td><button onclick={(event) => { event.stopPropagation(); toggle(item.item_id); }} aria-pressed={(frozenSelection ? item.frozen : selected.has(item.item_id))} aria-label={`Select ${item.item_id}`}>{(frozenSelection ? item.frozen : selected.has(item.item_id)) ? '✓' : '○'}</button></td>{#if tableColumns.includes('Human label')}<td>{item.label ?? 'Unlabeled'}</td>{/if}{#if tableColumns.includes('Review')}<td>{item.review ?? 'Unreviewed'}</td>{/if}{#if visibleColumns.includes('Model evidence')}<td>{evidenceCaption(item.evidence) || '—'}</td>{/if}{#if tableColumns.includes('Source')}<td>{item.source ?? item.item_id}</td>{/if}{#if tableColumns.includes('Descriptors')}<td>{[...(item.target_descriptors ?? []), ...(item.image_descriptors ?? [])].join(', ') || '—'}</td>{/if}</tr>{/each}</tbody></table></div>{/if}
       {#if dataset && mode === 'gallery' && items.length}
         <div class="gallery-display" aria-label="Gallery display">
           <button aria-pressed={!pixelTiles} class:active={!pixelTiles} onclick={() => preferences.pixel_tiles = false}>Fit tiles</button>

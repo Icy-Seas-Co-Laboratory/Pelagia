@@ -43,6 +43,7 @@
       onchange={(event) => setAction(action as ShortcutAction, event.currentTarget.value)} /></label>
   {/each}
 </div>
+<p class="muted">Use arrow keys to move ROI focus and Shift-click to select a range. Ctrl or Command+A selects all matching ROIs. Ctrl or Command+Z undoes a classification edit. Ctrl or Command+Y and Command+Shift+Z redo it.</p>
 <h2>Class labels</h2>
 {#each Object.entries(settings.label_shortcuts) as [binding, name] (binding)}
   <div class="shortcut-entry"><kbd>{binding}</kbd><span>{name}</span><button onclick={() => remove(binding)} aria-label={`Remove shortcut ${binding}`}>Remove</button></div>

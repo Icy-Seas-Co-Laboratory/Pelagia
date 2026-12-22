@@ -567,7 +567,7 @@ def import_images(params: dict[str, Any]) -> dict[str, Any]:
 def _import_raster_inventory(
     params: dict[str, Any], inventory: dict[str, Any]
 ) -> dict[str, Any]:
-    from registry_collections import add_members, create_collection
+    from registry_collections import add_members, create_collection, ensure_dataset_collection
     from registry_image_inputs import read_image_input
 
     project_root = _path(params["project_path"])
@@ -693,7 +693,9 @@ def _import_raster_inventory(
             _insert_folder_metadata_documents(
                 connection, inventory["documents"], repository.info["dataset_id"]
             )
-            for name, members in (groups or {dataset_name: all_items}).items():
+            for name, members in groups.items():
+                if name.casefold() == dataset_name.casefold() and set(members) == set(all_items):
+                    continue
                 collection = create_collection(
                     connection, name=name, actor=params.get("actor")
                 )
@@ -704,6 +706,7 @@ def _import_raster_inventory(
                         members,
                         actor=params.get("actor"),
                     )
+            ensure_dataset_collection(connection, name=dataset_name, actor=params.get("actor"))
             _event(
                 connection,
                 repository.info,
@@ -742,6 +745,27 @@ def _import_raster_inventory(
 
 def inspect_dataset(params: dict[str, Any]) -> dict[str, Any]:
     return _open_info(_path(params["path"]))
+
+
+def prepare_dataset(params: dict[str, Any]) -> dict[str, Any]:
+    """Open a dataset for curation and initialize its containing collection."""
+    from registry_collections import ensure_dataset_collection
+
+    path = _path(params["path"])
+    info = _open_info(path)
+    native_mask = bool(info["can_edit_mask"])
+    if not info["editable"] and not native_mask:
+        return info
+    name = str(info.get("title") or info.get("name") or path.stem).strip() or path.stem
+    try:
+        with closing(_connection(path, writable=True, native_revision=native_mask)) as connection:
+            ensure_dataset_collection(connection, name=name, actor=params.get("actor"))
+            connection.commit()
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", 0) & 0xff != sqlite3.SQLITE_READONLY:
+            raise
+        return {**info, "editable": False, "read_only_reason": "The SQLite file is read-only."}
+    return info
 
 
 def saved_views(params: dict[str, Any]) -> dict[str, Any]:
@@ -805,6 +829,18 @@ def freeze_selection(params: dict[str, Any]) -> dict[str, Any]:
         )
         connection.commit()
         return {key: value for key, value in result.items() if key != "item_ids"}
+
+
+def select_matching_items(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_views import matching_item_ids
+
+    with closing(_connection(_path(params["path"]))) as connection:
+        connection.execute("BEGIN")
+        _assert_dataset_readable(connection)
+        _assert_expected_fingerprint(connection, params)
+        return {"item_ids": matching_item_ids(
+            connection, _requested_filters(params), str(params.get("sort", "dataset_order"))
+        )}
 
 
 def compare_datasets(params: dict[str, Any]) -> dict[str, Any]:
@@ -1494,6 +1530,7 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
             raise ServiceError("One or more selected items are unavailable")
         prepared = _prepare_bound_items(connection, item_ids)
         annotation_ids = []
+        changes = []
         can_undo = True
         for item_id in item_ids:
             prior = connection.execute(
@@ -1508,6 +1545,10 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
                 )
             annotation_id = str(uuid.uuid4())
             annotation_ids.append(annotation_id)
+            changes.append({
+                "item_id": item_id, "before": prior[0] if prior else None,
+                "after": annotation_id,
+            })
             connection.execute(
                 """INSERT INTO classification_annotations(annotation_id,item_id,label_id,created_at,annotator,source,confidence,status,is_current,parent_annotation_id,notes,metadata_json)
                 VALUES(?,?,?,?,?,'manual',NULL,'accepted',1,?,?,'{}')""",
@@ -1540,6 +1581,7 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
                 "annotation_ids": annotation_ids,
             },
         )
+        fingerprint = _edit_fingerprint(connection, dataset_fingerprint(connection))
         connection.commit()
     finally:
         connection.close()
@@ -1547,7 +1589,55 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
         "annotation_ids": annotation_ids,
         "count": len(annotation_ids),
         "can_undo": can_undo,
+        "changes": changes,
+        "edit_fingerprint": fingerprint,
     }
+
+
+def restore_classifications(params: dict[str, Any]) -> dict[str, Any]:
+    """Restore exact classification revisions while preserving annotation and review history."""
+    path = _path(params["path"])
+    targets = params.get("targets")
+    actor = params.get("actor")
+    direction = params.get("direction")
+    if direction not in ("undo", "redo") or not isinstance(targets, list) or not targets:
+        raise ServiceError("Choose a classification edit to undo or redo")
+    if not params.get("expected_fingerprint"):
+        raise ServiceError("Classification history requires the current dataset fingerprint")
+    with closing(_connection(path, writable=True)) as connection:
+        _assert_expected_fingerprint(connection, params)
+        info = read_dataset_info(connection)
+        revisions = {}
+        for target in targets:
+            if not isinstance(target, dict) or not isinstance(target.get("item_id"), str) or "annotation_id" not in target:
+                raise ServiceError("Invalid classification history target")
+            item_id, annotation_id = target["item_id"], target["annotation_id"]
+            if item_id in revisions or not connection.execute(
+                "SELECT 1 FROM classification_items WHERE item_id=?", (item_id,),
+            ).fetchone():
+                raise ServiceError("Invalid ROI for classification history")
+            if annotation_id is not None and (
+                not isinstance(annotation_id, str) or not connection.execute(
+                    "SELECT 1 FROM classification_annotations WHERE item_id=? AND annotation_id=?",
+                    (item_id, annotation_id),
+                ).fetchone()
+            ):
+                raise ServiceError("Classification revision is unavailable for this ROI")
+            revisions[item_id] = annotation_id
+        prepared = _prepare_bound_items(connection, list(revisions))
+        for item_id, annotation_id in revisions.items():
+            connection.execute(
+                "UPDATE classification_annotations SET is_current=0 WHERE item_id=? AND is_current=1", (item_id,),
+            )
+            if annotation_id is not None:
+                connection.execute(
+                    "UPDATE classification_annotations SET is_current=1 WHERE annotation_id=?", (annotation_id,),
+                )
+            _sync_bound_item(connection, prepared, item_id, "classification", actor, {"annotation_id": annotation_id})
+        _event(connection, info, f"pelagic_registry.classification_{direction}", actor, {"targets": targets})
+        fingerprint = _edit_fingerprint(connection, dataset_fingerprint(connection))
+        connection.commit()
+    return {"count": len(revisions), "edit_fingerprint": fingerprint}
 
 
 def review_classification(params: dict[str, Any]) -> dict[str, Any]:
@@ -2089,7 +2179,11 @@ def import_dataset(params: dict[str, Any]) -> dict[str, Any]:
             {"path": str(source), "destination": str(destination)}
         )
         dataset_path = str(destination.relative_to(project_root))
-        source_info = exported
+        try:
+            source_info = prepare_dataset({"path": exported["path"], "actor": params.get("actor")})
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
     else:
         dataset_path = str(source)
     project["datasets"] = [
@@ -2264,6 +2358,7 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "preview_images_import": preview_images_import,
     "import_images": import_images,
     "inspect_dataset": inspect_dataset,
+    "prepare_dataset": prepare_dataset,
     "list_saved_views": saved_views,
     "save_view": save_view,
     "freeze_selection": freeze_selection,
@@ -2292,6 +2387,8 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "assign_classification": assign_classification,
     "review_classification": review_classification,
     "undo_classification": undo_classification,
+    "restore_classifications": restore_classifications,
+    "select_matching_items": select_matching_items,
     "list_descriptors": list_descriptors,
     "assign_descriptor": assign_descriptor,
     "set_roi_flag": set_roi_flag,

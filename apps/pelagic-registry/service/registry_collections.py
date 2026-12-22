@@ -213,6 +213,41 @@ def create_collection(
     return {"collection_id": identifier, "event_id": event_id, "revision": 1}
 
 
+def ensure_dataset_collection(
+    connection: sqlite3.Connection, *, name: str, actor: str | None = None
+) -> str:
+    """Create the initial containing collection once, preserving later edits."""
+    with _savepoint(connection):
+        ensure_collection_schema(connection)
+        info = read_dataset_info(connection)
+        dataset_id = info["dataset_id"]
+        identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, f"pelagic-registry:dataset:{dataset_id}"))
+        rows = connection.execute(
+            "SELECT collection_id,name FROM registry_collections WHERE dataset_id=?", (dataset_id,)
+        ).fetchall()
+        if any(row["collection_id"] == identifier for row in rows):
+            return identifier
+        names = {row["name"].casefold() for row in rows}
+        title = name
+        suffix = 2
+        while title.casefold() in names:
+            title = f"{name} ({suffix})"
+            suffix += 1
+        create_collection(connection, name=title, actor=actor, collection_id=identifier)
+        now = utc_now()
+        count = connection.execute(
+            """INSERT INTO registry_collection_members(collection_id,item_id,position,added_at,added_by)
+               SELECT ?,item_id,row_number() OVER (ORDER BY rowid)-1,?,?
+               FROM dataset_items WHERE dataset_id=?""",
+            (identifier, now, actor, dataset_id),
+        ).rowcount
+        _event(
+            connection, _collection(connection, identifier), "membership.initialized",
+            actor, {"count": count}, [],
+        )
+        return identifier
+
+
 def archive_collection(
     connection: sqlite3.Connection,
     collection_id: str,
