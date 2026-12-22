@@ -31,6 +31,11 @@ from ..processing.frame_codec import decode_array_payload, encode_array_payload
 from ..processing.frame_preprocess import as_grayscale_array
 from ..processing.frame_threshold import calculate_threshold_mask
 from ..processing.roi_codec import roi_plane_index
+from ..roi_archive_curation import (
+    RoiArchiveCurationError,
+    oracle_item_binding as _shared_oracle_item_binding,
+    oracle_item_binding_v2 as _shared_oracle_item_binding_v2,
+)
 from ..storage.preset_ml_result_spool import restore_raw_results
 from ..storage.review_collections import ReviewCollectionRepository
 from ..utils.serialization import json_ready
@@ -57,6 +62,25 @@ _KNOWN_TABLES = frozenset({
     "item_descriptor_annotations", "workspace_snapshots", "workspace_checkpoints",
     "pelagia_extension_manifest", "pelagia_extension_records", "pelagia_extension_payloads",
 })
+
+
+def _oracle_item_binding(connection: sqlite3.Connection, item_id: str, dataset_type: str) -> dict[str, str]:
+    """Use the Registry-compatible binding while preserving interchange errors."""
+    try:
+        return _shared_oracle_item_binding(connection, item_id, dataset_type)
+    except RoiArchiveCurationError as error:
+        raise RoiInterchangeError(str(error)) from error
+
+
+def _oracle_binding_for_record(
+    connection: sqlite3.Connection, item_id: str, dataset_type: str, expected: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    try:
+        if expected and expected.get("schema") == "pelagia.oracle-item-binding.v2":
+            return _shared_oracle_item_binding_v2(connection, item_id, dataset_type)
+        return _shared_oracle_item_binding(connection, item_id, dataset_type)
+    except RoiArchiveCurationError as error:
+        raise RoiInterchangeError(str(error)) from error
 
 
 def _sha256_path(path: Path) -> str:
@@ -128,54 +152,6 @@ def _row_json(row: sqlite3.Row) -> dict[str, Any]:
 
 def _known_row_json(row: sqlite3.Row) -> dict[str, Any]:
     return {key: ({"$payload_sha256":hashlib.sha256(value).hexdigest(),"byte_count":len(value)} if isinstance(value,bytes) else value) for key,value in ((key,row[key]) for key in row.keys())}
-
-
-def _oracle_item_binding(connection: sqlite3.Connection, item_id: str, dataset_type: str) -> dict[str, Any]:
-    task_table="classification_items" if dataset_type=="classification" else "mask_refinement_items"
-    task=connection.execute(f"SELECT * FROM {task_table} WHERE item_id=?",(item_id,)).fetchone()
-    item=connection.execute("SELECT * FROM dataset_items WHERE item_id=?",(item_id,)).fetchone()
-    geometry=connection.execute("SELECT * FROM item_geometry WHERE item_id=?",(item_id,)).fetchone()
-    if task is None or item is None: raise RoiInterchangeError(f"Oracle item {item_id} is incomplete.")
-    asset_ids=[task["image_asset_id"]]
-    if dataset_type=="classification":
-        annotation=connection.execute("""SELECT annotation.*,label.name AS bound_label_name,
-            label.parent_label_id AS bound_parent_label_id,label.metadata_json AS bound_label_metadata
-            FROM classification_annotations annotation JOIN classification_labels label ON label.label_id=annotation.label_id
-            WHERE annotation.item_id=? AND annotation.is_current=1""",(item_id,)).fetchone()
-    else:
-        if task["candidate_mask_asset_id"]: asset_ids.append(task["candidate_mask_asset_id"])
-        annotation=connection.execute("SELECT * FROM mask_annotations WHERE item_id=? AND is_current=1",(item_id,)).fetchone()
-        if annotation is not None: asset_ids.append(annotation["mask_asset_id"])
-    assets=[]
-    for asset_id in asset_ids:
-        asset=connection.execute("""SELECT asset_id,content_sha256,encoding,media_type,shape_json,dtype,
-            original_filename,metadata_json FROM assets WHERE asset_id=?""",(asset_id,)).fetchone()
-        if asset is None: raise RoiInterchangeError(f"Oracle item {item_id} references a missing asset.")
-        assets.append(_row_json(asset))
-    tables={str(row[0]) for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    histories: dict[str,Any]={}
-    if dataset_type=="classification":
-        histories["annotations"]=[_row_json(row) for row in connection.execute(
-            "SELECT * FROM classification_annotations WHERE item_id=? ORDER BY created_at,annotation_id",(item_id,))]
-        if "classification_annotation_reviews" in tables:
-            histories["annotation_reviews"]=[_row_json(row) for row in connection.execute("""SELECT review.*
-                FROM classification_annotation_reviews review JOIN classification_annotations annotation
-                  ON annotation.annotation_id=review.annotation_id WHERE annotation.item_id=?
-                ORDER BY review.created_at,review.review_id""",(item_id,))]
-    if "model_evidence" in tables:
-        evidence_rows=connection.execute("SELECT * FROM model_evidence WHERE item_id=? ORDER BY created_at,evidence_id",(item_id,)).fetchall()
-        histories["model_evidence"]=[_row_json(row) for row in evidence_rows]
-        run_ids={str(row["inference_run_id"]) for row in evidence_rows}
-        histories["inference_runs"]=[_row_json(connection.execute("SELECT * FROM inference_runs WHERE inference_run_id=?",(run_id,)).fetchone()) for run_id in sorted(run_ids)]
-        array_ids=sorted({str(row[column]) for row in evidence_rows for column in ("logits_array_id","embedding_array_id","output_array_id") if row[column]})
-        histories["evidence_arrays"]=[_row_json(connection.execute("""SELECT array_id,content_sha256,encoding,media_type,
-            shape_json,dtype,created_at,metadata_json FROM evidence_arrays WHERE array_id=?""",(array_id,)).fetchone()) for array_id in array_ids]
-    graph={"schema":"pelagia.oracle-item-binding.v1","dataset_type":dataset_type,
-           "item":_row_json(item),"geometry":None if geometry is None else _row_json(geometry),
-           "task":_row_json(task),"assets":assets,
-           "current_annotation":None if annotation is None else _row_json(annotation),"histories":histories}
-    canonical=json.dumps(graph,sort_keys=True,separators=(",",":"),allow_nan=False)
-    return {"schema":"pelagia.oracle-item-binding.v1","sha256":hashlib.sha256(canonical.encode()).hexdigest()}
 
 
 def _checkpointed(path: Path) -> None:
@@ -1172,7 +1148,7 @@ def import_roi_dataset(
             extension_observation = _extension_observation(source_db,str(row["item_id"]))
             if extension_observation is not None:
                 expected_binding=extension_observation.get("oracle_item_binding")
-                current_binding=_oracle_item_binding(source_db,str(row["item_id"]),info["dataset_type"])
+                current_binding=_oracle_binding_for_record(source_db,str(row["item_id"]),info["dataset_type"],expected_binding if isinstance(expected_binding,Mapping) else None)
                 if not isinstance(expected_binding,Mapping) or expected_binding.get("sha256") != current_binding["sha256"]:
                     raise RoiInterchangeError(f"Item {row['item_id']} Oracle training rows diverge from the Pelagia extension.")
                 if extension_observation.get("roi_payload_sha256") != row["image_sha256"]:
@@ -1524,6 +1500,29 @@ def _source_export_references(row: dict[str, Any]) -> Iterator[tuple[str, int | 
     yield str(row["payload_ref"]), row["payload_bytes"]
 
 
+def _portable_tag_assertions(value: Any) -> list[dict[str, Any]]:
+    """Keep frozen tag snapshots interoperable with the archive assertion form."""
+    if not isinstance(value, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for source in value:
+        if not isinstance(source, Mapping):
+            continue
+        tag = dict(source)
+        if not isinstance(tag.get("concept"), Mapping):
+            stable = tag.get("stable_concept_id") or tag.get("concept_id")
+            if stable is None:
+                continue
+            tag["concept"] = {
+                "stable_concept_id": stable,
+                "kind": tag.get("kind") or "target_tag",
+                "name": tag.get("name") or str(stable),
+                "display_name": tag.get("display_name"),
+            }
+        result.append(tag)
+    return result
+
+
 def _export_payload(store: Any, prefetched: dict[str, bytes | None], reference: Any) -> bytes:
     key = str(reference)
     if key not in prefetched:
@@ -1719,7 +1718,10 @@ def export_training_dataset(
                         or ("source_frame_pixels" if row["frame_id"] is not None else oracle_source_geometry.get("coordinate_space"))
                         or "recorded_pixels_unknown_frame"
                     )
-                    record={"schema":"pelagia.roi-record.v1","source_observation_id":str(row["source_observation_id"]),"source_project_id":str(project_id),"oracle_item_id":item_id,"oracle_item_binding":_oracle_item_binding(output,item_id,task),"observation":json_ready({key:row[key] for key in row.keys() if key not in {"roi_payload_ref","mask_payload_ref","candidate_mask_export_bytes"}}),"recorded_geometry":{"coordinate_space":recorded_coordinate_space},"roi_payload_sha256":roi_sha,"frozen_annotation":row["annotation_snapshot"],"frozen_review":row["review_snapshot"],"frozen_tags":row["tag_assertion_snapshots"],"annotation_history":row["annotation_history"],"review_history":row["review_history"],"tag_history":row["tag_history"],"evidence_history":row["evidence_history"],"generation_lineage":row["generation_lineage"],"collection_memberships":row["collection_memberships"]}
+                    record={"schema":"pelagia.roi-record.v1","source_observation_id":str(row["source_observation_id"]),"source_project_id":str(project_id),"oracle_item_id":item_id,"oracle_item_binding":_oracle_item_binding(output,item_id,task),"observation":json_ready({key:row[key] for key in row.keys() if key not in {"roi_payload_ref","mask_payload_ref","candidate_mask_export_bytes"}}),"recorded_geometry":{"coordinate_space":recorded_coordinate_space},"roi_payload_sha256":roi_sha,"frozen_annotation":row["annotation_snapshot"],"frozen_review":row["review_snapshot"],"frozen_tags":_portable_tag_assertions(row["tag_assertion_snapshots"]),"annotation_history":row["annotation_history"],"review_history":row["review_history"],"tag_history":_portable_tag_assertions(row["tag_history"]),"evidence_history":row["evidence_history"],"generation_lineage":row["generation_lineage"],"collection_memberships":row["collection_memberships"]}
+                    source_extension=row_metadata.get("source_pelagia_extension")
+                    if isinstance(source_extension,Mapping) and isinstance(source_extension.get("registry_flag_history"),list):
+                        record["registry_flag_history"]=source_extension["registry_flag_history"]
                     mask_roles=(("truth",row["mask_payload_ref"],row["mask_encoding"] or row["mask_format"],row["mask_format"],row["mask_shape"],row["mask_dtype"]),
                                 ("candidate",row["candidate_mask_payload_ref"],row["candidate_mask_encoding"],row["candidate_mask_format"],row["candidate_mask_shape"],row["candidate_mask_dtype"]))
                     for role,retained_mask_ref,retained_encoding,retained_format,retained_shape,retained_dtype in mask_roles:

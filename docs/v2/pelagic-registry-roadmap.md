@@ -2,8 +2,8 @@
 
 Pelagic Registry already curates Oracle V1.5 working classification databases,
 imports image folders and SQLite files, and writes full preservation copies.
-Pelagia-bound archives and mask-refinement files currently support inspection
-and preservation export. This roadmap covers the remaining work from the
+Supported Pelagia-bound classification archives also support reconciled edits.
+This roadmap tracks the work from the
 [implementation prompt](pelagic-registry-codex-prompt.md).
 
 | Milestone | User outcome | Dependency |
@@ -15,6 +15,11 @@ and preservation export. This roadmap covers the remaining work from the
 | 5. Mask and geometry editing | Correct truth masks and, where supported, revise geometry with traceable scientific lineage | Round-trip revision and payload coverage from milestone 1 and the viewer from milestone 4 |
 
 ## 1. Round-trip edits and releases
+
+**Implemented and tested for supported classification archives.** The live
+acceptance test covers an edited archive through Pelagia re-import and re-export.
+Registry also checks stale bindings, rollback, and immutable Oracle checkpoints.
+Unsupported and externally diverged inputs can still be inspected and exported.
 
 - Extract the archive binding and preservation-record handling into a shared
   SQLite layer used by both Registry and Pelagia. Validate the starting binding

@@ -100,7 +100,7 @@ def test_frozen_and_pelagia_bound_files_reject_writes(tmp_path: Path):
     path = make_dataset(tmp_path / "source.sqlite")
     with sqlite3.connect(path) as connection:
         connection.execute("UPDATE dataset SET lifecycle='frozen'")
-    with pytest.raises(service.ServiceError, match="working branch"):
+    with pytest.raises(service.ServiceError, match="working copy"):
         call(
             "assign_classification", path=path, item_ids=["item-a"], label_id="label-a"
         )
@@ -218,6 +218,6 @@ def test_mask_dataset_is_read_only_but_browsable(tmp_path: Path):
     assert listing["items"][0]["candidate_mask_available"] == 1
     detail = call("item_detail", path=str(path), item_id="item")
     assert detail["candidate_mask_available"] is True
-    assert call("item_preview", path=str(path), item_id="item")["preview_data_url"].startswith(
-        "data:image/png;base64,"
-    )
+    assert call("item_preview", path=str(path), item_id="item")[
+        "preview_data_url"
+    ].startswith("data:image/png;base64,")

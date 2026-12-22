@@ -89,27 +89,74 @@ def _connection(path: Path, *, writable: bool = False) -> sqlite3.Connection:
 def _has_pelagia_extension(connection: sqlite3.Connection) -> bool:
     return (
         connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pelagia_extension_manifest'"
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('pelagia_extension_manifest','pelagia_extension_records','pelagia_extension_payloads')"
         ).fetchone()
         is not None
     )
 
 
+def _read_only_reason(
+    connection: sqlite3.Connection, info: dict[str, Any]
+) -> str | None:
+    if info["lifecycle"] != "working":
+        return (
+            f"Dataset is {info['lifecycle']!r}. Create a working copy before editing."
+        )
+    if info["dataset_type"] != "classification":
+        return "Mask-refinement datasets support inspection and preservation export."
+    if _has_pelagia_extension(connection):
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table'"
+            )
+        }
+        if (
+            not {
+                "pelagia_extension_manifest",
+                "pelagia_extension_records",
+                "pelagia_extension_payloads",
+            }
+            <= tables
+        ):
+            return "This Pelagia-preserved archive is read-only because its preservation tables are incomplete."
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(pelagia_extension_manifest)"
+            )
+        }
+        if not {"schema_name", "schema_version", "manifest_json"} <= columns:
+            return "This Pelagia-preserved archive is read-only because its manifest is unsupported."
+        manifest = connection.execute(
+            "SELECT schema_name,schema_version,manifest_json FROM pelagia_extension_manifest WHERE singleton=1"
+        ).fetchone()
+        if manifest is None or tuple(manifest)[:2] != ("pelagia_roi_archive", "1.0"):
+            return "This Pelagia-preserved archive is read-only because its manifest is unsupported."
+        try:
+            data = json.loads(manifest["manifest_json"])
+        except (ValueError, TypeError):
+            return "This Pelagia-preserved archive is read-only because its manifest is invalid."
+        if not isinstance(data, dict) or data.get("task") != "classification":
+            return "This Pelagia-preserved archive is read-only because its task declaration is unsupported."
+    return None
+
+
 def _assert_writable(connection: sqlite3.Connection) -> dict[str, Any]:
     info = _assert_dataset_readable(connection)
-    if info["dataset_type"] != "classification":
-        raise ServiceError(
-            "The first Pelagic Registry slice supports classification datasets only"
-        )
-    if info["lifecycle"] != "working":
-        raise ServiceError(
-            f"Dataset is {info['lifecycle']!r}; create a working branch before editing"
-        )
-    if _has_pelagia_extension(connection):
-        raise ServiceError(
-            "This Pelagia-preserved archive is read-only until preservation reconciliation is available"
-        )
+    reason = _read_only_reason(connection, info)
+    if reason is not None:
+        raise ServiceError(reason)
     return info
+
+
+def _edit_fingerprint(connection: sqlite3.Connection, fingerprint: str) -> str:
+    event = connection.execute(
+        "SELECT event_id FROM dataset_events WHERE event_type LIKE 'pelagic_registry.%' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()
+    if event is None:
+        return fingerprint
+    return hashlib.sha256(f"{fingerprint}:{event['event_id']}".encode()).hexdigest()
 
 
 def _open_info(path: Path) -> dict[str, Any]:
@@ -122,14 +169,18 @@ def _open_info(path: Path) -> dict[str, Any]:
                 + "; ".join(report["errors"])
             )
         info = read_dataset_info(connection)
+        reason = _read_only_reason(connection, info)
+        fingerprint = dataset_fingerprint(connection)
         return {
             **info,
             "path": str(path),
-            "fingerprint": dataset_fingerprint(connection),
+            "fingerprint": fingerprint,
+            "edit_fingerprint": _edit_fingerprint(connection, fingerprint),
             "pelagia_preserved": _has_pelagia_extension(connection),
-            "editable": info["dataset_type"] == "classification"
-            and info["lifecycle"] == "working"
-            and not _has_pelagia_extension(connection),
+            "editable": reason is None,
+            "read_only_reason": reason,
+            "can_fork": info["lifecycle"] == "frozen",
+            "can_release": info["lifecycle"] == "working",
         }
     finally:
         connection.close()
@@ -608,7 +659,115 @@ def inspect_dataset(params: dict[str, Any]) -> dict[str, Any]:
     return _open_info(_path(params["path"]))
 
 
+def _new_lifecycle_file(params: dict[str, Any], *, release: bool) -> dict[str, Any]:
+    from registry_lifecycle import create_training_release, fork_working_copy
+
+    source = _path(params["path"])
+    destination = _path(params["destination"])
+    with closing(_connection(source)) as connection:
+        _assert_expected_fingerprint(connection, params)
+        fingerprint = dataset_fingerprint(connection)
+    operation = create_training_release if release else fork_working_copy
+    receipt = operation(
+        source,
+        destination,
+        actor=params.get("actor"),
+        reason=params.get("reason"),
+        expected_fingerprint=fingerprint,
+    )
+    return {**receipt, **_open_info(destination)}
+
+
+def fork_working_copy(params: dict[str, Any]) -> dict[str, Any]:
+    return _new_lifecycle_file(params, release=False)
+
+
+def create_training_release(params: dict[str, Any]) -> dict[str, Any]:
+    return _new_lifecycle_file(params, release=True)
+
+
+def _prepare_bound_items(
+    connection: sqlite3.Connection, item_ids: list[str]
+) -> dict[str, Any]:
+    if not _has_pelagia_extension(connection):
+        return {}
+    from Pelagia.roi_archive_curation import prepare_pelagia_bound_item
+
+    return {
+        item_id: prepare_pelagia_bound_item(connection, item_id) for item_id in item_ids
+    }
+
+
+def _sync_bound_item(
+    connection: sqlite3.Connection,
+    prepared: dict[str, Any],
+    item_id: str,
+    action: str,
+    actor: str | None,
+    details: dict[str, Any],
+) -> None:
+    if item_id in prepared:
+        from Pelagia.roi_archive_curation import synchronize_pelagia_bound_item
+
+        synchronize_pelagia_bound_item(
+            connection, prepared[item_id], action=action, actor=actor, details=details
+        )
+
+
+def _selected_item_ids(params: dict[str, Any]) -> list[str]:
+    ids = params.get("item_ids")
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or any(not isinstance(value, str) or not value for value in ids)
+    ):
+        raise ServiceError("Select at least one item")
+    return list(dict.fromkeys(ids))
+
+
+def set_roi_flag(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_flags import append_flags
+
+    item_ids = _selected_item_ids(params)
+    flagged = params.get("flagged")
+    if not isinstance(flagged, bool):
+        raise ServiceError("Flagged must be true or false")
+    connection = _connection(_path(params["path"]), writable=True)
+    try:
+        _assert_expected_fingerprint(connection, params)
+        prepared = _prepare_bound_items(connection, item_ids)
+        actor = params.get("actor")
+        flag_ids = append_flags(
+            connection,
+            item_ids,
+            flagged=flagged,
+            actor=actor,
+            notes=params.get("notes"),
+        )
+        for item_id, flag_id in zip(item_ids, flag_ids, strict=True):
+            _sync_bound_item(
+                connection, prepared, item_id, "flag", actor, {"flag_id": flag_id}
+            )
+        _event(
+            connection,
+            read_dataset_info(connection),
+            "pelagic_registry.roi_flag_updated",
+            actor,
+            {
+                "item_ids": item_ids,
+                "flag_ids": flag_ids,
+                "flagged": flagged,
+            },
+        )
+        connection.commit()
+        return {"flag_ids": flag_ids, "flagged": flagged}
+    finally:
+        connection.close()
+
+
 def browse_items(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_flags import flag_states
+
     path = _path(params["path"])
     limit = min(max(int(params.get("limit", 80)), 1), 500)
     offset = max(int(params.get("offset", 0)), 0)
@@ -640,10 +799,14 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
             f"""SELECT count(*) FROM dataset_items i LEFT JOIN classification_annotations ann ON ann.item_id=i.item_id AND ann.is_current=1 LEFT JOIN classification_labels label ON label.label_id=ann.label_id WHERE i.dataset_id=? {where}""",
             values,
         ).fetchone()[0]
+        flags = flag_states(connection, [row["item_id"] for row in rows])
     finally:
         connection.close()
     return {
-        "items": [_item_row(row) for row in rows],
+        "items": [
+            {**_item_row(row), "flagged": flags.get(row["item_id"], False)}
+            for row in rows
+        ],
         "total": total,
         "offset": offset,
         "limit": limit,
@@ -734,6 +897,8 @@ def _item_model_evidence(
 
 
 def item_detail(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_flags import flag_history
+
     path = _path(params["path"])
     item_id = str(params["item_id"])
     connection = _connection(path)
@@ -768,6 +933,9 @@ def item_detail(params: dict[str, Any]) -> dict[str, Any]:
         result.pop("payload", None)
         result["preview_data_url"] = preview
         result["history"] = [_row(entry) for entry in history]
+        flags = flag_history(connection, item_id)
+        result["flag_history"] = flags
+        result["flagged"] = bool(flags and flags[-1]["flagged"])
         result["model_evidence"] = _item_model_evidence(connection, item_id)
         return result
     finally:
@@ -808,7 +976,7 @@ def item_preview(params: dict[str, Any]) -> dict[str, Any]:
 
 def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
     path = _path(params["path"])
-    item_ids = [str(value) for value in params["item_ids"]]
+    item_ids = _selected_item_ids(params)
     label_id = str(params["label_id"])
     actor = params.get("actor")
     if not item_ids:
@@ -835,6 +1003,7 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
         }
         if existing != set(item_ids):
             raise ServiceError("One or more selected items are unavailable")
+        prepared = _prepare_bound_items(connection, item_ids)
         annotation_ids = []
         for item_id in item_ids:
             prior = connection.execute(
@@ -861,6 +1030,14 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
                     params.get("notes"),
                 ),
             )
+            _sync_bound_item(
+                connection,
+                prepared,
+                item_id,
+                "classification",
+                actor,
+                {"annotation_id": annotation_id},
+            )
         _event(
             connection,
             info,
@@ -881,31 +1058,47 @@ def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
 def review_classification(params: dict[str, Any]) -> dict[str, Any]:
     path = _path(params["path"])
     actor = str(params["reviewer"]).strip()
-    annotation_ids = [str(value) for value in params["annotation_ids"]]
+    annotation_ids = list(
+        dict.fromkeys(str(value) for value in params["annotation_ids"])
+    )
     if not actor:
         raise ServiceError("Reviewer is required")
+    if not annotation_ids:
+        raise ServiceError("Select at least one annotation")
     connection = _connection(path, writable=True)
     try:
         _assert_expected_fingerprint(connection, params)
         info = read_dataset_info(connection)
-        review_ids = []
+        annotations = {}
         for annotation_id in annotation_ids:
-            if (
-                connection.execute(
-                    "SELECT 1 FROM classification_annotations WHERE annotation_id=?",
-                    (annotation_id,),
-                ).fetchone()
-                is None
-            ):
+            annotation = connection.execute(
+                "SELECT item_id,status,is_current FROM classification_annotations WHERE annotation_id=?",
+                (annotation_id,),
+            ).fetchone()
+            if annotation is None:
                 raise ServiceError("Annotation was not found")
-            review_ids.append(
-                add_classification_annotation_review(
-                    connection,
-                    annotation_id,
-                    actor,
-                    str(params["decision"]),
-                    notes=params.get("notes"),
+            if not annotation["is_current"]:
+                raise ServiceError(
+                    "The selected annotation is no longer current. Refresh and retry the review"
                 )
+            if params["decision"] == "verified" and annotation["status"] != "accepted":
+                raise ServiceError(
+                    "Accept the current classification before verifying it"
+                )
+            annotations[annotation_id] = annotation["item_id"]
+        prepared = _prepare_bound_items(connection, list(annotations.values()))
+        review_ids = []
+        for annotation_id, item_id in annotations.items():
+            review_id = add_classification_annotation_review(
+                connection,
+                annotation_id,
+                actor,
+                str(params["decision"]),
+                notes=params.get("notes"),
+            )
+            review_ids.append(review_id)
+            _sync_bound_item(
+                connection, prepared, item_id, "review", actor, {"review_id": review_id}
             )
         _event(
             connection,
@@ -949,6 +1142,7 @@ def undo_classification(params: dict[str, Any]) -> dict[str, Any]:
         ).fetchone()
         if prior is None:
             raise ServiceError("The prior annotation is unavailable")
+        prepared = _prepare_bound_items(connection, [current["item_id"]])
         connection.execute(
             "UPDATE classification_annotations SET is_current=0 WHERE annotation_id=?",
             (annotation_id,),
@@ -966,6 +1160,14 @@ def undo_classification(params: dict[str, Any]) -> dict[str, Any]:
                 annotation_id,
                 params.get("notes"),
             ),
+        )
+        _sync_bound_item(
+            connection,
+            prepared,
+            current["item_id"],
+            "classification",
+            actor,
+            {"annotation_id": restored_id},
         )
         _event(
             connection,
@@ -1001,7 +1203,7 @@ def assign_descriptor(params: dict[str, Any]) -> dict[str, Any]:
     path = _path(params["path"])
     scope = str(params["scope"]).lower().removesuffix("_tags")
     descriptor_id = params.get("descriptor_id")
-    item_ids = [str(value) for value in params["item_ids"]]
+    item_ids = _selected_item_ids(params)
     if scope not in {"target", "image"}:
         raise ServiceError("Descriptor scope must be target or image")
     if not item_ids:
@@ -1010,6 +1212,7 @@ def assign_descriptor(params: dict[str, Any]) -> dict[str, Any]:
     try:
         _assert_expected_fingerprint(connection, params)
         info = read_dataset_info(connection)
+        prepared = _prepare_bound_items(connection, item_ids)
         if descriptor_id is None:
             name = str(params.get("name") or "").strip()
             if not name:
@@ -1040,6 +1243,15 @@ def assign_descriptor(params: dict[str, Any]) -> dict[str, Any]:
             )
             for item_id in item_ids
         ]
+        for item_id, annotation_id in zip(item_ids, results, strict=True):
+            _sync_bound_item(
+                connection,
+                prepared,
+                item_id,
+                "descriptor",
+                params.get("actor"),
+                {"annotation_id": annotation_id},
+            )
         _event(
             connection,
             info,
@@ -1259,6 +1471,7 @@ def update_metadata(params: dict[str, Any]) -> dict[str, Any]:
     try:
         _assert_expected_fingerprint(connection, params)
         info = read_dataset_info(connection)
+        previous = {key: info.get(key) for key in changes}
         assignments = ", ".join(f"{key}=?" for key in changes)
         connection.execute(
             f"UPDATE dataset SET {assignments}, updated_at=? WHERE singleton=1",
@@ -1269,7 +1482,7 @@ def update_metadata(params: dict[str, Any]) -> dict[str, Any]:
             info,
             "pelagic_registry.metadata_updated",
             params.get("actor"),
-            {"fields": sorted(changes)},
+            {"before": previous, "after": changes},
         )
         connection.commit()
     finally:
@@ -1373,10 +1586,13 @@ def _assert_expected_fingerprint(
     connection: sqlite3.Connection, params: dict[str, Any]
 ) -> None:
     expected = params.get("expected_fingerprint")
-    if expected is not None and str(expected) != dataset_fingerprint(connection):
-        raise ServiceError(
-            "Dataset changed since it was opened. Refresh and retry the edit"
-        )
+    if expected is not None:
+        if str(expected) != _edit_fingerprint(
+            connection, dataset_fingerprint(connection)
+        ):
+            raise ServiceError(
+                "Dataset changed since it was opened. Refresh and retry the edit"
+            )
 
 
 def _preview_data_url(
@@ -1436,10 +1652,13 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "undo_classification": undo_classification,
     "list_descriptors": list_descriptors,
     "assign_descriptor": assign_descriptor,
+    "set_roi_flag": set_roi_flag,
     "metadata_history": metadata_history,
     "update_metadata": update_metadata,
     "import_dataset": import_dataset,
     "export_preservation": export_preservation,
+    "fork_working_copy": fork_working_copy,
+    "create_training_release": create_training_release,
 }
 
 

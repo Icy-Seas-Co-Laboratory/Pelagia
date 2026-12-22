@@ -14,9 +14,13 @@ preservation export. Focused PostgreSQL tests cover import of Registry-edited
 Oracle data and re-import of a real Pelagia archive copied by Registry.
 
 Curators can create dataset labels and materialize mappings to the bundled
-Pelagia Core catalog. Editing bound Pelagia archives needs shared
-reconciliation. Independent collection membership, cross-dataset comparison
-and cache, individual file import, and transfer workflows remain open.
+Pelagia Core catalog. Supported Pelagia classification archives now reconcile
+assignment, review, descriptor, and flag edits with their preservation records.
+The PostgreSQL round-trip test covers re-import and re-export, stale source
+rejection, and rollback after an interrupted edit. An Oracle frozen checkpoint
+retains the preservation graph and can be forked to a working copy. Independent
+collection membership, comparison, transfers, and mask editing are tracked as
+separate milestones.
 
 This tracker is the maintained implementation checklist for the architecture
 specification and UI standard. Status is intentionally conservative: a control

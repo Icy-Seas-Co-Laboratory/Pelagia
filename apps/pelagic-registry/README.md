@@ -14,7 +14,7 @@ npm run desktop:dev -w @pelagia/pelagic-registry
 
 Create a project in an empty directory and use **Import as collection** to put a managed SQLite copy inside it. **Import folder** previews PNG, JPEG, or TIFF ROIs and top-level metadata documents before building a new dataset. Class-folder labels enter as candidates. Loose folders start unlabeled, and **Add dataset label** can link a new label to the shipped Pelagia Core vocabulary. Use **Open dataset** for intentional edits to an existing compatible working file. Label, review, descriptor, and metadata changes are saved to the active working database when applied. **Export SQLite** writes a complete standalone SQLite snapshot to a new path.
 
-The write boundary is Oracle V1.5 working classification databases. Frozen and Pelagia-preserved archives open for inspection and full preservation export. Pelagia-bound scientific edits require a tested reconciliation path before they can be enabled. The [implementation prompt](../../docs/v2/pelagic-registry-codex-prompt.md) records the broader project scope.
+Working Oracle V1.5 classification datasets and supported Pelagia-bound classification archives are editable. Registry checks Pelagia bindings and reconciles classification, reviews, descriptors, and flags atomically. Use **Create training release** for a frozen Oracle checkpoint and **Fork working copy** to edit a new revision of a frozen dataset. Unsupported preservation records and mask-refinement datasets support inspection and preservation export. The [roadmap](../../docs/v2/pelagic-registry-roadmap.md) records the broader scope.
 
 ## Verify and bundle
 

@@ -39,6 +39,12 @@ def _registry(*messages):
     return list(map(json.loads, process.stdout.splitlines()))
 
 
+def _call(method, **params):
+    [response] = _registry({"method": method, "params": params})
+    assert "result" in response, response
+    return response["result"]
+
+
 def _import_copy(repository, copy):
     project = str(repository.create_project(f"registry-roundtrip-{uuid4().hex}")["id"])
     import_id = _operation(repository, project, copy)
@@ -94,32 +100,196 @@ def test_registry_preserves_bound_archive_and_pelagia_can_reimport(
     original_digest = hashlib.sha256(source.read_bytes()).hexdigest()
 
     copy = tmp_path / "preserved.sqlite"
-    inspection, detail, attempted_edit, export = _registry(
+    inspection, detail, export = _registry(
         {"method": "inspect_dataset", "params": {"path": str(source)}},
         {"method": "item_detail", "params": {"path": str(source), "item_id": item_id}},
-        {
-            "method": "assign_classification",
-            "params": {
-                "path": str(source),
-                "item_ids": [item_id],
-                "label_id": label_id,
-                "actor": "curator",
-            },
-        },
         {
             "method": "export_preservation",
             "params": {"path": str(source), "destination": str(copy)},
         },
     )
     assert inspection["result"]["pelagia_preserved"] is True
-    assert inspection["result"]["editable"] is False
+    assert inspection["result"]["editable"] is True
     assert detail["result"]["preview_data_url"].startswith("data:image/png;base64,")
-    assert "read-only" in attempted_edit["error"]
     assert export["result"]["pelagia_preserved"] is True
     assert hashlib.sha256(source.read_bytes()).hexdigest() == original_digest
     with closing(sqlite3.connect(copy)) as connection:
         assert list(connection.iterdump()) == expected
     _import_copy(roi_repository, copy)
+
+    # An external bound edit must fail before Registry can append any semantics.
+    stale = tmp_path / "stale.sqlite"
+    _call("export_preservation", path=str(source), destination=str(stale))
+    with closing(sqlite3.connect(stale)) as connection, connection:
+        connection.execute(
+            "UPDATE classification_annotations SET notes='external edit' WHERE item_id=?",
+            (item_id,),
+        )
+    stale_bytes = stale.read_bytes()
+    [failed] = _registry(
+        {
+            "method": "assign_classification",
+            "params": {
+                "path": str(stale),
+                "label_id": label_id,
+                "item_ids": [item_id],
+                "actor": "registry-curator",
+            },
+        }
+    )
+    assert "error" in failed
+    assert stale.read_bytes() == stale_bytes
+
+    interrupted = tmp_path / "interrupted.sqlite"
+    _call("export_preservation", path=str(source), destination=str(interrupted))
+    with closing(sqlite3.connect(interrupted)) as connection, connection:
+        connection.execute("""CREATE TRIGGER stop_registry_write BEFORE INSERT ON dataset_events
+            WHEN new.event_type='pelagic_registry.classification_assigned'
+            BEGIN SELECT raise(ABORT,'interrupted curation'); END""")
+    before_interruption = interrupted.read_bytes()
+    [canceled] = _registry(
+        {
+            "method": "assign_classification",
+            "params": {
+                "path": str(interrupted),
+                "label_id": label_id,
+                "item_ids": [item_id],
+                "actor": "registry-curator",
+            },
+        }
+    )
+    assert "interrupted curation" in canceled["error"]
+    assert interrupted.read_bytes() == before_interruption
+
+    work = str(copy)
+    initial = _call("inspect_dataset", path=work)["edit_fingerprint"]
+    new_label = _call(
+        "create_label", path=work, name="registry-corrected", actor="registry-curator"
+    )
+    assignment = _call(
+        "assign_classification",
+        path=work,
+        item_ids=[item_id],
+        label_id=new_label["label"]["label_id"],
+        actor="registry-curator",
+    )
+    [current_id] = assignment["annotation_ids"]
+    [stale_review] = _registry(
+        {
+            "method": "review_classification",
+            "params": {
+                "path": work,
+                "annotation_ids": [current_id],
+                "decision": "verified",
+                "reviewer": "registry-reviewer",
+                "expected_fingerprint": initial,
+            },
+        }
+    )
+    assert "refresh" in stale_review["error"].lower()
+    _call(
+        "review_classification",
+        path=work,
+        annotation_ids=[current_id],
+        decision="verified",
+        reviewer="registry-reviewer",
+    )
+    _call(
+        "assign_descriptor",
+        path=work,
+        item_ids=[item_id],
+        scope="image",
+        name="registry-blur",
+        actor="registry-curator",
+    )
+    _call(
+        "assign_descriptor",
+        path=work,
+        item_ids=[item_id],
+        scope="target",
+        name="registry-adult",
+        actor="registry-curator",
+    )
+    _call(
+        "set_roi_flag",
+        path=work,
+        item_ids=[item_id],
+        flagged=True,
+        actor="registry-curator",
+    )
+    assert _call("item_detail", path=work, item_id=item_id)["flagged"] is True
+    portable = tmp_path / "edited.sqlite"
+    _call("export_preservation", path=work, destination=str(portable))
+    training = _call(
+        "create_training_release",
+        path=work,
+        destination=str(tmp_path / "training.sqlite"),
+        actor="registry-curator",
+    )
+    assert training["lifecycle"] == "frozen" and training["training_readiness"]["ready"]
+    fork = _call(
+        "fork_working_copy",
+        path=training["path"],
+        destination=str(tmp_path / "fork.sqlite"),
+        actor="registry-curator",
+    )
+    assert fork["editable"] and fork["parent_revision_id"] == training["revision_id"]
+    imported_project = _import_copy(roi_repository, portable)
+    with roi_repository.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT observation_id FROM {roi_repository.schema}.roi_interchange_items WHERE project_id=%s",
+            (imported_project,),
+        )
+        [imported] = cursor.fetchall()
+        cursor.execute(
+            f"""SELECT label.name,ann.is_current FROM {roi_repository.schema}.roi_label_annotations ann
+            JOIN {roi_repository.schema}.classification_labels label ON label.id=ann.label_id
+            WHERE ann.project_id=%s""",
+            (imported_project,),
+        )
+        assert {(row["name"], row["is_current"]) for row in cursor} >= {
+            ("native-parent", False),
+            ("native-child", False),
+            ("registry-corrected", True),
+        }
+    selection = _freeze(
+        roi_repository,
+        project_id=imported_project,
+        observation_ids=[str(imported["observation_id"])],
+    )
+    export_id = _export_operation(
+        roi_repository, project_id=imported_project, selection_id=str(selection["id"])
+    )
+    reexported = tmp_path / "reexported.sqlite"
+    export_training_dataset(
+        roi_repository,
+        reexported,
+        project_id=imported_project,
+        export_id=export_id,
+        selection_id=str(selection["id"]),
+        task="classification",
+        name="registry-tested",
+    )
+    with closing(sqlite3.connect(reexported)) as connection:
+        [(reexport_item, label)] = (
+            connection.execute("""SELECT a.item_id,l.name FROM classification_annotations a
+            JOIN classification_labels l ON l.label_id=a.label_id WHERE a.is_current=1""").fetchall()
+        )
+        assert label == "registry-corrected"
+        [record] = connection.execute(
+            "SELECT record_json FROM pelagia_extension_records WHERE record_type='observation'"
+        ).fetchone()
+        observation = json.loads(record)
+        assert observation["frozen_review"]["actor_username"] == "registry-reviewer"
+        assert observation["evidence_history"]
+        assert {tag["concept"]["name"] for tag in observation["frozen_tags"]} >= {
+            "registry-blur",
+            "registry-adult",
+        }
+    assert (
+        _call("item_detail", path=str(reexported), item_id=reexport_item)["flagged"]
+        is True
+    )
 
 
 @pytest.mark.parametrize("verify_edit", [False, True])
