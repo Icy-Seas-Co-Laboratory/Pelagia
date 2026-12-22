@@ -203,7 +203,8 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     if (captures) await page.screenshot({ path: join(captures, 'registry-narrow.png') });
     await page.setViewportSize({ width: 1280, height: 800 });
     const inspectorResize = page.getByRole('separator', { name: 'Resize inspector' });
-    const standardWidth = Number(await inspectorResize.getAttribute('aria-valuenow'));
+    await expect(inspectorResize).toHaveAttribute('aria-valuenow', '280');
+    const standardWidth = 280;
     await inspectorResize.press('ArrowLeft');
     await expect(inspectorResize).toHaveAttribute('aria-valuenow', String(standardWidth + 8));
     await expect.poll(() => page.evaluate(() => localStorage.getItem('pelagic-registry.rail.standard.right'))).toBe(String(standardWidth + 8));

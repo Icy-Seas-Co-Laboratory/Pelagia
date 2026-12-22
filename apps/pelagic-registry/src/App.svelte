@@ -495,18 +495,23 @@
 
   function storedRailWidth(profile: keyof typeof railDefaults, side: RailSide): number {
     const saved = Number(localStorage.getItem(`pelagic-registry.rail.${profile}.${side}`));
-    return saved ? constrainRail(side, saved, 999) : railDefaults[profile][side];
+    return Number.isFinite(saved) && saved > 0 ? constrainRail(side, saved, 999) : railDefaults[profile][side];
   }
 
   function constrainRail(side: RailSide, width: number, available: number): number {
-    return Math.round(Math.min(side === 'left' ? 360 : 440, available, Math.max(side === 'left' ? 196 : 252, width)));
+    const minimum = side === 'left' ? 196 : 252;
+    return Math.round(Math.max(minimum, Math.min(side === 'left' ? 360 : 440, available, width)));
   }
 
   function resizeRail(side: RailSide, width: number): void {
+    const currentViewport = window.innerWidth;
+    if (currentViewport < 1101) return;
+    viewport = currentViewport;
+    const profile = currentViewport >= 1440 ? 'wide' : 'standard';
     const otherWidth = side === 'left' ? rightWidth : leftWidth;
-    const next = constrainRail(side, width, viewport - otherWidth - 416);
-    rails[railProfile][side] = next;
-    localStorage.setItem(`pelagic-registry.rail.${railProfile}.${side}`, String(next));
+    const next = constrainRail(side, width, currentViewport - otherWidth - 416);
+    rails[profile][side] = next;
+    localStorage.setItem(`pelagic-registry.rail.${profile}.${side}`, String(next));
   }
 
   function removeFilter(key: FilterKey): void {
@@ -1129,7 +1134,7 @@ onclick={(event) => {
         <section><details><summary>Table columns</summary>{#each availableColumns as column}<label class="view-column"><input type="checkbox" checked={tableColumns.includes(column)} onchange={(event) => setColumn(column, (event.currentTarget as HTMLInputElement).checked)} /> {column}</label>{/each}</details><input aria-label="View name" bind:value={savedViewName} placeholder="View name" /><button onclick={saveView} disabled={busy || !projectPath || !dataset || !savedViewName.trim()}>Save current view</button>{#each savedViews as view}<button onclick={() => applySavedView(view)}>{String(view.name)}</button>{/each}</section>
       </div>
     </aside>
-    <RailResize side="left" label="Resize navigation" width={leftWidth} min={196} max={Math.min(360, viewport - rightWidth - 416)}
+    <RailResize side="left" label="Resize navigation" width={leftWidth} min={196} max={Math.max(196, Math.min(360, viewport - rightWidth - 416))}
       onresize={(width) => resizeRail('left', width)} onreset={() => resizeRail('left', railDefaults[railProfile].left)} />
 
     <section class="result-pane" aria-label="ROI browser">
@@ -1226,7 +1231,7 @@ onclick={(event) => {
       {#if itemOffset < itemTotal}<div class="load-more"><button onclick={loadMore} disabled={busy}>Load more ROIs</button><small>{itemOffset.toLocaleString()} of {itemTotal.toLocaleString()} loaded</small></div>{/if}
     </section>
 
-    <RailResize side="right" label="Resize inspector" width={rightWidth} min={252} max={Math.min(440, viewport - leftWidth - 416)}
+    <RailResize side="right" label="Resize inspector" width={rightWidth} min={252} max={Math.max(252, Math.min(440, viewport - leftWidth - 416))}
       onresize={(width) => resizeRail('right', width)} onreset={() => resizeRail('right', railDefaults[railProfile].right)} />
     <aside class="inspector" bind:this={inspector} aria-label="Focused ROI inspector">
       <button class="panel-close" onclick={() => narrowPanel = null}>Close inspector</button>
