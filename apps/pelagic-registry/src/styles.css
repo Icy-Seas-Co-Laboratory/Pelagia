@@ -25,3 +25,6 @@ button, input, textarea { font: inherit; } button { border: 1px solid var(--line
 .gallery.compact .thumbnail { min-height: 72px; }
 
 .mask-modal { width: min(900px, 94vw); height: min(760px, 94dvh); }
+
+.viewer-stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.viewer-stage img:not(.fit) { max-width: none; max-height: none; image-rendering: pixelated; }

@@ -129,8 +129,9 @@ on representative multi-database projects before making scale claims.
 views retain collection scope, filters, sort, layout, and columns. Frozen
 working classification selections can drive bulk classification, review, tags,
 flags, membership changes, and supported subset exports. The viewer supports
-keyboard navigation, pan, fit, and proxy 1:1 display. The workspace adds label
-search and a compact gallery. Hierarchical search, descriptor suggestions, and evidence filters remain open.
+keyboard navigation, pan, fit, and bounded intrinsic 1:1 display. The workspace adds label
+search, a compact gallery, searchable taxonomy paths, scoped descriptor
+suggestions, and model-evidence filters.
 
 - Add named saved views with filters, sort, columns, layout, and collection
   scope. Keep appearance and shortcut preferences at user scope, and saved

@@ -122,11 +122,13 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await page.getByRole('button', { name: 'Open ROI viewer' }).click();
     const viewer = page.getByRole('dialog', { name: 'ROI viewer' });
     await expect(viewer.getByRole('img')).toBeVisible();
+    await expect(viewer).toContainText('ROI pixel grid');
     await viewer.getByRole('button', { name: '1:1 display' }).click();
     await viewer.getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByRole('textbox', { name: 'Search items' }).clear();
     await page.getByRole('button', { name: 'Apply filters' }).click();
     await expect(page.locator('.roi-tile')).toHaveCount(10);
+    await expect(page.locator('.roi-tile img')).toHaveCount(10);
 
     const captures = process.env.PELAGIC_REGISTRY_QA_CAPTURE;
     if (captures) {

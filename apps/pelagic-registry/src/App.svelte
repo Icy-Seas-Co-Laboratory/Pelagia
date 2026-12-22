@@ -37,6 +37,8 @@
   let taxonomySearch = $state('');
   let compact = $state(localStorage.getItem('pelagic-registry.compact') === 'true');
   let reviewFilter = $state('');
+  let evidenceFilter = $state('');
+  let descriptors = $state<JsonRecord[]>([]);
   let flaggedFilter = $state('');
   let descriptorFilter = $state('');
   let minWidth = $state(''); let maxWidth = $state(''); let minHeight = $state(''); let maxHeight = $state('');
@@ -44,6 +46,7 @@
   let savedViews = $state<JsonRecord[]>([]); let savedViewName = $state('');
   let frozenSelection = $state<JsonRecord | null>(null);
   let viewerOpen = $state(false);
+  let intrinsicImage = $state<string | null>(null);
   let maskWorkspace = $state<JsonRecord | null>(null);
   let geometryDraft = $state<[number | undefined, number | undefined, number | undefined, number | undefined] | null>(null);
   let geometryReason = $state('');
@@ -127,12 +130,33 @@
   const canRelease = $derived(dataset?.can_release === true);
   const projectDatasets = $derived(Array.isArray(project?.datasets) ? project.datasets as JsonRecord[] : []);
   const coreNodes = $derived(Array.isArray((coreVocabulary?.taxonomy as JsonRecord | undefined)?.nodes) ? ((coreVocabulary?.taxonomy as JsonRecord).nodes as JsonRecord[]) : []);
+  const taxonomyOptions = $derived.by(() => {
+    const byId = new Map(coreNodes.map((node) => [String(node.id), node]));
+    const query = taxonomySearch.trim().toLowerCase();
+    return coreNodes.flatMap((node) => {
+      if (node.selectable === false) return [];
+      const id = String(node.id);
+      const lineage = [String(node.display_name ?? node.name ?? id)];
+      const seen = new Set([id]);
+      let parent = String(node.parent_id ?? '');
+      while (parent && !seen.has(parent)) {
+        const entry = byId.get(parent);
+        if (!entry) break;
+        lineage.unshift(String(entry.display_name ?? entry.name ?? parent));
+        seen.add(parent);
+        parent = String(entry.parent_id ?? '');
+      }
+      const caption = lineage.join(' › ');
+      return [caption.toLowerCase().includes(query) ? { id, caption } : null].filter((entry) => entry !== null);
+    });
+  });
   const sourceCollections = $derived(collections.filter((entry) => !entry.archived));
   const modelEvidence = $derived(Array.isArray(detail?.model_evidence) ? detail.model_evidence as JsonRecord[] : []);
   const activeFilters = $derived({
     text: search.trim() || null,
     label: labelFilter,
     review: reviewFilter || null,
+    evidence: evidenceFilter || null,
     flagged: flaggedFilter ? flaggedFilter === 'flagged' : null,
     descriptor: descriptorFilter.trim() || null,
     min_width: minWidth === '' ? null : Number(minWidth),
@@ -143,6 +167,18 @@
 
   $effect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('pelagic-registry.theme', theme); });
   $effect(() => { try { shortcutLabelIds = JSON.parse(localStorage.getItem('pelagic-registry.shortcuts') || '{}') as Record<string, string>; } catch { shortcutLabelIds = {}; } });
+
+  $effect(() => {
+    const path = datasetPath;
+    const item = focusedId;
+    intrinsicImage = null;
+    if (!viewerOpen || !path || !item) return;
+    let active = true;
+    call('item_preview', { path, item_id: item, intrinsic: true }).then((result) => {
+      if (active) intrinsicImage = stringAt(result, 'preview_data_url');
+    }).catch(() => { if (active) intrinsicImage = null; });
+    return () => { active = false; };
+  });
 
   async function call(method: string, params: JsonRecord = {}): Promise<JsonRecord> {
     return invoke<JsonRecord>('registry_call', { request: { method, params } });
@@ -189,22 +225,21 @@
   }
 
   async function loadDataset(path: string): Promise<void> {
-      if (datasetPath !== path) { collectionId = null; labelFilter = null; frozenSelection = null; }
-      datasetPath = path;
-      const opened = await call('inspect_dataset', { path });
-      dataset = (opened.dataset as JsonRecord | undefined) ?? opened;
-      const labelResult = await call('list_labels', { path });
-      labels = Array.isArray(labelResult.labels) ? labelResult.labels as JsonRecord[] : [];
-      try { coreVocabulary = await call('list_core_vocabulary'); } catch { coreVocabulary = null; }
-      await loadItems(true);
-      await loadCollections();
-      await loadSavedViews();
-      frozenSelection = null;
-      focusedId = items[0]?.item_id ?? null;
-      selected = new Set();
-      detail = null;
-      notice = `${items.length.toLocaleString()} ROI${items.length === 1 ? '' : 's'} ready for review.`;
-      if (focusedId) await focus(focusedId);
+    const opened = await call('inspect_dataset', { path });
+    if (datasetPath !== path) { collectionId = null; labelFilter = null; }
+    datasetPath = path;
+    dataset = (opened.dataset as JsonRecord | undefined) ?? opened;
+    focusedId = null; selected = new Set(); detail = null; frozenSelection = null;
+    items = []; itemOffset = 0; itemTotal = 0;
+    const labelResult = await call('list_labels', { path });
+    labels = Array.isArray(labelResult.labels) ? labelResult.labels as JsonRecord[] : [];
+    try { coreVocabulary = await call('list_core_vocabulary'); } catch { coreVocabulary = null; }
+    await loadCollections();
+    await loadDescriptors();
+    await loadSavedViews();
+    await loadItems(true);
+    notice = `${items.length.toLocaleString()} ROI${items.length === 1 ? '' : 's'} ready for review.`;
+    if (!focusedId && items[0]) await focus(items[0].item_id);
   }
 
   async function manageProject(mode: 'create' | 'open'): Promise<void> {
@@ -314,7 +349,8 @@
     if (!datasetPath) return;
     const offset = reset ? 0 : itemOffset;
     const result = await call('browse_items', { path: datasetPath, collection_id: collectionId, filters: activeFilters, sort, limit: 500, offset });
-    const next = asItems(result);
+    const previews = new Map(items.filter((item) => item.image_url).map((item) => [item.item_id, item.image_url]));
+    const next = asItems(result).map((item) => ({ ...item, image_url: item.image_url ?? previews.get(item.item_id) }));
     items = reset ? next : [...items, ...next.filter((item) => !items.some((existing) => existing.item_id === item.item_id))];
     itemOffset = offset + next.length;
     itemTotal = typeof result.total === 'number' ? result.total : items.length;
@@ -334,6 +370,7 @@
     search = String(query.text ?? '');
     labelFilter = typeof query.label === 'string' ? query.label : null;
     reviewFilter = String(query.review ?? '');
+    evidenceFilter = String(query.evidence ?? '');
     flaggedFilter = typeof query.flagged === 'boolean' ? (query.flagged ? 'flagged' : 'unflagged') : '';
     descriptorFilter = String(query.descriptor ?? '');
     minWidth = String(query.min_width ?? ''); maxWidth = String(query.max_width ?? '');
@@ -350,7 +387,13 @@
     tableColumns = shown ? [...tableColumns, column] : tableColumns.filter((entry) => entry !== column);
   }
   function clearFrozenSelection(): void { frozenSelection = null; }
-  function viewerStep(offset: number): void { const index = displayedItems.findIndex((item) => item.item_id === focusedId); const next = displayedItems[Math.max(0, Math.min(displayedItems.length - 1, index + offset))]; if (next) focus(next.item_id); }
+  async function viewerStep(offset: number): Promise<void> {
+    const index = displayedItems.findIndex((item) => item.item_id === focusedId);
+    const nextIndex = index + offset;
+    if (nextIndex >= displayedItems.length && itemOffset < itemTotal && !busy) await loadMore();
+    const next = displayedItems[nextIndex];
+    if (next) await focus(next.item_id);
+  }
 
   async function selectCollection(id: string | null): Promise<void> {
     collectionId = id; selectedCollection = id ? String(collections.find((entry) => String(entry.collection_id) === id)?.name ?? 'Collection') : 'All items';
@@ -611,6 +654,24 @@
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
+  async function loadDescriptors(): Promise<void> {
+    descriptors = [];
+    if (!datasetPath || dataset?.dataset_type !== 'classification') return;
+    const result = await call('list_descriptors', { path: datasetPath });
+    descriptors = Array.isArray(result.descriptors) ? result.descriptors as JsonRecord[] : [];
+  }
+
+  function descriptorSuggestions(scope: 'target' | 'image'): string[] {
+    const vocabulary = coreVocabulary?.[`${scope}_tags`] as JsonRecord | undefined;
+    const nodes = Array.isArray(vocabulary?.nodes) ? vocabulary.nodes as JsonRecord[] : [];
+    const datasetNames = new Set(descriptors.filter((entry) => entry.scope === scope).map((entry) => String(entry.name)));
+    const allowed = descriptors.filter((entry) => entry.scope === scope && !entry.deprecated_at && entry.selectable !== 0 && entry.selectable !== false);
+    return [...new Set([
+      ...allowed.map((entry) => String(entry.name)),
+      ...nodes.filter((node) => node.selectable !== false && node.name && !datasetNames.has(String(node.name))).map((node) => String(node.name)),
+    ])].sort((left, right) => left.localeCompare(right));
+  }
+
   async function assignDescriptor(scope: 'target' | 'image'): Promise<void> {
     const name = (scope === 'target' ? targetDescriptor : imageDescriptor).trim();
     const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
@@ -619,8 +680,9 @@
     try {
       await call('assign_descriptor', { path: datasetPath, item_ids: ids, selection_token: frozenSelection?.selection_token ?? null, scope, name, assigned: true, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
       if (scope === 'target') targetDescriptor = ''; else imageDescriptor = '';
-      notice = `Assigned ${scope} descriptor to ${ids.length} ROI${ids.length === 1 ? '' : 's'}.`;
+      notice = `Assigned ${scope} descriptor.`;
       await refresh();
+      await loadDescriptors();
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
@@ -826,9 +888,9 @@
   <section class="workspace">
     <aside class="left-rail" aria-label="Dataset navigation">
       <section><h2>Collections</h2><button class:active={!collectionId} onclick={() => selectCollection(null)}>All items <span>{itemTotal || items.length}</span></button>{#each collections as entry (String(entry.collection_id))}<button class:active={collectionId === String(entry.collection_id)} onclick={() => selectCollection(String(entry.collection_id))}>{String(entry.name)}<small>{Number(entry.member_count ?? 0)}</small></button>{/each}{#if dataset && !writeBlocked}<button onclick={() => { collectionId = null; collectionName = ''; collectionMetadata = ''; collectionOpen = true; }}>＋ New collection</button>{/if}{#if project}<p>{String(project.name ?? project.shortname ?? 'Project')}</p>{#each projectDatasets as entry (String(entry.dataset_id ?? entry.path))}<button class:active={String(entry.path) === datasetPath} onclick={() => openCatalogDataset(entry)}>{String(entry.name ?? entry.dataset_id ?? 'Dataset')}<small>{entry.managed === true ? 'managed' : 'reference'}</small></button>{/each}{/if}</section>
-      <section><h2>Filters</h2><input aria-label="Search items" bind:value={search} placeholder="Text search" /><select bind:value={reviewFilter}><option value="">All reviews</option><option value="verified">Verified</option><option value="needs_review">Needs review</option></select><select bind:value={flaggedFilter}><option value="">Any flag</option><option value="flagged">Flagged</option><option value="unflagged">Unflagged</option></select><input bind:value={descriptorFilter} placeholder="Descriptor" /><div class="range-inputs"><input bind:value={minWidth} placeholder="Min width" /><input bind:value={maxWidth} placeholder="Max width" /><input bind:value={minHeight} placeholder="Min height" /><input bind:value={maxHeight} placeholder="Max height" /></div><button onclick={applyFilters} disabled={busy}>Apply filters</button><select bind:value={sort} onchange={applyFilters}><option value="updated_desc">Updated, newest</option><option value="updated_asc">Updated, oldest</option><option value="created_desc">Created, newest</option><option value="source_key_asc">Source</option><option value="item_id_asc">Item ID</option><option value="area_desc">Area</option></select></section>
-      <section><h2>Taxonomy</h2><input aria-label="Search taxonomy" bind:value={taxonomySearch} placeholder="Find a taxonomy label" /><button class:active={!labelFilter} onclick={() => { labelFilter = null; applyFilters(); }}>All classifications <span>{displayedItems.length}</span></button>{#each labels.filter((label) => String(label.name).toLowerCase().includes(taxonomySearch.trim().toLowerCase())) as label (String(label.label_id))}<button class:active={labelFilter === String(label.name)} onclick={() => { labelFilter = labelFilter === String(label.name) ? null : String(label.name); applyFilters(); }}>{String(label.name)} </button>{:else}<p>Open a dataset to load its classifications.</p>{/each}{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each coreNodes.filter((node) => String(node.canonical_name ?? node.name ?? node.taxon_id).toLowerCase().includes(taxonomySearch.trim().toLowerCase())) as node (String(node.id))}<option value={String(node.id)}>{String(node.display_name ?? node.name ?? node.id)}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
-      <section><h2>Saved views</h2><label><input type="checkbox" bind:checked={compact} onchange={() => localStorage.setItem('pelagic-registry.compact', String(compact))} /> Compact gallery</label><details><summary>Table columns</summary>{#each availableColumns as column}<label class="view-column"><input type="checkbox" checked={tableColumns.includes(column)} onchange={(event) => setColumn(column, (event.currentTarget as HTMLInputElement).checked)} /> {column}</label>{/each}</details><input bind:value={savedViewName} placeholder="View name" /><button onclick={saveView} disabled={busy || !savedViewName.trim()}>Save current view</button>{#each savedViews as view}<button onclick={() => applySavedView(view)}>{String(view.name)}</button>{/each}<button onclick={freezeCurrentSelection} disabled={busy || !dataset || writeBlocked}>Freeze matching selection</button>{#if frozenSelection}<p>{Number(frozenSelection.item_count ?? 0).toLocaleString()} frozen matches</p><button onclick={clearFrozenSelection}>Clear frozen selection</button>{/if}</section>
+      <section><h2>Filters</h2><input aria-label="Search items" bind:value={search} placeholder="Text search" /><select bind:value={reviewFilter}><option value="">All reviews</option><option value="verified">Verified</option><option value="needs_review">Needs review</option></select><select bind:value={evidenceFilter} aria-label="Model evidence filter"><option value="">Any model evidence</option><option value="present">Has model evidence</option><option value="absent">No model evidence</option></select><select bind:value={flaggedFilter}><option value="">Any flag</option><option value="flagged">Flagged</option><option value="unflagged">Unflagged</option></select><input bind:value={descriptorFilter} placeholder="Descriptor" /><div class="range-inputs"><input bind:value={minWidth} placeholder="Min width" /><input bind:value={maxWidth} placeholder="Max width" /><input bind:value={minHeight} placeholder="Min height" /><input bind:value={maxHeight} placeholder="Max height" /></div><button onclick={applyFilters} disabled={busy}>Apply filters</button><select bind:value={sort} onchange={applyFilters}><option value="updated_desc">Updated, newest</option><option value="updated_asc">Updated, oldest</option><option value="created_desc">Created, newest</option><option value="source_key_asc">Source</option><option value="item_id_asc">Item ID</option><option value="area_desc">Area</option></select></section>
+      <section><h2>Taxonomy</h2><input aria-label="Search taxonomy" bind:value={taxonomySearch} placeholder="Find a taxonomy label" /><button class:active={!labelFilter} onclick={() => { labelFilter = null; applyFilters(); }}>All classifications <span>{displayedItems.length}</span></button>{#each labels.filter((label) => String(label.name).toLowerCase().includes(taxonomySearch.trim().toLowerCase())) as label (String(label.label_id))}<button class:active={labelFilter === String(label.name)} onclick={() => { labelFilter = labelFilter === String(label.name) ? null : String(label.name); applyFilters(); }}>{String(label.name)} </button>{:else}<p>Open a dataset to load its classifications.</p>{/each}{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each taxonomyOptions as option (option.id)}<option value={option.id}>{option.caption}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
+      <section><h2>Saved views</h2><label class="view-column"><input type="checkbox" bind:checked={compact} onchange={() => localStorage.setItem('pelagic-registry.compact', String(compact))} /> Compact gallery</label><details><summary>Table columns</summary>{#each availableColumns as column}<label class="view-column"><input type="checkbox" checked={tableColumns.includes(column)} onchange={(event) => setColumn(column, (event.currentTarget as HTMLInputElement).checked)} /> {column}</label>{/each}</details><input bind:value={savedViewName} placeholder="View name" /><button onclick={saveView} disabled={busy || !savedViewName.trim()}>Save current view</button>{#each savedViews as view}<button onclick={() => applySavedView(view)}>{String(view.name)}</button>{/each}<button onclick={freezeCurrentSelection} disabled={busy || !dataset || writeBlocked}>Freeze matching selection</button>{#if frozenSelection}<p>{Number(frozenSelection.item_count ?? 0).toLocaleString()} frozen matches</p><button onclick={clearFrozenSelection}>Clear frozen selection</button>{/if}</section>
       <section class="rail-bottom"><h2>Dataset</h2><button onclick={showMetadata} disabled={!dataset}>Metadata and provenance</button><button onclick={showHistory} disabled={!focusedId}>Focused history</button></section>
     </aside>
 
@@ -848,7 +910,7 @@
       {#if focused}<div class="inspector-heading"><small>Focused ROI</small><h1>{focused.label ?? 'Unlabeled'}</h1><code>{focused.item_id}</code></div><div class="focus-preview">{#if focused.image_url}<img src={focused.image_url} alt={`Focused ROI ${focused.item_id}`} />{:else}<span>Preview unavailable</span>{/if}</div>
       <section><h2>Annotate</h2>{#if focused.label_status === 'candidate'}<p class="candidate-callout">Folder-import candidate. Choose its classification and use Accept / assign label before verification.</p>{/if}<label>Classification<input bind:value={annotation} list="dataset-labels" placeholder="Choose a dataset label" disabled={writeBlocked} /><datalist id="dataset-labels">{#each labels as label}<option value={String(label.name)}></option>{/each}</datalist></label><label>Actor<input bind:value={annotator} placeholder="Your name" disabled={writeBlocked && dataset?.can_edit_mask !== true} /></label><button class="primary" onclick={() => saveAnnotation()} disabled={busy || writeBlocked || !annotation.trim()}>Accept / assign label</button></section>
       <section><h2>Review</h2><div class="button-row"><button onclick={() => review('verified')} disabled={busy || writeBlocked || focused.label_status === 'candidate'}>Verify <kbd>V</kbd></button><button onclick={() => review('needs_review')} disabled={busy || writeBlocked}>Needs review <kbd>F</kbd></button><button onclick={() => setFlagged(!focused.flagged)} disabled={busy || writeBlocked}>{focused.flagged ? 'Clear flag' : 'Flag ROI'}</button><button onclick={undoAnnotation} disabled={busy || writeBlocked || !focused.annotation_id}>Undo label</button></div><details><summary>Label shortcuts</summary><div class="shortcut-grid">{#each ['0','1','2','3','4','5','6','7','8','9'] as digit}<label><kbd>{digit}</kbd><select value={shortcutLabelIds[digit] ?? ''} onchange={(event) => setShortcut(digit, (event.currentTarget as HTMLSelectElement).value)}><option value="">Unassigned</option>{#each labels as label}<option value={String(label.label_id)}>{String(label.name)}</option>{/each}</select></label>{/each}</div></details></section>
-      <section><h2>Descriptors</h2><p class="chip-row">{#each [...(focused.target_descriptors ?? []), ...(focused.image_descriptors ?? [])] as tag}<span class="tag">{tag}</span>{:else}<span class="muted">No descriptors</span>{/each}</p><label>Target descriptor<input bind:value={targetDescriptor} placeholder="e.g. damaged" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('target'); } }} /></label><label>Image descriptor<input bind:value={imageDescriptor} placeholder="e.g. blurry" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('image'); } }} /></label></section>
+      <section><h2>Descriptors</h2><p class="chip-row">{#each [...(focused.target_descriptors ?? []), ...(focused.image_descriptors ?? [])] as tag}<span class="tag">{tag}</span>{:else}<span class="muted">No descriptors</span>{/each}</p><label>Target descriptor<input bind:value={targetDescriptor} list="target-descriptor-suggestions" placeholder="e.g. damaged" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('target'); } }} /></label><label>Image descriptor<input bind:value={imageDescriptor} list="image-descriptor-suggestions" placeholder="e.g. blurry" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('image'); } }} /></label><datalist id="target-descriptor-suggestions">{#each descriptorSuggestions('target') as suggestion}<option value={suggestion}></option>{/each}</datalist><datalist id="image-descriptor-suggestions">{#each descriptorSuggestions('image') as suggestion}<option value={suggestion}></option>{/each}</datalist></section>
       <section><h2>Model evidence</h2>{#each modelEvidence as evidence (String(evidence.model_artifact_id ?? evidence.created_at ?? evidence.prediction_name))}<div class="evidence-row"><strong>{String(evidence.prediction_name ?? 'No prediction')}</strong>{#if typeof evidence.prediction_confidence === 'number'}<span>{Math.round(evidence.prediction_confidence * 100)}%</span>{/if}<small>{String(evidence.model_name ?? 'Unknown model')} · {String(evidence.run_status ?? 'unknown status')}</small><details><summary>Model provenance</summary><dl><dt>Artifact</dt><dd>{String(evidence.model_artifact_id ?? 'Unknown')}</dd><dt>Recorded</dt><dd>{String(evidence.created_at ?? 'Unknown')}</dd></dl></details></div>{:else}<p class="muted">No model evidence.</p>{/each}</section>
       <section><h2>Provenance</h2><dl><dt>Source</dt><dd>{focused.source ?? 'Unknown'}</dd><dt>Label</dt><dd>{focused.label_status ?? 'None'}</dd><dt>Review</dt><dd>{focused.review ?? 'Unreviewed'}</dd></dl><button onclick={() => viewerOpen = true}>Open ROI viewer</button><button onclick={showHistory}>View history</button>
       {#if dataset?.dataset_type === 'mask_refinement'}<button onclick={openMaskWorkspace} disabled={busy}>{dataset.can_edit_mask ? 'Edit truth mask' : 'View masks'}</button>{/if}
@@ -861,7 +923,7 @@
   <footer><span>{busy ? 'Working…' : notice}</span><span>{dataset ? (dataset.lifecycle === 'frozen' ? 'Frozen SQLite dataset' : 'SQLite working copy') : 'No file open'}</span></footer>
 </main>
 
-<RoiViewer open={viewerOpen} imageUrl={focused?.image_url ?? null} title={focused?.label ?? focused?.item_id ?? 'ROI'} position={Math.max(1, displayedItems.findIndex((item) => item.item_id === focusedId) + 1)} total={displayedItems.length} onclose={() => viewerOpen = false} onprevious={() => viewerStep(-1)} onnext={() => viewerStep(1)} />
+<RoiViewer open={viewerOpen} imageUrl={intrinsicImage ?? focused?.image_url ?? null} intrinsic={!!intrinsicImage} title={focused?.label ?? focused?.item_id ?? 'ROI'} position={Math.max(1, displayedItems.findIndex((item) => item.item_id === focusedId) + 1)} total={itemTotal} onclose={() => viewerOpen = false} onprevious={() => viewerStep(-1)} onnext={() => viewerStep(1)} />
 
 {#if projectOpen}<div class="modal-backdrop"><div class="modal project-modal" role="dialog" aria-modal="true" aria-labelledby="project-title"><header><h1 id="project-title">{projectMode === 'create' ? 'Create project' : 'Open project'}</h1><button onclick={() => projectOpen = false}>×</button></header>{#if projectMode === 'create'}<div class="form-fields"><label>Name<input bind:value={projectName} placeholder="Gulf of Alaska 2026" /></label><label>Shortname<input bind:value={projectShortname} placeholder="goa-2026" /></label><label>Description<textarea bind:value={projectDescription} placeholder="Self-contained curation workspace"></textarea></label></div><p>Select an empty directory for the project workspace.</p>{:else}<p>Select an existing Pelagic Registry project directory.</p>{/if}<footer><button onclick={() => projectOpen = false}>Cancel</button><button class="primary" onclick={() => manageProject(projectMode)} disabled={busy || (projectMode === 'create' && (!projectName.trim() || !projectShortname.trim()))}>{projectMode === 'create' ? 'Choose workspace' : 'Choose project'}</button></footer></div></div>{/if}
 {#if lifecycleAction}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="lifecycle-title"><header><h1 id="lifecycle-title">{lifecycleAction === 'fork' ? 'Fork working copy' : 'Create training release'}</h1><button onclick={() => lifecycleAction = null}>×</button></header><p>{lifecycleAction === 'fork' ? 'Create a new editable revision from this frozen dataset. The source remains unchanged.' : 'Create a separate frozen training artifact from the current dataset. The working dataset remains open and unchanged.'}</p><label class="lifecycle-reason">Reason<input bind:value={lifecycleReason} placeholder={lifecycleAction === 'fork' ? 'Correct labels after review' : 'Training set release note'} /></label><footer><button onclick={() => lifecycleAction = null}>Cancel</button><button class="primary" onclick={performLifecycleAction} disabled={busy}>Choose destination</button></footer></div></div>{/if}

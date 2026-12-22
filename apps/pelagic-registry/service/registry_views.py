@@ -195,7 +195,11 @@ def _query(
         )
         values += [str(filters["label"]), str(filters["label"])]
     if filters.get("text"):
-        terms = ["i.item_id LIKE ?", "coalesce(i.source_key,'') LIKE ?", "i.metadata_json LIKE ?"]
+        terms = [
+            "i.item_id LIKE ?",
+            "coalesce(i.source_key,'') LIKE ?",
+            "i.metadata_json LIKE ?",
+        ]
         if has_classification:
             terms.append("""EXISTS(SELECT 1 FROM classification_annotations a JOIN classification_labels l ON l.label_id=a.label_id
                     WHERE a.item_id=i.item_id AND a.is_current=1 AND l.name LIKE ?)""")
@@ -211,13 +215,23 @@ def _query(
             "EXISTS (SELECT 1 FROM classification_annotations ca JOIN classification_annotation_reviews cr ON cr.annotation_id=ca.annotation_id WHERE ca.item_id=i.item_id AND ca.is_current=1 AND cr.review_id=(SELECT r.review_id FROM classification_annotation_reviews r WHERE r.annotation_id=ca.annotation_id ORDER BY r.created_at DESC,r.review_id DESC LIMIT 1) AND cr.decision=?)"
         )
         values.append(str(filters["review"]))
-    if filters.get("descriptor") and not {"item_descriptor_annotations", "descriptor_definitions"} <= tables:
+    if (
+        filters.get("descriptor")
+        and not {"item_descriptor_annotations", "descriptor_definitions"} <= tables
+    ):
         clauses.append("0")
     elif filters.get("descriptor"):
         clauses.append(
             "EXISTS (SELECT 1 FROM item_descriptor_annotations da JOIN descriptor_definitions dd ON dd.descriptor_id=da.descriptor_id WHERE da.item_id=i.item_id AND da.is_current=1 AND da.status='accepted' AND (dd.descriptor_id=? OR dd.name=?))"
         )
         values += [str(filters["descriptor"]), str(filters["descriptor"])]
+    if filters.get("evidence") in {"present", "absent"}:
+        has_evidence = filters["evidence"] == "present"
+        if "model_evidence" in tables:
+            clause = "EXISTS (SELECT 1 FROM model_evidence e WHERE e.item_id=i.item_id)"
+            clauses.append(clause if has_evidence else f"NOT {clause}")
+        elif has_evidence:
+            clauses.append("0")
     if isinstance(filters.get("flagged"), bool):
         # Missing flag table means every item is unflagged.
         if "registry_roi_flag_events" not in tables:

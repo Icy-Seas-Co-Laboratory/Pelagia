@@ -1430,12 +1430,27 @@ def item_preview(params: dict[str, Any]) -> dict[str, Any]:
             else "classification_items"
         )
         row = connection.execute(
-            f"""SELECT CASE WHEN length(a.payload)<=33554432 THEN a.payload END AS payload,a.encoding,a.shape_json,a.dtype
+            f"""SELECT a.asset_id, CASE WHEN length(a.payload)<=33554432 THEN a.payload END AS payload,a.encoding,a.shape_json,a.dtype
             FROM {item_table} ci JOIN assets a ON a.asset_id=ci.image_asset_id WHERE ci.item_id=?""",
             (item_id,),
         ).fetchone()
         if row is None:
             raise ServiceError("Dataset item was not found")
+        if params.get("intrinsic") is True:
+            from registry_mask_edit import (
+                MaskEditError,
+                aligned_asset_preview,
+                image_dimensions,
+            )
+
+            try:
+                width, height = image_dimensions(row["shape_json"])
+                intrinsic = aligned_asset_preview(
+                    connection, row["asset_id"], width, height
+                )
+            except MaskEditError:
+                intrinsic = None
+            return {"item_id": item_id, "preview_data_url": intrinsic}
         preview = _preview_data_url(
             row["payload"],
             row["encoding"],
