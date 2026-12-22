@@ -191,8 +191,6 @@ def _open_info(path: Path) -> dict[str, Any]:
             "can_edit_mask": info["dataset_type"] == "mask_refinement"
             and info["lifecycle"] == "working"
             and not _has_pelagia_extension(connection),
-            "can_revise_geometry": info["lifecycle"] == "working"
-            and not _has_pelagia_extension(connection),
             "can_fork": info["lifecycle"] == "frozen",
             "can_release": info["lifecycle"] == "working",
         }
@@ -1364,37 +1362,6 @@ def save_truth_mask(params: dict[str, Any]) -> dict[str, Any]:
         return result
 
 
-def revise_geometry(params: dict[str, Any]) -> dict[str, Any]:
-    from registry_geometry import revise_object_bounds
-
-    if not params.get("expected_fingerprint"):
-        raise ServiceError("Open the ROI before revising geometry")
-    with closing(
-        _connection(_path(params["path"]), writable=True, native_revision=True)
-    ) as connection:
-        _assert_expected_fingerprint(connection, params)
-        actor = str(params.get("actor") or "")
-        result = revise_object_bounds(
-            connection,
-            str(params["item_id"]),
-            params.get("bbox"),
-            coordinate_grid=params.get("coordinate_grid"),
-            actor=actor,
-            reason=str(params.get("reason") or ""),
-            crop=params.get("crop"),
-        )
-        if not result.get("unchanged"):
-            _event(
-                connection,
-                read_dataset_info(connection),
-                "pelagic_registry.geometry",
-                actor,
-                result,
-            )
-        connection.commit()
-        return result
-
-
 def item_detail(params: dict[str, Any]) -> dict[str, Any]:
     from registry_flags import flag_history
 
@@ -1992,6 +1959,8 @@ def create_label(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def metadata_history(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_metadata_edit import editor_toml
+
     connection = _connection(_path(params["path"]))
     try:
         info = _assert_dataset_readable(connection)
@@ -2012,6 +1981,7 @@ def metadata_history(params: dict[str, Any]) -> dict[str, Any]:
             ).fetchall()
         return {
             "dataset": info,
+            "editor_toml": editor_toml(info),
             "documents": [_row(row) for row in documents],
             "events": [_row(row) for row in events],
             "document_revisions": [_row(row) for row in revisions],
@@ -2029,7 +1999,14 @@ def update_metadata(params: dict[str, Any]) -> dict[str, Any]:
     }
     from registry_documents import update_dataset_details
 
-    details = params.get("details") or {}
+    is_toml = "metadata_toml" in params
+    if is_toml:
+        from registry_metadata_edit import parse_editor_toml
+
+        parsed = parse_editor_toml(params["metadata_toml"])
+        changes, details = parsed["dataset"], parsed["details"]
+    else:
+        details = params.get("details") or {}
     if not isinstance(details, dict):
         raise ServiceError("Dataset details must be an object")
     if not changes and not details:
@@ -2047,7 +2024,11 @@ def update_metadata(params: dict[str, Any]) -> dict[str, Any]:
                 f"UPDATE dataset SET {assignments}, updated_at=? WHERE singleton=1",
                 [*changes.values(), utc_now()],
             )
-        structured = update_dataset_details(connection, details) if details else {}
+        structured = (
+            update_dataset_details(connection, details, allow_extensions=is_toml)
+            if details
+            else {}
+        )
         _event(
             connection,
             info,
@@ -2059,6 +2040,12 @@ def update_metadata(params: dict[str, Any]) -> dict[str, Any]:
     finally:
         connection.close()
     return metadata_history({"path": str(path)})
+
+
+def preview_metadata(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_metadata_edit import parse_editor_toml
+
+    return parse_editor_toml(params["metadata_toml"])
 
 
 def attach_metadata_document(params: dict[str, Any]) -> dict[str, Any]:
@@ -2291,7 +2278,6 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "item_preview": item_preview,
     "mask_workspace": mask_workspace,
     "save_truth_mask": save_truth_mask,
-    "revise_geometry": revise_geometry,
     "list_labels": list_labels,
     "list_core_vocabulary": list_core_vocabulary,
     "list_collections": list_collections,
@@ -2310,6 +2296,7 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "assign_descriptor": assign_descriptor,
     "set_roi_flag": set_roi_flag,
     "metadata_history": metadata_history,
+    "preview_metadata": preview_metadata,
     "update_metadata": update_metadata,
     "attach_metadata_document": attach_metadata_document,
     "import_dataset": import_dataset,

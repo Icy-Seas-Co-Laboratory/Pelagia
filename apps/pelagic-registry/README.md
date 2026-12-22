@@ -14,7 +14,7 @@ npm run desktop:dev -w @pelagia/pelagic-registry
 
 Create a project in an empty directory and use **Import as collection** to put a managed SQLite copy inside it. **Import folder** previews PNG, JPEG, or TIFF ROIs and top-level metadata documents before building a new dataset. Class-folder labels enter as candidates. Loose folders start unlabeled, and **Add dataset label** can link a new label to the shipped Pelagia Core vocabulary. Use **Open dataset** for intentional edits to an existing compatible working file. Label, review, descriptor, and metadata changes are saved to the active working database when applied. **Export SQLite** writes a complete standalone SQLite snapshot to a new path.
 
-Working Oracle V1.5 classification datasets and supported Pelagia-bound classification archives are editable. Registry checks Pelagia bindings and reconciles classification, reviews, descriptors, and flags atomically. Use **Create training release** for a frozen Oracle checkpoint and **Fork working copy** to edit a new revision of a frozen dataset. Native working mask-refinement files support pixel-aligned truth-mask revision with candidate overlays. Native working files also support bounding-box and lossless crop revisions for supported rasters. Geometry corrections create a new ROI that requires review, with the original geometry, payload, and evidence retained. Bound mask archives and unsupported preservation records support inspection and full preservation export. The [roadmap](../../docs/v2/pelagic-registry-roadmap.md) records the broader scope.
+Working Oracle V1.5 classification datasets and supported Pelagia-bound classification archives are editable. Registry checks Pelagia bindings and reconciles classification, reviews, descriptors, and flags atomically. Use **Create training release** for a frozen Oracle checkpoint and **Fork working copy** to edit a new revision of a frozen dataset. Native working mask-refinement files support pixel-aligned truth-mask revision with candidate overlays. Registry 0.2 keeps previously recorded ROI geometry and revision history available for inspection. Bound mask archives and unsupported preservation records support inspection and full preservation export. The [roadmap](../../docs/v2/pelagic-registry-roadmap.md) records the broader scope.
 
 ## Verify and bundle
 
@@ -53,3 +53,21 @@ sort by the highest value stored in completed runs within the selected scope.
 Prototype and nearest-neighbor similarity are separate measurements. Conflict
 badges indicate differing predicted labels across completed runs. A workspace-wide
 evidence display switch is available in Settings.
+
+## Display order, saved views, and metadata
+
+The results toolbar orders the filtered SQLite population before loading a
+page. Dataset order follows insertion order. Size uses stored bounding-box area,
+and byte size uses the embedded image payload length. Mean grayscale is computed
+on the stored ROI raster in its native intensity range, without applying display
+inversion or per-image contrast scaling. Entries whose raster cannot be decoded
+sort last. The same random seed is used across pages and saved views until
+**Reshuffle** is pressed.
+
+**Views** opens project-level saved views as tabs. Each tab retains its own
+query, order, collection scope, and gallery or table layout during the session.
+
+**Metadata and provenance** validates TOML while you type and shows a read-only
+preview of the values to be saved. The scientific metadata template is available
+within the dialog. Saving merges supplied metadata fields, leaving omitted
+stored values in place.

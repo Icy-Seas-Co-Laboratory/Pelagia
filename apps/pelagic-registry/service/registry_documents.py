@@ -37,9 +37,9 @@ def _apply_fields(existing: dict, changes: Mapping) -> dict:
 
 
 def update_dataset_details(
-    connection: sqlite3.Connection, changes: Mapping
+    connection: sqlite3.Connection, changes: Mapping, *, allow_extensions: bool = False
 ) -> dict[str, Any]:
-    if not changes or not changes.keys() <= METADATA_FIELDS:
+    if not changes or (not allow_extensions and not changes.keys() <= METADATA_FIELDS):
         raise ValueError("Choose supported dataset metadata fields")
     current = json.loads(
         connection.execute(

@@ -20,12 +20,20 @@ class RegistryViewError(ValueError):
 
 
 _SORTS = {
+    "dataset_order": "i.rowid ASC",
+    "area_asc": "(g.bbox_w * g.bbox_h) ASC NULLS LAST,i.item_id",
+    "confidence_asc": "score ASC NULLS LAST,i.item_id",
+    "random": "score ASC,i.item_id",
+    "mean_gray_asc": "score ASC NULLS LAST,i.item_id",
+    "mean_gray_desc": "score DESC NULLS LAST,i.item_id",
+    "bytes_asc": "score ASC NULLS LAST,i.item_id",
+    "bytes_desc": "score DESC NULLS LAST,i.item_id",
     "updated_desc": "i.updated_at DESC,i.item_id",
     "updated_asc": "i.updated_at,i.item_id",
     "created_desc": "i.created_at DESC,i.item_id",
     "source_key_asc": "coalesce(i.source_key,''),i.item_id",
     "item_id_asc": "i.item_id",
-    "area_desc": "(g.bbox_w * g.bbox_h) DESC,i.item_id",
+    "area_desc": "(g.bbox_w * g.bbox_h) DESC NULLS LAST,i.item_id",
     "confidence_desc": "score DESC NULLS LAST,i.item_id",
     "prototype_desc": "score DESC NULLS LAST,i.item_id",
 }
@@ -312,14 +320,14 @@ def _query(
             )
         )
     score = ""
-    if sort in {"confidence_desc", "prototype_desc"}:
+    if sort in {"confidence_desc", "confidence_asc", "prototype_desc"}:
         score = ",NULL AS score"
         if has_evidence_table:
             from registry_evidence import PROTOTYPE_SCORE
 
             metric = (
                 "e.prediction_confidence"
-                if sort == "confidence_desc"
+                if sort in {"confidence_desc", "confidence_asc"}
                 else PROTOTYPE_SCORE
             )
             run_condition = " AND e.inference_run_id=?" if run_id else ""
@@ -328,7 +336,37 @@ def _query(
                 WHERE e.item_id=i.item_id AND r.status='complete'{run_condition}) AS score"""
             if run_id:
                 values.insert(0, str(run_id))
-    sql = f"SELECT i.item_id,i.source_key,i.metadata_json,i.created_at,i.updated_at,g.bbox_w,g.bbox_h{score} FROM dataset_items i LEFT JOIN item_geometry g ON g.item_id=i.item_id{where} ORDER BY {_SORTS[sort]}"
+    assets = ""
+    if sort == "random":
+        # Evaluate a deterministic rank for each matching item before pagination.
+        # A fresh seed is chosen only when the user reshuffles.
+        connection.create_function(
+            "registry_random_rank",
+            2,
+            lambda seed, item_id: hashlib.blake2b(
+                f"{seed}:{item_id}".encode(), digest_size=8
+            ).hexdigest(),
+            deterministic=True,
+        )
+        score = ",registry_random_rank(?,i.item_id) AS score"
+        values.insert(0, str(filters.get("random_seed") or "registry")[:100])
+    elif sort in {"bytes_asc", "bytes_desc", "mean_gray_asc", "mean_gray_desc"}:
+        task_table = (
+            "classification_items" if has_classification else "mask_refinement_items"
+        )
+        assets = f" JOIN {task_table} task ON task.item_id=i.item_id JOIN assets a ON a.asset_id=task.image_asset_id"
+        if sort.startswith("bytes_"):
+            score = ",length(a.payload) AS score"
+        else:
+            from registry_image_order import mean_grayscale
+
+            connection.create_function(
+                "registry_mean_gray", 6, mean_grayscale, deterministic=True
+            )
+            score = """,registry_mean_gray(a.content_sha256,
+                CASE WHEN length(a.payload)<=33554432 THEN a.payload END,
+                a.encoding,a.shape_json,a.dtype,a.metadata_json) AS score"""
+    sql = f"SELECT i.item_id,i.source_key,i.metadata_json,i.created_at,i.updated_at,g.bbox_w,g.bbox_h{score} FROM dataset_items i LEFT JOIN item_geometry g ON g.item_id=i.item_id{assets}{where} ORDER BY {_SORTS[sort]}"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         values += [max(1, min(int(limit), 1000)), max(0, int(offset))]

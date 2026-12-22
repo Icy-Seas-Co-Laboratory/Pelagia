@@ -1,5 +1,6 @@
 <script lang="ts">
   import { SvelteMap } from 'svelte/reactivity';
+  import scientificMetadataExample from '../../../docs/metadata.example.toml?raw';
   import { untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { dialogFocus } from './dialogFocus';
@@ -31,9 +32,18 @@
     image_descriptors?: string[];
   };
 
+  type ViewTab = { id: string; name: string; state: JsonRecord };
+  const orderChoices = [
+    ['dataset_order', 'Dataset order'], ['updated_desc', 'Recently edited'], ['created_desc', 'Newest first'],
+    ['source_key_asc', 'Source name'], ['item_id_asc', 'ROI ID'], ['area_desc', 'ROI size · largest'],
+    ['area_asc', 'ROI size · smallest'], ['confidence_desc', 'Confidence · highest'],
+    ['confidence_asc', 'Confidence · lowest'], ['prototype_desc', 'Prototype similarity · highest'],
+    ['random', 'Random'], ['mean_gray_desc', 'Mean grayscale · brightest'], ['mean_gray_asc', 'Mean grayscale · darkest'],
+    ['bytes_desc', 'Byte size · largest'], ['bytes_asc', 'Byte size · smallest'],
+  ];
   type EditScope = 'focused' | 'batch';
   type RailSide = 'left' | 'right';
-  const navigationTabs = ['Collections', 'Filters', 'Saved views'] as const;
+  const navigationTabs = ['Collections', 'Filters'] as const;
   const inspectorTabs = ['Curate', 'Evidence', 'History'] as const;
   let navigationTab = $state<string>('Collections');
   let inspectorTab = $state<string>('Curate');
@@ -55,8 +65,10 @@
     wide: { left: preferences.wide_left, right: preferences.wide_right },
   });
   const railProfile = $derived(viewport >= 1440 ? 'wide' : 'standard');
-  const leftWidth = $derived(Math.min(rails[railProfile].left, Math.max(196, viewport - 400 - 16 - Math.min(rails[railProfile].right, 440))));
-  const rightWidth = $derived(Math.min(rails[railProfile].right, Math.max(252, viewport - 400 - 16 - leftWidth)));
+  const leftMaximum = $derived(Math.max(196, Math.min(360, viewport - (viewport <= 1100 ? 348 : 416 + Math.min(rails[railProfile].right, 440)))));
+  const leftWidth = $derived(Math.min(rails[railProfile].left, leftMaximum));
+  const rightMaximum = $derived(Math.max(252, Math.min(440, viewport - (viewport <= 1100 ? 32 : 416 + leftWidth))));
+  const rightWidth = $derived(Math.min(rails[railProfile].right, rightMaximum));
   let batchOperation = $state<'label' | 'target' | 'image' | null>(null);
   let batchValue = $state('');
   let batchLabelUndo = $state<string[]>([]);
@@ -67,7 +79,8 @@
   let narrowPanel = $state<'navigation' | 'inspector' | null>(null);
   let selectionAnchor: string | null = null;
   let browseRequest = 0;
-  let appliedSort = 'updated_desc';
+  let browsing = $state(false);
+  let appliedSort = 'dataset_order';
   let appliedFilters: JsonRecord = $state({});
   let datasetTotal = $state(0);
 
@@ -105,16 +118,18 @@
   let flaggedFilter = $state('');
   let descriptorFilter = $state('');
   let minWidth = $state(''); let maxWidth = $state(''); let minHeight = $state(''); let maxHeight = $state('');
-  let sort = $state('updated_desc');
-  let savedViews = $state<JsonRecord[]>([]); let savedViewName = $state('');
+  let sort = $state('dataset_order');
+  let randomSeed = $state('');
+  let savedViews = $state<JsonRecord[]>([]);
+  let savedViewName = $state('');
+  let saveViewOpen = $state(false);
+  let openViews = $state<ViewTab[]>([]);
+  let activeView = $state('dataset');
+  let datasetView = $state<JsonRecord | null>(null);
   let frozenSelection = $state<JsonRecord | null>(null);
   let viewerOpen = $state(false);
   let intrinsicImage = $state<string | null>(null);
   let maskWorkspace = $state<JsonRecord | null>(null);
-  let geometryDraft = $state<[number | undefined, number | undefined, number | undefined, number | undefined] | null>(null);
-  let geometryReason = $state('');
-  let cropEnabled = $state(false);
-  let cropDraft = $state<[number | undefined, number | undefined, number | undefined, number | undefined]>([0, 0, undefined, undefined]);
   let revisionError = $state<string | null>(null);
   let error = $state<string | null>(null);
   let notice = $state('Open an Oracle Builder SQLite dataset to begin curation.');
@@ -124,10 +139,15 @@
   let annotation = $state('');
   const annotator = $derived(activeProfile?.name ?? '');
   let metadataDocumentsText = $state('');
-  let metadataName = $state('');
-  let metadataTitle = $state('');
-  let metadataDescription = $state('');
-  let metadataVersion = $state('');
+  let metadataToml = $state('');
+  let metadataBase = $state<JsonRecord>({});
+  let metadataPreview = $state<JsonRecord | null>(null);
+  let metadataError = $state('');
+  let metadataPending = $state(false);
+  let metadataRequest = 0;
+  let metadataTimer: ReturnType<typeof setTimeout> | undefined;
+  const metadataFields = ['name', 'title', 'description', 'version'];
+  const metadataHasValues = $derived(!!metadataPreview && Object.values(metadataPreview).some((value) => value && typeof value === 'object' && Object.keys(value).length > 0));
   let targetDescriptor = $state('');
   let imageDescriptor = $state('');
   let newLabel = $state('');
@@ -177,7 +197,6 @@
   let transferPreview = $state<JsonRecord | null>(null);
   let transferDestinationPath = $state('');
   let transferDestinationCollectionId = $state('');
-  let metadataDetails = $state<Record<string, string>>({});
   let lifecycleAction = $state<'fork' | 'release' | null>(null);
   let lifecycleReason = $state('');
   const thumbnailLoading = new Set<string>();
@@ -236,6 +255,7 @@
     label: labelFilter,
     label_path: labelPath,
     model_run: modelRun || null,
+    random_seed: sort === 'random' ? randomSeed || null : null,
     review: reviewFilter || null,
     evidence: evidenceFilter || null,
     flagged: flaggedFilter ? flaggedFilter === 'flagged' : null,
@@ -371,7 +391,8 @@
   async function loadDataset(path: string): Promise<void> {
     const opened = await call('inspect_dataset', { path });
     if (datasetPath !== path) {
-      clearTimeout(filterTimer); collectionId = null; clearFilterDraft();
+      clearTimeout(filterTimer); collectionId = null; clearFilterDraft(); sort = 'dataset_order'; randomSeed = '';
+      activeView = 'dataset'; openViews = []; datasetView = null;
       navigation?.scrollTo(0, 0); inspector?.scrollTo(0, 0);
     }
     datasetPath = path;
@@ -404,8 +425,13 @@
         : await call('open_project', { path });
       const openedProject = (result.project as JsonRecord | undefined) ?? result;
       project = openedProject;
-      projectPath = String(openedProject.path ?? path);
+      const nextProject = String(openedProject.path ?? path);
+      if (projectPath !== nextProject) {
+        openViews = []; activeView = 'dataset'; datasetView = null;
+      }
+      projectPath = nextProject;
       projectOpen = false;
+      await loadSavedViews();
       notice = `Opened project ${String(openedProject.name ?? openedProject.shortname ?? '')}.`;
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
@@ -509,15 +535,20 @@
     const order = applyDraft ? sort : appliedSort;
     const request = ++browseRequest;
     const offset = reset ? 0 : itemOffset;
-    const result = await call('browse_items', { path, collection_id: collection, filters, sort: order, selection_token: frozenSelection?.selection_token ?? null, include_evidence: preferences.show_evidence, limit: 500, offset });
-    if (request !== browseRequest || path !== datasetPath) return;
-    if (reset) { appliedFilters = filters; appliedSort = order; }
-    const previous = new Map(items.map((item) => [item.item_id, item]));
-    const next = asItems(result).map((item) => ({ ...item, image_url: item.image_url ?? previous.get(item.item_id)?.image_url }));
-    items = reset ? next : [...items, ...next.filter((item) => !previous.has(item.item_id))];
-    itemOffset = offset + next.length;
-    itemTotal = typeof result.total === 'number' ? result.total : items.length;
-    if (!collection && Object.values(filters).every((value) => value === null || value === '')) datasetTotal = itemTotal;
+    browsing = true;
+    try {
+      const result = await call('browse_items', { path, collection_id: collection, filters, sort: order, selection_token: frozenSelection?.selection_token ?? null, include_evidence: preferences.show_evidence, limit: 500, offset });
+      if (request !== browseRequest || path !== datasetPath) return;
+      if (reset) { appliedFilters = filters; appliedSort = order; }
+      const previous = new Map(items.map((item) => [item.item_id, item]));
+      const next = asItems(result).map((item) => ({ ...item, image_url: item.image_url ?? previous.get(item.item_id)?.image_url }));
+      items = reset ? next : [...items, ...next.filter((item) => !previous.has(item.item_id))];
+      itemOffset = offset + next.length;
+      itemTotal = typeof result.total === 'number' ? result.total : items.length;
+      if (!collection && Object.entries(filters).every(([key, value]) => key === 'random_seed' || value === null || value === '')) datasetTotal = itemTotal;
+    } finally {
+      if (request === browseRequest) browsing = false;
+    }
   }
 
   async function loadCollections(): Promise<void> {
@@ -526,10 +557,68 @@
     collections = Array.isArray(result.collections) ? result.collections as JsonRecord[] : [];
   }
 
-  async function loadSavedViews(): Promise<void> { if (projectPath && datasetPath) { const result = await call('list_saved_views', { project_path: projectPath, path: datasetPath }); savedViews = Array.isArray(result.views) ? result.views as JsonRecord[] : []; } }
-  async function saveView(): Promise<void> { if (!projectPath || !datasetPath || !savedViewName.trim()) return; busy = true; try { await call('save_view', { project_path: projectPath, path: datasetPath, name: savedViewName.trim(), query: appliedFilters, sort: appliedSort, layout: { mode }, columns: tableColumns, collection_id: collectionId }); savedViewName = ''; await loadSavedViews(); } catch (reason) { error = errorMessage(reason); } finally { busy = false; } }
+  async function loadSavedViews(): Promise<void> {
+    savedViews = [];
+    if (!projectPath || !datasetPath) return;
+    const result = await call('list_saved_views', { project_path: projectPath, path: datasetPath });
+    savedViews = Array.isArray(result.views) ? result.views as JsonRecord[] : [];
+  }
+
+  function captureView(): JsonRecord {
+    return { query: $state.snapshot(appliedFilters), sort: appliedSort, layout: { mode },
+      columns: [...tableColumns], collection_id: collectionId };
+  }
+
+  async function saveView(): Promise<void> {
+    if (!projectPath || !datasetPath || browsing || !savedViewName.trim()) return;
+    busy = true; error = null;
+    try {
+      const result = await call('save_view', { project_path: projectPath, path: datasetPath,
+        name: savedViewName.trim(), ...captureView() });
+      await loadSavedViews();
+      const saved = savedViews.find((view) => view.view_id === result.view_id);
+      if (saved) openSavedView(saved);
+      saveViewOpen = false; savedViewName = '';
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  function openSavedView(view: JsonRecord): void {
+    const id = String(view.view_id);
+    if (!openViews.some((tab) => tab.id === id)) openViews = [...openViews, { id, name: String(view.name), state: view }];
+    switchView(id);
+  }
+
+  function switchView(id: string): void {
+    if (id === activeView) return;
+    clearTimeout(filterTimer);
+    if (activeView === 'dataset') datasetView = captureView();
+    else openViews = openViews.map((tab) => tab.id === activeView ? { ...tab, state: captureView() } : tab);
+    const view = id === 'dataset' ? datasetView : openViews.find((tab) => tab.id === id)?.state;
+    if (!view) return;
+    activeView = id;
+    applySavedView(view);
+  }
+
+  function closeView(id: string): void {
+    const index = openViews.findIndex((tab) => tab.id === id);
+    if (activeView === id) switchView(openViews[index - 1]?.id ?? 'dataset');
+    openViews = openViews.filter((tab) => tab.id !== id);
+  }
+
+  function navigateViews(event: KeyboardEvent, id: string): void {
+    const ids = ['dataset', ...openViews.map((tab) => tab.id)];
+    const index = ids.indexOf(id);
+    const target = event.key === 'Home' ? 0 : event.key === 'End' ? ids.length - 1
+      : event.key === 'ArrowLeft' ? (index + ids.length - 1) % ids.length
+      : event.key === 'ArrowRight' ? (index + 1) % ids.length : -1;
+    if (target < 0) return;
+    event.preventDefault();
+    switchView(ids[target]);
+    document.getElementById(`view-tab-${ids[target]}`)?.focus();
+  }
+
   async function freezeCurrentSelection(): Promise<void> {
-    if (!datasetPath || !itemTotal || busy) return;
+    if (!datasetPath || !itemTotal || busy || browsing) return;
     busy = true; error = null;
     try {
       frozenSelection = await call('freeze_selection', { path: datasetPath, filters: appliedFilters,
@@ -548,7 +637,8 @@
     descriptorFilter = String(query.descriptor ?? '');
     minWidth = String(query.min_width ?? ''); maxWidth = String(query.max_width ?? '');
     minHeight = String(query.min_height ?? ''); maxHeight = String(query.max_height ?? '');
-    sort = String(view.sort ?? 'updated_desc');
+    sort = String(view.sort ?? 'dataset_order');
+    randomSeed = String(query.random_seed ?? '');
     const layout = view.layout as JsonRecord | undefined;
     if (layout?.mode === 'table' || layout?.mode === 'gallery') mode = layout.mode;
     if (Array.isArray(view.columns)) tableColumns = view.columns.map(String).filter((column) => availableColumns.includes(column));
@@ -568,6 +658,16 @@
     }
     error = null;
     void loadItems(true).catch((reason) => error = errorMessage(reason));
+  }
+
+  function changeOrder(): void {
+    if (sort === 'random' && !randomSeed) randomSeed = String(Math.random());
+    applyFilters();
+  }
+
+  function reshuffle(): void {
+    randomSeed = String(Math.random());
+    changeOrder();
   }
 
   function queueFilters(delay = 180): void {
@@ -600,11 +700,10 @@
 
   function resizeRail(side: RailSide, width: number): void {
     const currentViewport = window.innerWidth;
-    if (currentViewport < 1101) return;
+    if (currentViewport <= 680) return;
     viewport = currentViewport;
     const profile = currentViewport >= 1440 ? 'wide' : 'standard';
-    const otherWidth = side === 'left' ? rightWidth : leftWidth;
-    const next = constrainRail(side, width, currentViewport - otherWidth - 416);
+    const next = constrainRail(side, width, side === 'left' ? leftMaximum : rightMaximum);
     preferences[`${profile}_${side}`] = next;
   }
 
@@ -1014,31 +1113,28 @@
     } catch (reason) { revisionError = errorMessage(reason); } finally { busy = false; }
   }
 
-  function openGeometry(): void {
-    if (!detail || detail.item_id !== focusedId) return;
-    const geometry = detail.geometry as JsonRecord | null;
-    const shape = Array.isArray(detail.shape_json) ? detail.shape_json : JSON.parse(String(detail.shape_json ?? '[]'));
-    geometryDraft = geometry?.coordinate_space === 'image_pixels'
-      ? [Number(geometry.bbox_x), Number(geometry.bbox_y), Number(geometry.bbox_w), Number(geometry.bbox_h)]
-      : [0, 0, Number(shape[1]) || undefined, Number(shape[0]) || undefined];
-    cropDraft = [0, 0, Number(shape[1]) || undefined, Number(shape[0]) || undefined];
-    cropEnabled = false;
-    geometryReason = ''; revisionError = null;
+  function previewMetadata(): void {
+    clearTimeout(metadataTimer);
+    const request = ++metadataRequest;
+    const text = metadataToml;
+    metadataPending = true; metadataError = '';
+    metadataTimer = setTimeout(async () => {
+      try {
+        const preview = await call('preview_metadata', { metadata_toml: text });
+        if (request === metadataRequest) metadataPreview = preview;
+      } catch (reason) {
+        if (request === metadataRequest) { metadataPreview = null; metadataError = errorMessage(reason); }
+      } finally {
+        if (request === metadataRequest) metadataPending = false;
+      }
+    }, 180);
   }
 
-  async function saveGeometry(): Promise<void> {
-    if (!datasetPath || !focusedId || !geometryDraft) return;
-    busy = true; revisionError = null;
-    try {
-      const result = await call('revise_geometry', {
-        path: datasetPath, item_id: focusedId, bbox: geometryDraft, crop: cropEnabled ? cropDraft : null, coordinate_grid: 'image_pixels',
-        reason: geometryReason.trim(), actor: annotator, expected_fingerprint: editFingerprint,
-      });
-      geometryDraft = null; collectionId = null; frozenSelection = null;
-      focusedId = String(result.item_id);
-      notice = result.unchanged ? 'The bounding box already matches.' : 'Created an ROI geometry revision for review.';
-      await refresh();
-    } catch (reason) { revisionError = errorMessage(reason); } finally { busy = false; }
+  function closeMetadata(): void {
+    clearTimeout(metadataTimer);
+    metadataRequest++;
+    metadataPending = false;
+    metadataOpen = false;
   }
 
   async function showMetadata(): Promise<void> {
@@ -1046,38 +1142,30 @@
     busy = true; error = null;
     try {
       const result = await call('metadata_history', { path: datasetPath });
-      const metadataDataset = (result.dataset && typeof result.dataset === 'object' ? result.dataset : dataset) as JsonRecord;
-      metadataName = String(metadataDataset?.name ?? '');
-      metadataTitle = String(metadataDataset?.title ?? '');
-      metadataDescription = String(metadataDataset?.description ?? '');
-      metadataVersion = String(metadataDataset?.version ?? '');
-      const detailValues = metadataDataset?.details;
-      metadataDetails = detailValues && typeof detailValues === 'object' ? Object.fromEntries(Object.entries(detailValues as JsonRecord).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])) : {};
+      metadataBase = (result.dataset ?? {}) as JsonRecord;
+      metadataToml = String(result.editor_toml ?? '');
       metadataDocumentsText = JSON.stringify({ documents: result.documents ?? [], events: result.events ?? [] }, null, 2);
+      metadataPreview = null;
       metadataOpen = true;
+      previewMetadata();
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
+  function metadataField(key: string): string {
+    const fields = metadataPreview?.dataset as JsonRecord | undefined;
+    return metadataPreview ? String(fields?.[key] ?? metadataBase[key] ?? '') : '';
+  }
+
   async function saveMetadata(): Promise<void> {
-    if (!datasetPath) return;
-    busy = true; error = null;
+    if (!datasetPath || !metadataPreview || metadataPending || busy) return;
+    busy = true; metadataError = '';
     try {
-      await call('update_metadata', {
-        path: datasetPath,
-        dataset: {
-          name: metadataName.trim() || undefined,
-          title: metadataTitle.trim() || undefined,
-          description: metadataDescription.trim() || undefined,
-          version: metadataVersion.trim() || undefined,
-          details: Object.fromEntries(Object.entries(metadataDetails).filter(([, value]) => value.trim()).map(([key, value]) => [key, value.trim()])),
-        },
-        actor: annotator,
-        expected_fingerprint: editFingerprint,
-      });
-      metadataOpen = false;
+      await call('update_metadata', { path: datasetPath, metadata_toml: metadataToml, actor: annotator,
+        expected_fingerprint: editFingerprint });
+      closeMetadata();
       notice = 'Saved dataset metadata with a provenance event.';
       await refresh();
-    } catch (reason) { error = `Metadata was not saved. ${errorMessage(reason)}`; } finally { busy = false; }
+    } catch (reason) { metadataError = errorMessage(reason); } finally { busy = false; }
   }
 
   async function attachMetadataDocument(): Promise<void> {
@@ -1088,8 +1176,11 @@
       const documentPath = String(picked?.path ?? '');
       if (!documentPath) return;
       await call('attach_metadata_document', { path: datasetPath, document_path: documentPath, actor: annotator, expected_fingerprint: editFingerprint });
-      await showMetadata(); notice = 'Attached metadata document.';
-    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+      const draft = metadataToml;
+      await refresh(); await showMetadata();
+      metadataToml = draft; previewMetadata();
+      notice = 'Attached metadata document.';
+    } catch (reason) { metadataError = errorMessage(reason); } finally { busy = false; }
   }
 
   async function exportDataset(scope: 'dataset' | 'batch' = 'dataset'): Promise<void> {
@@ -1218,6 +1309,11 @@ onclick={(event) => {
         {#if canRelease}<button onclick={() => lifecycleAction = 'release'} disabled={busy}>Create training release</button>{/if}
         <button onclick={() => exportDataset()} disabled={busy || !dataset}>Export SQLite</button>
       </div></details>
+      <details class="command-menu views-menu"><summary>Views</summary><div class="command-list">
+        <button disabled={busy || !projectPath || !dataset} onclick={() => { savedViewName = ''; saveViewOpen = true; }}>Save current view</button>
+        {#each savedViews as view (String(view.view_id))}<button onclick={() => openSavedView(view)}>{String(view.name)}</button>{/each}
+        <details><summary>Table columns</summary>{#each availableColumns as column}<label class="view-column"><input type="checkbox" checked={tableColumns.includes(column)} onchange={(event) => setColumn(column, event.currentTarget.checked)} />{column}</label>{/each}</details>
+      </div></details>
       <button onclick={() => openSettings('shortcuts')} aria-label="Keyboard shortcuts" title="Keyboard shortcuts">Keys</button>
       <button onclick={() => openSettings('display')} aria-label="Preferences" title={activeProfile?.name ?? 'Preferences'}>Settings</button>
     </div>
@@ -1235,25 +1331,35 @@ onclick={(event) => {
         <section class="rail-bottom"><h2>Dataset</h2><button onclick={showMetadata} disabled={!dataset}>Metadata and provenance</button><button onclick={showHistory} disabled={!focusedId}>Focused history</button></section>
       </div>
       <div class="rail-tab-content" role="tabpanel" id="navigation-panel-filters" aria-labelledby="navigation-tab-filters" hidden={navigationTab !== 'Filters'}>
-        <form class="filter-fields" onsubmit={(event) => { event.preventDefault(); applyFilters(); }} oninput={() => queueFilters()} onchange={() => queueFilters(0)}><input aria-label="Search items" bind:value={search} placeholder="Text search" /><select aria-label="Review filter" bind:value={reviewFilter}><option value="">All reviews</option><option value="verified">Verified</option><option value="needs_review">Needs review</option><option value="unreviewed">Unreviewed</option></select><select bind:value={evidenceFilter} aria-label="Model evidence filter"><option value="">Any model evidence</option><option value="present">Has model evidence</option><option value="absent">No model evidence</option><option value="conflict">Prediction conflicts</option></select>{#if evidenceRuns.length}<select aria-label="Model run" bind:value={modelRun}><option value="">All models</option>{#each evidenceRuns as run (String(run.inference_run_id))}<option value={String(run.inference_run_id)}>{String(run.name ?? run.model_artifact_id ?? 'Model')} · {String(run.created_at ?? '').slice(0, 10)}</option>{/each}</select>{/if}<select aria-label="Flag filter" bind:value={flaggedFilter}><option value="">Any flag</option><option value="flagged">Flagged</option><option value="unflagged">Unflagged</option></select><input aria-label="Descriptor filter" bind:value={descriptorFilter} placeholder="Descriptor" /><div class="range-inputs"><input bind:value={minWidth} inputmode="decimal" placeholder="Min width" aria-label="Min width" /><input bind:value={maxWidth} inputmode="decimal" placeholder="Max width" aria-label="Max width" /><input bind:value={minHeight} inputmode="decimal" placeholder="Min height" aria-label="Min height" /><input bind:value={maxHeight} inputmode="decimal" placeholder="Max height" aria-label="Max height" /></div><button type="submit" disabled={busy || !dataset}>Apply filters</button><select aria-label="Sort ROIs" bind:value={sort}><option value="updated_desc">Updated, newest</option><option value="updated_asc">Updated, oldest</option><option value="created_desc">Created, newest</option><option value="source_key_asc">Source</option><option value="item_id_asc">Item ID</option><option value="area_desc">Area</option><option value="confidence_desc">Highest model confidence</option><option value="prototype_desc">Highest prototype similarity</option></select></form>
+        <form class="filter-fields" onsubmit={(event) => { event.preventDefault(); applyFilters(); }} oninput={() => queueFilters()} onchange={() => queueFilters(0)}><input aria-label="Search items" bind:value={search} placeholder="Text search" /><select aria-label="Review filter" bind:value={reviewFilter}><option value="">All reviews</option><option value="verified">Verified</option><option value="needs_review">Needs review</option><option value="unreviewed">Unreviewed</option></select><select bind:value={evidenceFilter} aria-label="Model evidence filter"><option value="">Any model evidence</option><option value="present">Has model evidence</option><option value="absent">No model evidence</option><option value="conflict">Prediction conflicts</option></select>{#if evidenceRuns.length}<select aria-label="Model run" bind:value={modelRun}><option value="">All models</option>{#each evidenceRuns as run (String(run.inference_run_id))}<option value={String(run.inference_run_id)}>{String(run.name ?? run.model_artifact_id ?? 'Model')} · {String(run.created_at ?? '').slice(0, 10)}</option>{/each}</select>{/if}<select aria-label="Flag filter" bind:value={flaggedFilter}><option value="">Any flag</option><option value="flagged">Flagged</option><option value="unflagged">Unflagged</option></select><input aria-label="Descriptor filter" bind:value={descriptorFilter} placeholder="Descriptor" /><div class="range-inputs"><input bind:value={minWidth} inputmode="decimal" placeholder="Min width" aria-label="Min width" /><input bind:value={maxWidth} inputmode="decimal" placeholder="Max width" aria-label="Max width" /><input bind:value={minHeight} inputmode="decimal" placeholder="Min height" aria-label="Min height" /><input bind:value={maxHeight} inputmode="decimal" placeholder="Max height" aria-label="Max height" /></div><button type="submit" disabled={busy || !dataset}>Apply filters</button></form>
         <section class="taxonomy-section"><h2>Taxonomy</h2><input aria-label="Search taxonomy" bind:value={taxonomySearch} placeholder="Find a taxonomy label" /><button class:active={!labelFilter && !labelPath} onclick={() => { labelFilter = null; labelPath = null; applyFilters(); }}>All classifications <span>{displayedItems.length}</span></button><div class="taxonomy-list"><ClassHierarchy nodes={hierarchy} query={taxonomySearch} selected={labelPath}
           onselect={(path) => { labelFilter = null; labelPath = labelPath === path ? null : path; applyFilters(); }} /></div>{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each taxonomyOptions as option (option.id)}<option value={option.id}>{option.caption}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
       </div>
-      <div class="rail-tab-content" role="tabpanel" id="navigation-panel-saved-views" aria-labelledby="navigation-tab-saved-views" hidden={navigationTab !== 'Saved views'}>
-        <section><details><summary>Table columns</summary>{#each availableColumns as column}<label class="view-column"><input type="checkbox" checked={tableColumns.includes(column)} onchange={(event) => setColumn(column, (event.currentTarget as HTMLInputElement).checked)} /> {column}</label>{/each}</details><input aria-label="View name" bind:value={savedViewName} placeholder="View name" /><button onclick={saveView} disabled={busy || !projectPath || !dataset || !savedViewName.trim()}>Save current view</button>{#each savedViews as view}<button onclick={() => applySavedView(view)}>{String(view.name)}</button>{/each}</section>
-      </div>
     </aside>
-    <RailResize side="left" label="Resize navigation" width={leftWidth} min={196} max={Math.max(196, Math.min(360, viewport - rightWidth - 416))}
+    <RailResize side="left" label="Resize navigation" width={leftWidth} min={196} max={leftMaximum}
       onresize={(width) => resizeRail('left', width)} onreset={() => resizeRail('left', railDefaults[railProfile].left)} />
 
     <section class="result-pane" aria-label="ROI browser">
+      {#if openViews.length}
+        <div class="saved-view-tabs" role="tablist" aria-label="Open saved views">
+          <button id="view-tab-dataset" role="tab" aria-selected={activeView === 'dataset'}
+            tabindex={activeView === 'dataset' ? 0 : -1}
+            onclick={() => switchView('dataset')} onkeydown={(event) => navigateViews(event, 'dataset')}>Dataset</button>
+          {#each openViews as tab (tab.id)}
+            <div class="saved-view-tab"><button id={`view-tab-${tab.id}`} role="tab" aria-selected={activeView === tab.id}
+              tabindex={activeView === tab.id ? 0 : -1} title={tab.name}
+              onclick={() => switchView(tab.id)} onkeydown={(event) => navigateViews(event, tab.id)}>{tab.name}</button>
+              <button class="close-view" aria-label={`Close ${tab.name} tab`} onclick={() => closeView(tab.id)}>×</button></div>
+          {/each}
+        </div>
+      {/if}
       <header class="result-tools">
         <div class="result-summary">
           <button class="panel-toggle" onclick={() => narrowPanel = narrowPanel === 'navigation' ? null : 'navigation'} aria-expanded={narrowPanel === 'navigation'}>Browse</button>
           <strong>{(dataset ? itemTotal : 0).toLocaleString()} ROI{itemTotal === 1 ? '' : 's'}</strong>
           {#if collectionId}<span class="muted">{selectedCollection}</span>{/if}
           {#if dataset && itemTotal && !batchCount}
-            <button class="freeze-matches" onclick={freezeCurrentSelection} disabled={busy || writeBlocked}>Freeze matching selection</button>
+            <button class="freeze-matches" onclick={freezeCurrentSelection} disabled={busy || browsing || writeBlocked}>Freeze matching selection</button>
           {/if}
         </div>
         <div class="view-switch" aria-label="View">
@@ -1264,12 +1370,19 @@ onclick={(event) => {
               <button onclick={archiveActiveCollection} disabled={busy || writeBlocked}>Archive collection</button>
             </div></details>
           {/if}
+          {#if dataset}
+            <label class="order-control">Order <select aria-label="Sort ROIs" value={sort}
+              onchange={(event) => { sort = event.currentTarget.value; changeOrder(); }}>
+              {#each orderChoices as [key, title] (key)}<option value={key}>{title}</option>{/each}
+            </select></label>
+            {#if sort === 'random'}<button onclick={reshuffle}>Reshuffle</button>{/if}
+          {/if}
           <button class:active={mode === 'gallery'} aria-pressed={mode === 'gallery'} onclick={() => mode = 'gallery'}>Gallery</button>
           <button class:active={mode === 'table'} aria-pressed={mode === 'table'} onclick={() => mode = 'table'}>Table</button>
         </div>
       </header>
       {#if filterChips.length}
-        <div class="applied-filters" aria-label="Applied filters">
+        <div class="applied-filters" role="group" aria-label="Active filters">
           {#each filterChips as chip (chip.key)}
             <button class="filter-chip" aria-label={`Remove ${chip.label} filter`} disabled={busy}
               onclick={() => removeFilter(chip.key)}>{chip.label}: {chip.text} <span aria-hidden="true">×</span></button>
@@ -1296,14 +1409,14 @@ onclick={(event) => {
             <button disabled={busy} onclick={clearBatchSelection}>{frozenSelection ? 'Clear frozen selection' : 'Clear selection'}</button>
           {/if}
           {#if batchCount && !frozenSelection}
-            <button onclick={freezeCurrentSelection} disabled={busy || writeBlocked || !itemTotal}>Freeze matching selection</button>
+            <button onclick={freezeCurrentSelection} disabled={busy || browsing || writeBlocked || !itemTotal}>Freeze matching selection</button>
           {/if}
           {#if batchLabelUndo.length && batchUndoFingerprint === editFingerprint}<button onclick={() => undoAnnotation('batch')} disabled={busy || writeBlocked}>Undo batch label</button>{/if}
           {#if collectionEventId}<button onclick={undoCollectionOperation} disabled={busy || writeBlocked}>Undo membership change</button>{/if}
         </div>
       {/if}
       {#if !dataset}<div class="empty-state"><h1>Ready to curate</h1><p>{notice}</p><button class="primary" onclick={openDataset} disabled={busy}>Choose a SQLite dataset</button></div>
-      {:else if !items.length}<div class="empty-state"><h1>{busy ? 'Loading ROIs…' : 'No matching ROIs'}</h1>{#if !busy}<p>Adjust the filters or choose a different collection.</p>{/if}</div>
+      {:else if !items.length}<div class="empty-state"><h1>{busy || browsing ? 'Loading ROIs…' : 'No matching ROIs'}</h1>{#if !busy && !browsing}<p>Adjust the filters or choose a different collection.</p>{/if}</div>
       {:else if mode === 'gallery'}<div class="gallery" class:compact={density === 'compact'} class:dense={density === 'dense'} class:pixel-gallery={pixelTiles}>{#each displayedItems as item (item.item_id)}
         {@const width = item.width ? item.width * tileScale / displayRatio : 124}
         {@const height = item.height ? item.height * tileScale / displayRatio : 96}
@@ -1351,15 +1464,22 @@ onclick={(event) => {
       {#if itemOffset < itemTotal}<div class="load-more"><button onclick={loadMore} disabled={busy}>Load more ROIs</button><small>{itemOffset.toLocaleString()} of {itemTotal.toLocaleString()} loaded</small></div>{/if}
     </section>
 
-    <RailResize side="right" label="Resize inspector" width={rightWidth} min={252} max={Math.max(252, Math.min(440, viewport - leftWidth - 416))}
+    <RailResize side="right" label="Resize inspector" width={rightWidth} min={252} max={rightMaximum}
       onresize={(width) => resizeRail('right', width)} onreset={() => resizeRail('right', railDefaults[railProfile].right)} />
     <aside class="inspector" bind:this={inspector} aria-label="Focused ROI inspector">
-      <button class="panel-close" onclick={() => narrowPanel = null}>Close inspector</button>
-      {#if focused}
-        <div class="inspector-heading">
-          <div><small>Focused ROI</small><h1>{focused.label ?? 'Unlabeled'}</h1></div>
-          <button onclick={() => viewerOpen = true}>Open ROI viewer</button>
+      <div class="inspector-heading">
+        <div><small>Focused ROI</small>{#if focused}<h1>{focused.label ?? 'Unlabeled'}</h1>{/if}</div>
+        <div class="button-row">
+          <button class="icon-button viewer-launch" onclick={() => viewerOpen = true} disabled={!focused}
+            aria-label="Open ROI viewer" title="Open ROI viewer">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/><circle cx="12" cy="12" r="4"/>
+            </svg>
+          </button>
+          <button class="panel-close" onclick={() => narrowPanel = null}>Close inspector</button>
         </div>
+      </div>
+      {#if focused}
         <div class="focus-preview">{#if detail?.preview_data_url || focused.image_url}
           <img class="roi-intensity" src={stringAt(detail, 'preview_data_url') ?? focused.image_url ?? ''} alt={`Focused ROI ${focused.item_id}`} />
           <RasterScaleBar width={focused.width} height={focused.height} />
@@ -1381,7 +1501,6 @@ onclick={(event) => {
 
             <div class="button-row">
               {#if dataset?.dataset_type === 'mask_refinement'}<button onclick={openMaskWorkspace} disabled={busy}>{dataset.can_edit_mask ? 'Edit truth mask' : 'View masks'}</button>{/if}
-              {#if dataset?.can_revise_geometry}<button onclick={openGeometry} disabled={busy || detail?.item_id !== focusedId}>Revise bounding box</button>{/if}
             </div>
           </section>
         </div>
@@ -1418,7 +1537,7 @@ onclick={(event) => {
     </aside>
   </section>
 
-  <footer><span role="status">{busy ? 'Working…' : notice}</span><span>{dataset ? (dataset.lifecycle === 'frozen' ? 'Frozen SQLite dataset' : 'SQLite working copy') : 'No file open'}</span></footer>
+  <footer><span role="status">{busy ? 'Working…' : browsing ? 'Updating results…' : notice}</span><span>{dataset ? (dataset.lifecycle === 'frozen' ? 'Frozen SQLite dataset' : 'SQLite working copy') : 'No file open'}</span></footer>
 </main>
 
 <RoiViewer width={focused?.width} height={focused?.height} open={viewerOpen} imageUrl={intrinsicImage ?? focused?.image_url ?? null} intrinsic={!!intrinsicImage} title={focused?.label ?? focused?.item_id ?? 'ROI'} position={Math.max(1, displayedItems.findIndex((item) => item.item_id === focusedId) + 1)} total={itemTotal} onclose={() => viewerOpen = false} onprevious={() => viewerStep(-1)} onnext={() => viewerStep(1)} />
@@ -1450,7 +1569,52 @@ onclick={(event) => {
 {#if comparisonDetailOpen && comparisonDetail}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="comparison-detail-title" use:dialogFocus={() => comparisonDetailOpen = false}><header><h1 id="comparison-detail-title">Comparison detail</h1><button onclick={() => comparisonDetailOpen = false} aria-label="Dismiss dialog">×</button></header><pre>{JSON.stringify(comparisonDetail, null, 2)}</pre><footer><button onclick={() => comparisonDetailOpen = false}>Close</button></footer></div></div>{/if}
 {#if folderImportOpen && folderImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-import-title" use:dialogFocus={() => folderImportOpen = false}><header><h1 id="folder-import-title">Import folder preview</h1><button onclick={() => folderImportOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><label>Dataset name<input bind:value={folderImportName} /></label><p>{Number(folderImport.image_count ?? 0).toLocaleString()} images found. Mode {String(folderImport.mode ?? 'auto')}.</p><label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label>{#if Array.isArray(folderImport.classes) && folderImport.classes.length}<p>Classes {folderImport.classes.map(String).join(', ')}</p>{/if}{#if Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length}<p class="warning-text">{folderImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}{#if Array.isArray(folderImport.errors) && folderImport.errors.length}<pre>{folderImport.errors.map(String).join('\n')}</pre>{/if}</div><footer><button onclick={() => folderImportOpen = false}>Cancel</button><button class="primary" onclick={importFolder} disabled={busy || (Array.isArray(folderImport.errors) && folderImport.errors.length > 0) || (folderDuplicatePolicy === 'error' && Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length > 0)}>Create managed dataset</button></footer></div></div>{/if}
 {#if imageImportOpen && imageImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="image-import-title" use:dialogFocus={() => imageImportOpen = false}><header><h1 id="image-import-title">Import images preview</h1><button onclick={() => imageImportOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><label>Dataset name<input bind:value={imageImportName} /></label><p>{Number(imageImport.image_count ?? 0).toLocaleString()} images found.</p>{#if Array.isArray(imageImport.duplicate_groups) && imageImport.duplicate_groups.length}<p class="warning-text">{imageImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}<label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label></div><footer><button onclick={() => imageImportOpen = false}>Cancel</button><button class="primary" onclick={importImages} disabled={busy}>Create managed dataset</button></footer></div></div>{/if}
-{#if metadataOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="metadata-title" use:dialogFocus={() => metadataOpen = false}><header><h1 id="metadata-title">Dataset metadata</h1><button onclick={() => metadataOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><label>Name<input bind:value={metadataName} disabled={writeBlocked} /></label><label>Title<input bind:value={metadataTitle} disabled={writeBlocked} /></label><label>Description<textarea bind:value={metadataDescription} disabled={writeBlocked}></textarea></label><label>Version<input bind:value={metadataVersion} disabled={writeBlocked} /></label><details><summary>Scientific and curation context</summary>{#each ['contributors','license','citation','source','acquisition','instrument','calibration','imaging','curation'] as key}<label>{key}<textarea value={metadataDetails[key] ?? ''} oninput={(event) => metadataDetails = { ...metadataDetails, [key]: (event.currentTarget as HTMLTextAreaElement).value }} disabled={writeBlocked}></textarea></label>{/each}</details><details><summary>Raw source documents and event history</summary><pre>{metadataDocumentsText}</pre></details></div><footer><button onclick={attachMetadataDocument} disabled={busy || writeBlocked}>Attach document</button><button onclick={() => metadataOpen = false}>Cancel</button><button class="primary" onclick={saveMetadata} disabled={busy || writeBlocked}>Save metadata</button></footer></div></div>{/if}
+{#if metadataOpen}
+  <div class="modal-backdrop">
+    <div class="modal metadata-modal" role="dialog" aria-modal="true" aria-labelledby="metadata-title" use:dialogFocus={closeMetadata}>
+      <header><h1 id="metadata-title">Dataset metadata</h1><button onclick={closeMetadata} aria-label="Dismiss dialog">×</button></header>
+      <div class="metadata-columns">
+        <div class="metadata-column">
+          <label for="metadata-toml">TOML metadata</label>
+          <textarea id="metadata-toml" data-initial-focus bind:value={metadataToml} oninput={previewMetadata} readonly={writeBlocked} spellcheck="false"></textarea>
+          <details><summary>Scientific metadata template and examples</summary>
+            <p>Use tables such as [dataset] and [collection]. Existing fields omitted from the editor are retained.</p>
+            <pre>{scientificMetadataExample}</pre>
+          </details>
+        </div>
+        <div class="metadata-column">
+          <h2>Read-only preview</h2>
+          <p role="status" class:warning-text={!!metadataError}>{metadataPending ? 'Checking TOML…' : metadataError || 'Valid TOML'}</p>
+          {#each metadataFields as key (key)}
+            <label class="metadata-field">{key[0]?.toUpperCase() + key.slice(1)} preview
+              {#if key === 'description'}<textarea readonly value={metadataField(key)}></textarea>
+              {:else}<input readonly value={metadataField(key)} />{/if}
+            </label>
+          {/each}
+          <label class="metadata-field">Structured metadata preview<textarea readonly
+            value={metadataPreview ? JSON.stringify(metadataPreview.details, null, 2) : ''}></textarea></label>
+          <details><summary>Source documents and event history</summary><pre>{metadataDocumentsText}</pre></details>
+        </div>
+      </div>
+      <footer><button onclick={attachMetadataDocument} disabled={busy || writeBlocked}>Attach document</button>
+        <div class="button-row"><button onclick={closeMetadata}>Cancel</button>
+          <button class="primary" onclick={saveMetadata} disabled={busy || writeBlocked || metadataPending || !metadataHasValues}>Save metadata</button></div></footer>
+    </div>
+  </div>
+{/if}
+
+{#if saveViewOpen}
+  <div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="save-view-title" use:dialogFocus={() => saveViewOpen = false}>
+    <header><h1 id="save-view-title">Save current view</h1></header>
+    <form class="form-fields" onsubmit={(event) => { event.preventDefault(); saveView(); }}>
+      <label>View name<input bind:value={savedViewName} /></label>
+      {#if error}<p class="warning-text" role="alert">{error}</p>{/if}
+      <footer><button type="button" onclick={() => saveViewOpen = false}>Cancel</button>
+        <button class="primary" type="submit" disabled={busy || !savedViewName.trim()}>Save view</button></footer>
+    </form>
+  </div></div>
+{/if}
+
 {#if historyOpen}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="history-title" use:dialogFocus={() => historyOpen = false}><header><h1 id="history-title">ROI history</h1><button onclick={() => historyOpen = false} aria-label="Dismiss dialog">×</button></header><div class="history-rows">{#each [...historyEntries(detail?.history), ...historyEntries(detail?.review_history), ...historyEntries(detail?.flag_history), ...historyEntries(detail?.geometry_history)].sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))) as entry}<article><strong>{historyKind(entry)}</strong><span>{historyActor(entry)}</span><small>{historyTime(entry)}</small><small>{String(entry.label_name ?? entry.flagged ?? entry.notes ?? entry.reason ?? '')}</small><details><summary>Raw record</summary><pre>{JSON.stringify(entry, null, 2)}</pre></details></article>{:else}<p class="muted">No recorded history.</p>{/each}</div><footer><button onclick={() => historyOpen = false}>Close</button></footer></div></div>{/if}
 
 {#if maskWorkspace}
@@ -1459,31 +1623,6 @@ onclick={(event) => {
     <MaskEditor workspace={maskWorkspace} saving={busy} onclose={() => maskWorkspace = null} onsave={saveTruthMask} />
   </div></div>
 {/if}
-{#if geometryDraft}
-  <div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="geometry-title" use:dialogFocus={() => geometryDraft = null}>
-    <header><h1 id="geometry-title">Revise bounding box</h1></header>
-    <div class="form-fields">
-      <p>Use pixels in the stored ROI image, measured from the top left. A correction creates a new ROI for review and retains the original image, annotations, and evidence on the source ROI.</p>
-      <div class="range-inputs">
-        <label>X<input type="number" min="0" bind:value={geometryDraft[0]} /></label>
-        <label>Y<input type="number" min="0" bind:value={geometryDraft[1]} /></label>
-        <label>Width<input type="number" min="1" bind:value={geometryDraft[2]} /></label>
-        <label>Height<input type="number" min="1" bind:value={geometryDraft[3]} /></label>
-      </div>
-      <label><input type="checkbox" bind:checked={cropEnabled} /> Create a cropped image</label>
-      {#if cropEnabled}<div class="range-inputs">
-        <label>Crop X<input type="number" min="0" bind:value={cropDraft[0]} /></label>
-        <label>Crop Y<input type="number" min="0" bind:value={cropDraft[1]} /></label>
-        <label>Crop width<input type="number" min="1" bind:value={cropDraft[2]} /></label>
-        <label>Crop height<input type="number" min="1" bind:value={cropDraft[3]} /></label>
-      </div>{/if}
-      <label>Reason<textarea bind:value={geometryReason}></textarea></label>
-      {#if revisionError}<p class="message error" role="alert">{revisionError}</p>{/if}
-    </div>
-    <footer><button onclick={() => geometryDraft = null}>Cancel</button><button class="primary" onclick={saveGeometry} disabled={busy || !geometryReason.trim() || geometryDraft.some((value) => value === undefined) || (cropEnabled && cropDraft.some((value) => value === undefined))}>Create revised ROI</button></footer>
-  </div></div>
-{/if}
-
 {#if profileOpen}
   <div class="modal-backdrop">
     <div class="modal profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title" use:dialogFocus={() => { if (activeProfileId) profileOpen = false; }}>

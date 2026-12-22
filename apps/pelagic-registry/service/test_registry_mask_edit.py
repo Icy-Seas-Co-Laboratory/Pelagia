@@ -153,29 +153,8 @@ def test_native_editor_release_and_geometry_dispatch(tmp_path: Path):
     )
     assert released["truth_data_url"] and not released["editable"]
 
-    options = {
-        "coordinate_grid": "image_pixels",
-        "actor": "microscopist",
-        "reason": "Exclude background debris",
-        "expected_fingerprint": info["edit_fingerprint"],
-    }
-    with pytest.raises(ValueError, match="inside"):
-        call("revise_geometry", item_id=item, bbox=[0, 0, 4, 2], **options)
-    derived = call("revise_geometry", item_id=item, bbox=[1, 0, 2, 2], **options)
-    assert derived["requires_review"]
-    assert derived["source_geometry"]["coordinate_space"] == "source_pixels"
-    derived_id = derived["item_id"]
     original = call("item_detail", item_id=item)
-    corrected = call("item_detail", item_id=derived_id)
-    assert corrected["asset_id"] == original["asset_id"]
-    assert corrected["geometry"]["bbox_x"] == 1
-    assert corrected["geometry_history"][0]["actor"] == "microscopist"
-    assert corrected["history"] == corrected["model_evidence"] == []
     assert original["candidate_mask_available"] and original["accepted_mask_available"]
-    assert (
-        not corrected["candidate_mask_available"]
-        and not corrected["accepted_mask_available"]
-    )
     with closing(sqlite3.connect(path)) as edited:
         assert validate_database(edited)["valid"]
         assert (
@@ -186,42 +165,30 @@ def test_native_editor_release_and_geometry_dispatch(tmp_path: Path):
         )
 
 
-def test_crop_revision_preserves_exact_raster_pixels_and_source_geometry(
-    tmp_path: Path,
-):
-    path = tmp_path / "crop.sqlite"
+def test_existing_geometry_history_remains_readable(tmp_path: Path):
+    path = tmp_path / "legacy-geometry.sqlite"
     connection, item = database(path)
-    connection.close()
-
-    def call(method, **params):
-        return dispatch({"method": method, "params": {"path": str(path), **params}})
-
-    info = call("inspect_dataset")
-    revision = call(
-        "revise_geometry",
-        item_id=item,
-        bbox=[1, 1, 2, 1],
-        crop=[1, 0, 2, 2],
-        coordinate_grid="image_pixels",
-        actor="microscopist",
-        reason="Tighter crop",
-        expected_fingerprint=info["edit_fingerprint"],
+    with closing(connection), connection:
+        connection.execute("""CREATE TABLE registry_geometry_revisions (
+            revision_id TEXT PRIMARY KEY,source_item_id TEXT NOT NULL,derived_item_id TEXT NOT NULL,
+            actor TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL,geometry_json TEXT NOT NULL)""")
+        connection.execute(
+            """INSERT INTO registry_geometry_revisions VALUES
+            ('revision',?,'legacy-derived','microscopist','Original correction','2026-01-01','{}')""",
+            (item,),
+        )
+    result = dispatch(
+        {"method": "item_detail", "params": {"path": str(path), "item_id": item}}
     )
-    derived = call("item_detail", item_id=revision["item_id"])
-    source = call("item_detail", item_id=item)
-    assert source["asset_id"] != derived["asset_id"]
-    assert (derived["geometry"]["bbox_x"], derived["geometry"]["bbox_y"]) == (0, 1)
-    assert (derived["geometry"]["crop_bbox_w"], derived["geometry"]["crop_bbox_h"]) == (
-        2,
-        2,
-    )
-    assert source["geometry"]["bbox_x"] == 11
-    with closing(sqlite3.connect(path)) as edited:
-        actual = edited.execute(
-            "SELECT payload FROM assets WHERE asset_id=?", (derived["asset_id"],)
-        ).fetchone()[0]
-        assert actual == bytes([40, 52, 65, 90])
-        assert validate_database(edited)["valid"]
+    assert result["geometry"]["coordinate_space"] == "source_pixels"
+    assert result["geometry_history"][0]["reason"] == "Original correction"
+    with pytest.raises(ValueError, match="Unknown method"):
+        dispatch(
+            {
+                "method": "revise_geometry",
+                "params": {"path": str(path), "item_id": item},
+            }
+        )
 
 
 def test_training_release_rejects_nonbinary_candidate(tmp_path: Path):

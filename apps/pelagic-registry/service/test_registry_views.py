@@ -65,3 +65,56 @@ def test_query_and_snapshot_freeze_exact_ids_and_detect_edits(tmp_path: Path):
     assert not views.resolve_selection_snapshot(
         connection, snapshot["selection_token"]
     )["current"]
+
+
+def test_dataset_wide_orders_before_pagination_and_freeze(tmp_path: Path):
+    from oracle_data_contracts.datasets.repository import SQLiteDatasetRepository
+
+    connection = sqlite3.connect(tmp_path / "display-order.sqlite")
+    connection.row_factory = sqlite3.Row
+    initialize_database(connection, "classification", name="Display order")
+    repo = SQLiteDatasetRepository(connection)
+    label_id = repo.add_classification_label(0, "example")
+    samples = [
+        ("z-inserted-first", 1, 10),
+        ("m-brightest", 2, 240),
+        ("a-largest", 9, 55),
+        ("p-darkest", 3, 0),
+    ]
+    for item_id, width, level in samples:
+        asset = repo.add_asset(
+            bytes([level]) * width, encoding="raw", shape=[1, width], dtype="uint8"
+        )
+        roi = repo.add_item(item_id=item_id, source_key=item_id, image_shape=[1, width])
+        repo.add_classification_item(
+            item_id=roi, image_asset_id=asset.asset_id, label_id=label_id
+        )
+    connection.commit()
+
+    def sorted_ids(sort, *, filters=None, limit=4, offset=0):
+        page = views.query_items(
+            connection, filters=filters, sort=sort, limit=limit, offset=offset
+        )
+        assert page["total"] == len(samples)
+        return [item["item_id"] for item in page["items"]]
+
+    assert sorted_ids("dataset_order") == [row[0] for row in samples]
+    assert sorted_ids("area_desc", limit=1) == ["a-largest"]
+    assert sorted_ids("bytes_desc", limit=1) == ["a-largest"]
+    assert sorted_ids("bytes_asc", limit=1) == ["z-inserted-first"]
+    assert sorted_ids("mean_gray_desc", limit=2) == ["m-brightest", "a-largest"]
+    assert sorted_ids("mean_gray_asc", limit=1) == ["p-darkest"]
+
+    shuffled = {"random_seed": "repeatable order"}
+    full = sorted_ids("random", filters=shuffled)
+    assert (
+        sorted_ids("random", filters=shuffled, limit=1)
+        + sorted_ids("random", filters=shuffled, limit=3, offset=1)
+        == full
+    )
+    assert (
+        views.create_selection_snapshot(connection, filters=shuffled, sort="random")[
+            "item_ids"
+        ]
+        == full
+    )

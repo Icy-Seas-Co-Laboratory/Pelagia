@@ -399,3 +399,27 @@ def test_profile_preferences_toml_roundtrip_excludes_identity(tmp_path: Path):
     assert "Private curator name" not in Path(output).read_text()
     with pytest.raises(FileExistsError):
         call("export_preferences", destination=output, settings={})
+
+
+def test_toml_metadata_preview_save_and_existing_fields(tmp_path: Path):
+    path = make_dataset(tmp_path / "metadata-edit.sqlite")
+    call("update_metadata", path=path, details={"imaging": {"mode": "monochrome"}})
+    invalid = "[dataset"
+    with pytest.raises(ValueError):
+        call("preview_metadata", metadata_toml=invalid)
+    with pytest.raises(ValueError, match="quoted text"):
+        call("update_metadata", path=path, metadata_toml="[dataset]\ntitle = 12\n")
+    toml = (
+        '[dataset]\ndataset_title = "Gulf of Alaska imagery"\n'
+        'license = "CC-BY-4.0"\n[collection]\ndepth_min_m = 3.5\n'
+    )
+    preview = call("preview_metadata", metadata_toml=toml)
+    assert preview["dataset"]["title"] == "Gulf of Alaska imagery"
+    assert preview["details"]["collection"]["depth_min_m"] == 3.5
+    saved = call("update_metadata", path=path, metadata_toml=toml)
+    assert saved["dataset"]["metadata"]["imaging"] == {"mode": "monochrome"}
+    assert saved["dataset"]["metadata"]["dataset"]["license"] == "CC-BY-4.0"
+    assert saved["dataset"]["metadata"]["collection"]["depth_min_m"] == 3.5
+    assert call("preview_metadata", metadata_toml=saved["editor_toml"])["dataset"] == {
+        "name": "sample", "title": "Gulf of Alaska imagery",
+    }

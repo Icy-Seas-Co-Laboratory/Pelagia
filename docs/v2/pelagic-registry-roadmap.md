@@ -153,7 +153,10 @@ are predictable. Verify representative imagery in light and dark themes, desktop
 and narrow layouts, and keyboard-only workflows. Test responsive multi-file
 operations in the native app as well as the browser harness.
 
-## 5. Mask and geometry editing
+## 5. Mask editing and geometry history
+
+Registry 0.2 retires bounding-box and crop editing. Existing geometry revisions
+remain readable and retain their source lineage.
 
 **Implemented for native Oracle V1.5 working files.** The mask workspace
 shows candidate and truth overlays on the exact stored ROI grid. Edits append

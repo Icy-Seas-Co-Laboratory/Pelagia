@@ -5,7 +5,13 @@ export function dialogFocus(node: HTMLElement, close: () => void): { destroy(): 
     'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]'
   )].filter((element) => element.getClientRects().length);
   node.tabIndex = -1;
-  queueMicrotask(() => { if (node.isConnected) (node.querySelector<HTMLElement>('input:not(:disabled):not([type=range])') ?? node).focus(); });
+  queueMicrotask(() => {
+    if (!node.isConnected) return;
+    const first = node.querySelector<HTMLElement>('[data-initial-focus]:not(:disabled)')
+      ?? node.querySelector<HTMLElement>('input:not(:disabled):not([type=range]):not([readonly])')
+      ?? node;
+    first.focus();
+  });
   function handleKey(event: KeyboardEvent) {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
     if (event.key !== 'Tab') return;

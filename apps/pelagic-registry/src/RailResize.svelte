@@ -36,7 +36,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard-operable window splitter) -->
-<div class="rail-resize" class:dragging={!!drag} role="separator" tabindex="0"
+<div class="rail-resize" class:left-splitter={side === "left"} class:right-splitter={side === "right"} class:dragging={!!drag} role="separator" tabindex="0"
   aria-label={label} aria-orientation="vertical" aria-valuenow={width} aria-valuemin={min} aria-valuemax={max}
   title="Drag to resize. Arrow keys adjust. Double-click resets."
   onpointerdown={start} onpointermove={resize} onlostpointercapture={() => drag = null}
