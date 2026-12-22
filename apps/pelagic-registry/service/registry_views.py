@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -24,6 +26,8 @@ _SORTS = {
     "source_key_asc": "coalesce(i.source_key,''),i.item_id",
     "item_id_asc": "i.item_id",
     "area_desc": "(g.bbox_w * g.bbox_h) DESC,i.item_id",
+    "confidence_desc": "score DESC NULLS LAST,i.item_id",
+    "prototype_desc": "score DESC NULLS LAST,i.item_id",
 }
 
 
@@ -194,6 +198,26 @@ def _query(
             "EXISTS (SELECT 1 FROM classification_annotations ca JOIN classification_labels cl ON cl.label_id=ca.label_id WHERE ca.item_id=i.item_id AND ca.is_current=1 AND (cl.label_id=? OR cl.name=?))"
         )
         values += [str(filters["label"]), str(filters["label"])]
+    if filters.get("label_path"):
+        label_path = filters["label_path"]
+        if not isinstance(label_path, str):
+            raise RegistryViewError("Taxonomy path must be text")
+        if not has_classification:
+            clauses.append("0")
+        else:
+
+            def taxonomy_path(name: str) -> str:
+                return " ".join(re.split(r"[_\s]+", name.strip().casefold()))
+
+            connection.create_function(
+                "registry_taxonomy_path", 1, taxonomy_path, deterministic=True
+            )
+            path = taxonomy_path(label_path)
+            clauses.append("""EXISTS (SELECT 1 FROM classification_annotations ca
+                JOIN classification_labels cl ON cl.label_id=ca.label_id
+                WHERE ca.item_id=i.item_id AND ca.is_current=1 AND
+                (registry_taxonomy_path(cl.name)=? OR substr(registry_taxonomy_path(cl.name),1,length(?)+1)=? || ' '))""")
+            values.extend([path, path, path])
     if filters.get("text"):
         terms = [
             "i.item_id LIKE ?",
@@ -207,9 +231,20 @@ def _query(
             terms.append("""EXISTS(SELECT 1 FROM item_descriptor_annotations a JOIN descriptor_definitions d ON d.descriptor_id=a.descriptor_id
                       WHERE a.item_id=i.item_id AND a.is_current=1 AND a.status='accepted' AND d.name LIKE ?)""")
         clauses.append(f"({' OR '.join(terms)})")
-        values += [f"%{filters['text']}%"] * len(terms)
+        escaped = (
+            str(filters["text"])
+            .replace("!", "!!")
+            .replace("%", "!%")
+            .replace("_", "!_")
+        )
+        clauses[-1] = clauses[-1].replace("LIKE ?", "LIKE ? ESCAPE '!'")
+        values += [f"%{escaped}%"] * len(terms)
     if filters.get("review") and not has_classification:
         clauses.append("0")
+    elif filters.get("review") == "unreviewed":
+        clauses.append("""NOT EXISTS (SELECT 1 FROM classification_annotations ca
+            JOIN classification_annotation_reviews cr ON cr.annotation_id=ca.annotation_id
+            WHERE ca.item_id=i.item_id AND ca.is_current=1)""")
     elif filters.get("review"):
         clauses.append(
             "EXISTS (SELECT 1 FROM classification_annotations ca JOIN classification_annotation_reviews cr ON cr.annotation_id=ca.annotation_id WHERE ca.item_id=i.item_id AND ca.is_current=1 AND cr.review_id=(SELECT r.review_id FROM classification_annotation_reviews r WHERE r.annotation_id=ca.annotation_id ORDER BY r.created_at DESC,r.review_id DESC LIMIT 1) AND cr.decision=?)"
@@ -222,15 +257,27 @@ def _query(
         clauses.append("0")
     elif filters.get("descriptor"):
         clauses.append(
-            "EXISTS (SELECT 1 FROM item_descriptor_annotations da JOIN descriptor_definitions dd ON dd.descriptor_id=da.descriptor_id WHERE da.item_id=i.item_id AND da.is_current=1 AND da.status='accepted' AND (dd.descriptor_id=? OR dd.name=?))"
+            "EXISTS (SELECT 1 FROM item_descriptor_annotations da JOIN descriptor_definitions dd ON dd.descriptor_id=da.descriptor_id WHERE da.item_id=i.item_id AND da.is_current=1 AND da.status='accepted' AND (dd.descriptor_id=? OR dd.name=? COLLATE NOCASE))"
         )
         values += [str(filters["descriptor"]), str(filters["descriptor"])]
-    if filters.get("evidence") in {"present", "absent"}:
-        has_evidence = filters["evidence"] == "present"
-        if "model_evidence" in tables:
-            clause = "EXISTS (SELECT 1 FROM model_evidence e WHERE e.item_id=i.item_id)"
-            clauses.append(clause if has_evidence else f"NOT {clause}")
-        elif has_evidence:
+    run_id = filters.get("model_run")
+    has_evidence_table = "model_evidence" in tables
+    evidence_filter = filters.get("evidence")
+    if evidence_filter in {"present", "absent", "conflict"} or run_id:
+        if has_evidence_table:
+            run_condition = " AND e.inference_run_id=?" if run_id else ""
+            if evidence_filter == "conflict":
+                clause = f"""(SELECT count(DISTINCT lower(l.name)) FROM model_evidence e
+                    JOIN inference_runs r USING(inference_run_id)
+                    JOIN annotation_labels l ON l.label_id=e.predicted_label_id
+                    WHERE e.item_id=i.item_id AND r.status='complete'{run_condition}) > 1"""
+            else:
+                exists = f"EXISTS (SELECT 1 FROM model_evidence e WHERE e.item_id=i.item_id{run_condition})"
+                clause = f"NOT {exists}" if evidence_filter == "absent" else exists
+            clauses.append(clause)
+            if run_id:
+                values.append(str(run_id))
+        elif evidence_filter != "absent":
             clauses.append("0")
     if isinstance(filters.get("flagged"), bool):
         # Missing flag table means every item is unflagged.
@@ -250,7 +297,12 @@ def _query(
     ):
         if filters.get(key) not in (None, ""):
             clauses.append(f"{column}{comparator}?")
-            values.append(float(filters[key]))
+            number = float(filters[key])
+            if not math.isfinite(number) or number < 0:
+                raise RegistryViewError(
+                    "ROI dimensions must be finite non-negative numbers"
+                )
+            values.append(number)
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     if count:
         return list(
@@ -259,7 +311,24 @@ def _query(
                 values,
             )
         )
-    sql = f"SELECT i.item_id,i.source_key,i.metadata_json,i.created_at,i.updated_at,g.bbox_w,g.bbox_h FROM dataset_items i LEFT JOIN item_geometry g ON g.item_id=i.item_id{where} ORDER BY {_SORTS[sort]}"
+    score = ""
+    if sort in {"confidence_desc", "prototype_desc"}:
+        score = ",NULL AS score"
+        if has_evidence_table:
+            from registry_evidence import PROTOTYPE_SCORE
+
+            metric = (
+                "e.prediction_confidence"
+                if sort == "confidence_desc"
+                else PROTOTYPE_SCORE
+            )
+            run_condition = " AND e.inference_run_id=?" if run_id else ""
+            score = f""",(SELECT max(CASE WHEN typeof({metric}) IN ('integer','real') THEN {metric} END)
+                FROM model_evidence e JOIN inference_runs r USING(inference_run_id)
+                WHERE e.item_id=i.item_id AND r.status='complete'{run_condition}) AS score"""
+            if run_id:
+                values.insert(0, str(run_id))
+    sql = f"SELECT i.item_id,i.source_key,i.metadata_json,i.created_at,i.updated_at,g.bbox_w,g.bbox_h{score} FROM dataset_items i LEFT JOIN item_geometry g ON g.item_id=i.item_id{where} ORDER BY {_SORTS[sort]}"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         values += [max(1, min(int(limit), 1000)), max(0, int(offset))]

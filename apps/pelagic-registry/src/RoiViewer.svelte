@@ -1,8 +1,9 @@
 <script lang="ts">
+  import RasterScaleBar from './RasterScaleBar.svelte';
   import { dialogFocus } from './dialogFocus';
 
-  let { open, imageUrl, intrinsic, title, position, total, onclose, onprevious, onnext }: {
-    open: boolean; imageUrl: string | null; intrinsic: boolean; title: string; position: number;
+  let { open, imageUrl, intrinsic, width, height, title, position, total, onclose, onprevious, onnext }: {
+    open: boolean; imageUrl: string | null; intrinsic: boolean; width?: number | null; height?: number | null; title: string; position: number;
     total: number; onclose: () => void; onprevious: () => void; onnext: () => void;
   } = $props();
   let zoom = $state(1);
@@ -55,17 +56,18 @@
         <div><strong>{title}</strong> <small>{position} of {total}</small></div>
         <div class="button-row">
           <button class:active={fit} aria-pressed={fit} onclick={() => reset(true)}>Fit</button>
-          <button onclick={() => reset(false)}>1:1 display</button>
+          <button onclick={() => reset(false)}>Original pixels</button>
           <button onclick={onclose}>Close</button>
         </div>
       </header>
       <div class="viewer-stage" role="application" aria-label="ROI image stage" onwheel={wheel}
         onpointerdown={pointerDown} onpointermove={pointerMove} onlostpointercapture={() => lastPointer = null}>
         {#if imageUrl}
-          <img src={imageUrl} alt={title} class:fit draggable="false"
+          <img class="roi-intensity" src={imageUrl} alt={title} class:fit draggable="false"
             onload={(event) => rasterWidth = (event.currentTarget as HTMLImageElement).naturalWidth}
             style:width={!fit && rasterWidth ? `${rasterWidth / deviceRatio}px` : null}
             style:transform={`translate(${panX}px,${panY}px) scale(${fit ? 1 : zoom})`} />
+          <RasterScaleBar {width} {height} pixelScale={fit || !width || !rasterWidth ? undefined : rasterWidth * zoom / (width * deviceRatio)} />
         {:else}<p>Preview unavailable.</p>{/if}
       </div>
       <footer>

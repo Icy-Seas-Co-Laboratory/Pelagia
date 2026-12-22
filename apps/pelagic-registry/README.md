@@ -28,3 +28,28 @@ npm run desktop:build -w @pelagia/pelagic-registry -- --bundles app
 ```
 
 The browser scenario uses real Oracle SQLite and the real Python service, with a test adapter in place of Tauri's native dialogs and IPC transport. The PostgreSQL acceptance tests use Pelagia's isolated interchange test schema. The final command produces a macOS `.app` bundle containing the standalone service and its dependencies.
+
+## Profiles, display, and evidence
+
+Choose or create a local curator profile when Registry starts. Its name is used
+for new curation events. **Settings** holds display preferences and
+**Keys** opens the shortcut editor directly. Preferences persist per profile.
+TOML import applies the display settings and key bindings to the active profile.
+TOML export contains preferences only. It excludes curator identities, project
+paths, and dataset records.
+
+The gallery shows scale bars in source pixels when raster dimensions and display
+space permit. **Original pixels** resets to one source pixel per display pixel.
+The scale slider changes display magnification. Image inversion applies to the
+intensity image separately from masks, overlays, and stored ROI data.
+
+The taxonomy browser groups class names on underscores or whitespace. Selecting
+a branch includes its descendants. Registry preserves each original label name.
+Filters update as you edit them. **Apply filters** and Enter apply them immediately.
+
+Model evidence appears in gallery, table, and inspector views. The model-run
+filter scopes the evidence and score sorts to a specific inference run. Scores
+sort by the highest value stored in completed runs within the selected scope.
+Prototype and nearest-neighbor similarity are separate measurements. Conflict
+badges indicate differing predicted labels across completed runs. A workspace-wide
+evidence display switch is available in Settings.

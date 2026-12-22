@@ -376,3 +376,26 @@ def test_batch_undo_and_explicit_subset_use_exact_items(tmp_path: Path):
     exported = call("browse_items", path=output)["items"]
     assert [item["item_id"] for item in exported] == ["item-a"]
     assert call("browse_items", path=path)["total"] == 2
+
+
+def test_profile_preferences_toml_roundtrip_excludes_identity(tmp_path: Path):
+    output = str(tmp_path / "preferences.toml")
+    call(
+        "export_preferences",
+        destination=output,
+        settings={
+            "theme": "light",
+            "invert": True,
+            "text_scale": 1.15,
+            "shortcuts": {"verify": "e"},
+            "label_shortcuts": {"c": "Copepod – adult"},
+            "actor": "Private curator name",
+        },
+    )
+    restored = call("import_preferences", path=output)
+    assert restored["display"] == {"theme": "light", "invert": True, "text_scale": 1.15}
+    assert restored["shortcuts"] == {"verify": "e"}
+    assert restored["label_shortcuts"] == {"c": "Copepod – adult"}
+    assert "Private curator name" not in Path(output).read_text()
+    with pytest.raises(FileExistsError):
+        call("export_preferences", destination=output, settings={})

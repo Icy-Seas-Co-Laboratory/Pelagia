@@ -9,6 +9,12 @@ from pathlib import Path
 import numpy as np
 from oracle_data_contracts.datasets import initialize_database
 from oracle_data_contracts.datasets.repository import SQLiteDatasetRepository
+from oracle_data_contracts.datasets.workspace import (
+    add_annotation_label,
+    add_model_evidence,
+    complete_inference_run,
+    create_inference_run,
+)
 from PIL import Image, ImageDraw, ImageFilter
 
 
@@ -52,10 +58,15 @@ def build_fixture(path, count=10):
         dataset = SQLiteDatasetRepository(connection)
         labels = [
             dataset.add_classification_label(index, name)
-            for index, name in enumerate(("copepod", "detritus"))
+            for index, name in enumerate(
+                ("copepod", "detritus", "copepod_calanoid", "copepod calanoid juvenile")
+            )
         ]
+        item_ids = []
         for index in range(count):
-            image = specimen(index % 10) if index % 13 else specimen(0).resize((28, 184))
+            image = (
+                specimen(index % 10) if index % 13 else specimen(0).resize((28, 184))
+            )
             output = io.BytesIO()
             image.save(output, format="PNG")
             filename = f"station-03-roi-{index:03d}.png"
@@ -73,8 +84,40 @@ def build_fixture(path, count=10):
             dataset.add_classification_item(
                 item_id=item_id,
                 image_asset_id=asset.asset_id,
-                label_id=labels[index % 2],
+                label_id=labels[2 if index == 6 else 3 if index == 8 else index % 2],
             )
+            item_ids.append(item_id)
+        if count == 10:
+            copepod = add_annotation_label(connection, "copepod")
+            detritus = add_annotation_label(connection, "detritus")
+            initial = create_inference_run(connection, name="Model Alpha")
+            add_model_evidence(
+                connection,
+                initial,
+                item_ids[0],
+                predicted_label_id=copepod,
+                prediction_confidence=0.91,
+                packet={"prototype": {"nearest_similarity": 0.42}},
+            )
+            add_model_evidence(
+                connection,
+                initial,
+                item_ids[1],
+                predicted_label_id=detritus,
+                prediction_confidence=0.55,
+                packet={"prototype_similarity": {"nearest_similarity": 0.88}},
+            )
+            complete_inference_run(connection, initial)
+            second = create_inference_run(connection, name="Model Beta")
+            add_model_evidence(
+                connection,
+                second,
+                item_ids[0],
+                predicted_label_id=detritus,
+                prediction_confidence=0.81,
+                nearest_neighbor_similarity=0.97,
+            )
+            complete_inference_run(connection, second)
 
 
 def build_mask_fixture(path):

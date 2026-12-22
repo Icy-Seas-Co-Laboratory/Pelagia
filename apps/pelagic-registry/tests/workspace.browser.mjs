@@ -16,6 +16,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
   const temporary = await mkdtemp(join(tmpdir(), 'registry-browser-'));
   const source = join(temporary, 'source.sqlite');
   const destination = join(temporary, 'export.sqlite');
+  const preferencesFile = join(temporary, 'preferences.toml');
   const mask = join(temporary, 'mask.sqlite');
   const large = join(temporary, 'large.sqlite');
   const project = join(temporary, 'project');
@@ -58,7 +59,8 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await page.exposeFunction('registryTestInvoke', async (command, args) => {
       if (command === 'pick_dataset_file') return { path: databases.shift() };
       if (command === 'pick_directory') return { path: folders.shift() };
-      if (command === 'save_export_file') return { path: destination };
+      if (command === 'save_export_file') return { path: args.preferences ? preferencesFile : destination };
+      if (command === 'pick_metadata_file') return { path: preferencesFile };
       assert.equal(command, 'registry_call');
       return call(args.request);
     });
@@ -68,6 +70,15 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const captures = process.env.PELAGIC_REGISTRY_QA_CAPTURE;
     if (captures) await mkdir(captures, { recursive: true });
     await page.goto(server.resolvedUrls.local[0]);
+    const chooser = page.getByRole('dialog', { name: 'Choose a curator profile' });
+    await chooser.getByLabel('New profile name').fill('Browser Curator');
+    await chooser.getByRole('button', { name: 'Create profile' }).click();
+    await expect(chooser).toBeHidden();
+    await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
+    const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    await shortcuts.getByLabel('Verify focused ROI').fill('e');
+    await shortcuts.getByLabel('Verify focused ROI').press('Tab');
+    await shortcuts.getByRole('button', { name: 'Close preferences' }).click();
     await page.locator('.command-menu summary').filter({ hasText: /^Open$/ }).click();
     await page.getByRole('button', { name: 'New project', exact: true }).click();
     const createProject = page.getByRole('dialog', { name: 'Create project' });
@@ -85,7 +96,8 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(page.locator('.roi-tile')).toHaveCount(10);
     const editedTile = page.locator('.roi-tile').filter({ hasText: 'station-03-roi-000.png' });
     await expect(editedTile).toContainText('copepod');
-    await page.getByRole('button', { name: '1:1', exact: true }).click();
+    await expect(editedTile.locator('.raster-scale')).toContainText('px');
+    await page.getByRole('button', { name: 'Original pixels', exact: true }).click();
     const originalTile = editedTile.locator('.thumbnail');
     await expect(originalTile).toHaveAttribute('data-raster', 'intrinsic');
     await expect.poll(() => originalTile.evaluate((tile) => {
@@ -93,6 +105,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
       const rect = image.getBoundingClientRect();
       return [Math.round(rect.width * devicePixelRatio), Math.round(rect.height * devicePixelRatio)];
     })).toEqual([28, 184]);
+    await expect(page.locator('.roi-tile').filter({ hasText: 'station-03-roi-001.png' }).locator('.raster-scale')).toContainText('px');
     if (captures) await page.screenshot({ path: join(captures, 'registry-original-pixels.png') });
     const scale = page.getByRole('slider', { name: 'Scale' });
     await expect(scale).toHaveAttribute('min', '0.1');
@@ -105,7 +118,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const density = page.getByRole('combobox', { name: 'Density' });
     await density.selectOption('dense');
     await expect(page.locator('.gallery')).toHaveClass(/dense/);
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('pelagic-registry.density'))).toBe('dense');
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('pelagic-registry.profiles'))[0].settings.density)).toBe('dense');
     await density.selectOption('comfortable');
 
     const navigationResize = page.getByRole('separator', { name: 'Resize navigation' });
@@ -118,7 +131,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await page.mouse.move(divider.x + divider.width / 2 + 24, divider.y + 50);
     await page.mouse.up();
     await expect(navigationResize).toHaveAttribute('aria-valuenow', String(initialWidth + 32));
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('pelagic-registry.rail.wide.left'))).toBe(String(initialWidth + 32));
+    await expect.poll(() => page.evaluate(() => String(JSON.parse(localStorage.getItem('pelagic-registry.profiles'))[0].settings.wide_left))).toBe(String(initialWidth + 32));
     await navigationResize.dblclick();
     await expect(navigationResize).toHaveAttribute('aria-valuenow', String(initialWidth));
     await editedTile.focus();
@@ -128,12 +141,16 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect.poll(() => page.locator('.focus-preview img').evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
     const classification = page.getByLabel('Classification', { exact: true });
     await classification.fill('detritus');
-    await page.getByRole('textbox', { name: 'Actor' }).fill('browser curator');
     await page.getByRole('button', { name: 'Assign label' }).click();
     await expect(editedTile).toContainText('detritus');
     await editedTile.focus();
-    await page.keyboard.press('v');
+    await page.keyboard.press('e');
     await expect(editedTile).toContainText(/verified/i);
+    await expect(editedTile).toContainText('conflict');
+    await page.getByRole('button', { name: /Prediction conflict/ }).click();
+    await expect(page.getByRole('tabpanel', { name: 'Evidence' })).toContainText('Prototype similarity 0.420');
+    await expect(page.getByRole('tabpanel', { name: 'Evidence' })).toContainText('Nearest-neighbor similarity 0.970');
+    await page.getByRole('tab', { name: 'Curate' }).click();
     const targetTag = page.getByLabel('Target descriptor');
     await targetTag.fill('damaged');
     await targetTag.press('Enter');
@@ -159,8 +176,22 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
       'Desktop workspace controls must fit the viewport');
 
     await page.getByRole('tab', { name: 'Filters' }).click();
+    await page.getByRole('button', { name: 'Expand copepod', exact: true }).click();
+    await page.getByRole('button', { name: 'calanoid', exact: true }).click();
+    await expect(page.locator('.roi-tile')).toHaveCount(2);
+    await page.getByRole('button', { name: 'Remove Taxonomy filter' }).click();
+    await page.getByLabel('Sort ROIs').selectOption('prototype_desc');
+    await expect(page.locator('.roi-tile').first()).toContainText('station-03-roi-001.png');
+    await page.getByLabel('Sort ROIs').selectOption('confidence_desc');
+    await expect(page.locator('.roi-tile').first()).toContainText('station-03-roi-000.png');
+    await page.getByLabel('Model evidence filter').selectOption('conflict');
+    await expect(page.locator('.roi-tile')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Remove Evidence filter' }).click();
+    await page.getByLabel('Model run').selectOption({ label: await page.getByLabel('Model run').locator('option').filter({ hasText: 'Model Beta' }).textContent() });
+    await expect(page.locator('.roi-tile')).toHaveCount(1);
+    await expect(page.locator('.roi-tile').first()).toContainText('detritus 81%');
+    await page.getByRole('button', { name: 'Remove Model run filter' }).click();
     await page.getByRole('textbox', { name: 'Search items' }).fill('station-03-roi-000.png');
-    await page.getByRole('button', { name: 'Apply filters' }).click();
     await expect(page.locator('.roi-tile')).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'Remove Search filter' })).toBeVisible();
     await page.getByRole('tab', { name: 'Saved views' }).click();
@@ -175,7 +206,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const viewer = page.getByRole('dialog', { name: 'ROI viewer' });
     await expect(viewer.getByRole('img')).toBeVisible();
     await expect(viewer).toContainText('ROI pixel grid');
-    await viewer.getByRole('button', { name: '1:1 display' }).click();
+    await viewer.getByRole('button', { name: 'Original pixels' }).click();
     await viewer.getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByRole('button', { name: 'Remove Search filter' }).click();
     await page.getByRole('tab', { name: 'Collections' }).click();
@@ -183,7 +214,18 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(page.locator('.roi-tile img')).toHaveCount(10);
 
     if (captures) await page.screenshot({ path: join(captures, 'registry-dark.png') });
-    await page.getByRole('button', { name: 'Toggle theme' }).click();
+    await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+    let preferences = page.getByRole('dialog', { name: 'Preferences' });
+    await preferences.getByLabel('Theme', { exact: true }).selectOption('light');
+    await preferences.getByLabel('Invert ROI imagery').check();
+    await expect(page.locator('html')).toHaveAttribute('data-invert', 'true');
+    await preferences.getByRole('button', { name: 'Export preferences' }).click();
+    await expect(preferences.getByRole('status')).toContainText('Exported');
+    await preferences.getByLabel('Invert ROI imagery').uncheck();
+    await preferences.getByRole('button', { name: 'Import preferences' }).click();
+    await expect(preferences.getByLabel('Invert ROI imagery')).toBeChecked();
+    await preferences.getByRole('button', { name: 'Close preferences' }).click();
+    await expect(editedTile.locator('img')).toHaveCSS('filter', 'invert(1)');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await page.getByRole('button', { name: 'Metadata and provenance' }).click();
     await expect(metadata).toHaveCSS('background-color', 'rgb(255, 255, 255)');
@@ -207,7 +249,7 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const standardWidth = 280;
     await inspectorResize.press('ArrowLeft');
     await expect(inspectorResize).toHaveAttribute('aria-valuenow', String(standardWidth + 8));
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('pelagic-registry.rail.standard.right'))).toBe(String(standardWidth + 8));
+    await expect.poll(() => page.evaluate(() => String(JSON.parse(localStorage.getItem('pelagic-registry.profiles'))[0].settings.standard_right))).toBe(String(standardWidth + 8));
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(inspectorResize).toHaveAttribute('aria-valuenow', '310');
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -225,6 +267,8 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const exported = await call({ method: 'browse_items', params: { path: destination } });
     const exportedItem = exported.items.find((item) => item.source_key === 'station-03-roi-000.png');
     assert.equal(exportedItem.label_name, 'detritus');
+    const history = await call({ method: 'item_detail', params: { path: destination, item_id: exportedItem.item_id } });
+    assert.equal(history.history[0].annotator, 'Browser Curator');
     assert.equal(exportedItem.review_decision, 'verified');
     assert.deepEqual(exportedItem.target_descriptors, ['damaged']);
     assert.deepEqual(await readFile(source), originalSource, 'Managed import must preserve the original dataset');
@@ -264,6 +308,8 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     const editor = page.getByRole('dialog', { name: 'Mask editor' });
     await expect(editor).toContainText('132 × 118 intrinsic pixels');
     if (captures) await page.screenshot({ path: join(captures, 'registry-mask-editor.png') });
+    await expect(editor.locator('canvas.roi-intensity')).toHaveCSS('filter', 'invert(1)');
+    await expect(editor.locator('canvas.overlay')).toHaveCSS('filter', 'none');
     await editor.getByLabel('Candidate overlay').check();
     await expect(editor.getByRole('img', { name: 'Candidate mask overlay' })).toBeVisible();
     await editor.getByRole('button', { name: 'Initialize from candidate' }).click();
@@ -347,6 +393,18 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     await expect(page.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('button', { name: 'Close inspector' }).click();
     if (captures) await page.screenshot({ path: join(captures, 'registry-500-roi-layout.png') });
+    await page.reload();
+    await expect(chooser).toBeVisible();
+    await chooser.getByRole('button', { name: 'Continue' }).click();
+    await expect(chooser).toBeHidden();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('html')).toHaveAttribute('data-invert', 'true');
+    await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch profile' }).click();
+    await chooser.getByLabel('New profile name').fill('Second Curator');
+    await chooser.getByRole('button', { name: 'Create profile' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('html')).toHaveAttribute('data-invert', 'false');
     assert.deepEqual(pageErrors, []);
   } finally {
     await browser?.close();

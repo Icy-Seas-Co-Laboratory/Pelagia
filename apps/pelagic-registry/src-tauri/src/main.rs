@@ -231,11 +231,16 @@ async fn pick_directory(app: AppHandle, state: State<'_, Arc<RegistryState>>) ->
 }
 
 #[tauri::command]
-async fn save_export_file(app: AppHandle, state: State<'_, Arc<RegistryState>>, suggested_name: Option<String>) -> Result<Option<SelectedPath>, String> {
+async fn save_export_file(app: AppHandle, state: State<'_, Arc<RegistryState>>, suggested_name: Option<String>, preferences: Option<bool>) -> Result<Option<SelectedPath>, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let name = suggested_name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "pelagic-registry-export.sqlite".into());
-        let path = app.dialog().file().set_file_name(&name).add_filter("SQLite dataset", &["sqlite"]).blocking_save_file();
+        let dialog = app.dialog().file().set_file_name(&name);
+        let path = if preferences.unwrap_or(false) {
+            dialog.add_filter("Registry preferences", &["toml"]).blocking_save_file()
+        } else {
+            dialog.add_filter("SQLite dataset", &["sqlite"]).blocking_save_file()
+        };
         // A save grant is exact. A later request cannot use it to write sibling files.
         let Some(path) = path else { return Ok(None); };
         let path = path.as_path().ok_or("The selected location is not a local path.")?.to_path_buf();

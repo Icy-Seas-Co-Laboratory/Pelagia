@@ -1,11 +1,17 @@
 <script lang="ts">
   import { SvelteMap } from 'svelte/reactivity';
+  import { untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { dialogFocus } from './dialogFocus';
   import RoiViewer from './RoiViewer.svelte';
   import MaskEditor from './MaskEditor.svelte';
   import RailResize from './RailResize.svelte';
   import WorkspaceTabs from './WorkspaceTabs.svelte';
+  import RasterScaleBar from './RasterScaleBar.svelte';
+  import ShortcutSettings from './ShortcutSettings.svelte';
+  import ClassHierarchy from './ClassHierarchy.svelte';
+  import { classHierarchy } from './classHierarchy';
+  import { importSettings, loadProfiles, normalizeSettings, shortcutKey, type Preferences } from './profilePreferences';
 
   type JsonRecord = Record<string, unknown>;
   type Item = {
@@ -15,6 +21,7 @@
     review?: string | null;
     flagged?: boolean;
     frozen?: boolean;
+    evidence?: JsonRecord;
     annotation_id?: string | null;
     source?: string | null;
     image_url?: string | null;
@@ -32,9 +39,20 @@
   let inspectorTab = $state<string>('Curate');
   let viewport = $state(window.innerWidth);
   const railDefaults = { standard: { left: 210, right: 280 }, wide: { left: 224, right: 310 } };
-  const rails = $state({
-    standard: { left: storedRailWidth('standard', 'left'), right: storedRailWidth('standard', 'right') },
-    wide: { left: storedRailWidth('wide', 'left'), right: storedRailWidth('wide', 'right') },
+  let profiles = $state(loadProfiles());
+  let activeProfileId = $state('');
+  let chosenProfileId = $state(localStorage.getItem('pelagic-registry.last-profile') ?? '');
+  let profileOpen = $state(true);
+  let profileName = $state('');
+  let profileError = $state('');
+  let settingsOpen = $state<'display' | 'shortcuts' | null>(null);
+  let settingsError = $state('');
+  let settingsNotice = $state('');
+  let preferences = $state<Preferences>(normalizeSettings({}));
+  const activeProfile = $derived(profiles.find((profile) => profile.id === activeProfileId));
+  const rails = $derived({
+    standard: { left: preferences.standard_left, right: preferences.standard_right },
+    wide: { left: preferences.wide_left, right: preferences.wide_right },
   });
   const railProfile = $derived(viewport >= 1440 ? 'wide' : 'standard');
   const leftWidth = $derived(Math.min(rails[railProfile].left, Math.max(196, viewport - 400 - 16 - Math.min(rails[railProfile].right, 440))));
@@ -53,17 +71,17 @@
   let appliedFilters: JsonRecord = $state({});
   let datasetTotal = $state(0);
 
-  let pixelTiles = $state(localStorage.getItem('pelagic-registry.tile-mode') === 'pixels');
-  let tileScale = $state(Math.max(0.1, Math.min(10, Number(localStorage.getItem('pelagic-registry.tile-scale')) || 1)));
+  const pixelTiles = $derived(preferences.pixel_tiles);
+  const tileScale = $derived(preferences.tile_scale);
   let displayRatio = $state(window.devicePixelRatio || 1);
   const intrinsicTiles = new SvelteMap<string, { url: string | null; proxy: boolean }>();
   const intrinsicQueue: (() => Promise<void>)[] = [];
   let intrinsicPending = 0;
 
   let mode = $state<'gallery' | 'table'>('gallery');
-  const availableColumns = ['Human label', 'Review', 'Source', 'Descriptors'];
+  const availableColumns = ['Human label', 'Review', 'Model evidence', 'Source', 'Descriptors'];
   let tableColumns = $state([...availableColumns]);
-  let theme = $state<'light' | 'dark'>(localStorage.getItem('pelagic-registry.theme') === 'light' ? 'light' : 'dark');
+  const theme = $derived(preferences.theme);
   let dataset = $state<JsonRecord | null>(null);
   let datasetPath = $state<string | null>(null);
   let project = $state<JsonRecord | null>(null);
@@ -76,12 +94,13 @@
   let detail = $state<JsonRecord | null>(null);
   let search = $state('');
   let taxonomySearch = $state('');
-  const savedDensity = localStorage.getItem('pelagic-registry.density');
-  let density = $state(savedDensity === 'compact' || savedDensity === 'dense' ? savedDensity
-    : savedDensity === 'comfortable' ? 'comfortable'
-    : localStorage.getItem('pelagic-registry.compact') === 'true' ? 'compact' : 'comfortable');
+  const density = $derived(preferences.density);
   let reviewFilter = $state('');
   let evidenceFilter = $state('');
+  let evidenceRuns = $state<JsonRecord[]>([]);
+  let modelRun = $state('');
+  let labelPath = $state<string | null>(null);
+  let filterTimer: ReturnType<typeof setTimeout> | undefined;
   let descriptors = $state<JsonRecord[]>([]);
   let flaggedFilter = $state('');
   let descriptorFilter = $state('');
@@ -103,7 +122,7 @@
   let metadataOpen = $state(false);
   let historyOpen = $state(false);
   let annotation = $state('');
-  let annotator = $state('');
+  const annotator = $derived(activeProfile?.name ?? '');
   let metadataDocumentsText = $state('');
   let metadataName = $state('');
   let metadataTitle = $state('');
@@ -122,7 +141,6 @@
   let itemOffset = $state(0);
   let itemTotal = $state(0);
   let labelFilter = $state<string | null>(null);
-  let shortcutLabelIds = $state<Record<string, string>>({});
   let folderImport = $state<JsonRecord | null>(null);
   let folderImportOpen = $state(false);
   let folderImportName = $state('');
@@ -167,12 +185,13 @@
   const displayedItems = $derived(items);
   const batchCount = $derived(frozenSelection ? Number(frozenSelection.item_count ?? 0) : selected.size);
   const hiddenSelected = $derived(batchCount - items.filter((item) => frozenSelection ? item.frozen : selected.has(item.item_id)).length);
-  const filterKeys = { text: 'Search', label: 'Class', review: 'Review', evidence: 'Evidence', flagged: 'Flag', descriptor: 'Descriptor',
+  const filterKeys = { text: 'Search', label: 'Class', label_path: 'Taxonomy', model_run: 'Model run', review: 'Review', evidence: 'Evidence', flagged: 'Flag', descriptor: 'Descriptor',
     min_width: 'Min width', max_width: 'Max width', min_height: 'Min height', max_height: 'Max height' } as const;
   type FilterKey = keyof typeof filterKeys;
   const filterChips = $derived(Object.entries(appliedFilters).flatMap(([key, value]) =>
     value === null || value === '' || !(key in filterKeys) ? [] : [{ key: key as FilterKey, label: filterKeys[key as FilterKey],
-      text: key === 'flagged' ? (value ? 'Flagged' : 'Unflagged') : String(value).replaceAll('_', ' ') }]));
+      text: key === 'flagged' ? (value ? 'Flagged' : 'Unflagged') : key === 'model_run'
+        ? String(evidenceRuns.find((run) => run.inference_run_id === value)?.name ?? value) : String(value).replaceAll('_', ' ') }]));
 
   const focused = $derived(items.find((item) => item.item_id === focusedId) ?? null);
   const datasetName = $derived(String(dataset?.name ?? dataset?.title ?? dataset?.dataset_id ?? 'No dataset open'));
@@ -206,10 +225,17 @@
   const sourceCollections = $derived(collections.filter((entry) => !entry.archived));
   const roiHistory = $derived([...historyEntries(detail?.history), ...historyEntries(detail?.review_history), ...historyEntries(detail?.flag_history), ...historyEntries(detail?.geometry_history)]
     .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))));
-  const modelEvidence = $derived(Array.isArray(detail?.model_evidence) ? detail.model_evidence as JsonRecord[] : []);
+  const hierarchy = $derived(classHierarchy(labels.map((label) => String(label.name))));
+  const visibleColumns = $derived(availableColumns.filter((column) => tableColumns.includes(column) && (column !== 'Model evidence' || preferences.show_evidence)));
+  const modelEvidence = $derived((Array.isArray(detail?.model_evidence) ? detail.model_evidence as JsonRecord[] : [])
+    .filter((entry) => !appliedFilters.model_run || entry.inference_run_id === appliedFilters.model_run));
+  const evidenceConflict = $derived(new Set(modelEvidence.filter((entry) => entry.run_status === 'complete' && entry.prediction_name)
+    .map((entry) => String(entry.prediction_name).toLowerCase())).size > 1);
   const activeFilters = $derived({
     text: search.trim() || null,
     label: labelFilter,
+    label_path: labelPath,
+    model_run: modelRun || null,
     review: reviewFilter || null,
     evidence: evidenceFilter || null,
     flagged: flaggedFilter ? flaggedFilter === 'flagged' : null,
@@ -221,12 +247,67 @@
   });
 
   $effect(() => {
-    localStorage.setItem('pelagic-registry.tile-mode', pixelTiles ? 'pixels' : 'fit');
-    localStorage.setItem('pelagic-registry.tile-scale', String(tileScale));
-    localStorage.setItem('pelagic-registry.density', density);
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.invert = String(preferences.invert);
+    document.documentElement.style.setProperty('--text-scale', String(preferences.text_scale));
+    document.documentElement.style.setProperty('--padding-scale', String(preferences.padding_scale));
   });
-  $effect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('pelagic-registry.theme', theme); });
-  $effect(() => { try { shortcutLabelIds = JSON.parse(localStorage.getItem('pelagic-registry.shortcuts') || '{}') as Record<string, string>; } catch { shortcutLabelIds = {}; } });
+  $effect(() => {
+    const id = activeProfileId;
+    const settings = $state.snapshot(preferences);
+    if (!id) return;
+    untrack(() => {
+      profiles = profiles.map((profile) => profile.id === id ? { ...profile, settings } : profile);
+      localStorage.setItem('pelagic-registry.profiles', JSON.stringify(profiles));
+      localStorage.setItem('pelagic-registry.last-profile', id);
+    });
+  });
+
+  function selectProfile(id: string): void {
+    const profile = profiles.find((entry) => entry.id === id);
+    if (!profile) return;
+    preferences = normalizeSettings(profile.settings);
+    activeProfileId = id;
+    chosenProfileId = id;
+    profileOpen = false;
+    profileError = '';
+    if (datasetPath) void loadItems(true, false).catch((reason) => error = errorMessage(reason));
+  }
+
+  function createProfile(): void {
+    const name = profileName.trim();
+    if (!name) return;
+    if (profiles.some((entry) => entry.name.toLowerCase() === name.toLowerCase())) {
+      profileError = 'A profile with that name already exists.';
+      return;
+    }
+    const id = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, '0')).join('');
+    profiles = [...profiles, { id, name, settings: normalizeSettings({}) }];
+    profileName = '';
+    selectProfile(id);
+  }
+
+  function openSettings(tab: 'display' | 'shortcuts'): void {
+    settingsError = ''; settingsNotice = ''; settingsOpen = tab;
+  }
+
+  async function portablePreferences(mode: 'import' | 'export'): Promise<void> {
+    settingsError = ''; settingsNotice = '';
+    try {
+      if (mode === 'import') {
+        const file = await invoke<JsonRecord>('pick_metadata_file');
+        if (!file?.path) return;
+        preferences = importSettings(await call('import_preferences', { path: file.path }));
+        if (datasetPath) await loadItems(true, false);
+        settingsNotice = 'Imported the current profile’s preferences.';
+      } else {
+        const file = await invoke<JsonRecord>('save_export_file', { suggestedName: 'pelagic-registry-preferences.toml', preferences: true });
+        if (!file?.path) return;
+        await call('export_preferences', { destination: file.path, settings: $state.snapshot(preferences) });
+        settingsNotice = 'Exported the current profile’s preferences.';
+      }
+    } catch (reason) { settingsError = errorMessage(reason); }
+  }
 
   $effect(() => {
     const path = datasetPath;
@@ -264,6 +345,7 @@
         review: stringAt(record, 'review', 'review_decision'),
         flagged: record.flagged === true,
         frozen: record.frozen === true,
+        evidence: record.evidence_summary as JsonRecord | undefined,
         source: stringAt(record, 'source', 'source_key', 'original_filename'),
         annotation_id: stringAt(record, 'annotation_id'),
         image_url: stringAt(record, 'image_url', 'thumbnail_url', 'preview_url', 'preview_data_url'),
@@ -289,7 +371,7 @@
   async function loadDataset(path: string): Promise<void> {
     const opened = await call('inspect_dataset', { path });
     if (datasetPath !== path) {
-      collectionId = null; clearFilterDraft();
+      clearTimeout(filterTimer); collectionId = null; clearFilterDraft();
       navigation?.scrollTo(0, 0); inspector?.scrollTo(0, 0);
     }
     datasetPath = path;
@@ -303,6 +385,8 @@
     try { coreVocabulary = await call('list_core_vocabulary'); } catch { coreVocabulary = null; }
     await loadCollections();
     await loadDescriptors();
+    const evidence = await call('list_evidence_runs', { path });
+    evidenceRuns = Array.isArray(evidence.runs) ? evidence.runs as JsonRecord[] : [];
     await loadSavedViews();
     await loadItems(true);
     notice = `${itemTotal.toLocaleString()} ROI${itemTotal === 1 ? '' : 's'} ready for review.`;
@@ -361,7 +445,7 @@
     if (!folderImport || !projectPath) return;
     busy = true; error = null;
     try {
-      const result = await call('import_folder', { project_path: projectPath, source_path: folderImport.source_path, mode: folderImport.mode, preview_token: folderImport.preview_token, name: folderImportName.trim() || undefined, duplicate_policy: folderDuplicatePolicy, actor: annotator.trim() || 'local curator' });
+      const result = await call('import_folder', { project_path: projectPath, source_path: folderImport.source_path, mode: folderImport.mode, preview_token: folderImport.preview_token, name: folderImportName.trim() || undefined, duplicate_policy: folderDuplicatePolicy, actor: annotator });
       folderImportOpen = false;
       project = result.project as JsonRecord;
       const imported = result.dataset as JsonRecord;
@@ -425,7 +509,7 @@
     const order = applyDraft ? sort : appliedSort;
     const request = ++browseRequest;
     const offset = reset ? 0 : itemOffset;
-    const result = await call('browse_items', { path, collection_id: collection, filters, sort: order, selection_token: frozenSelection?.selection_token ?? null, limit: 500, offset });
+    const result = await call('browse_items', { path, collection_id: collection, filters, sort: order, selection_token: frozenSelection?.selection_token ?? null, include_evidence: preferences.show_evidence, limit: 500, offset });
     if (request !== browseRequest || path !== datasetPath) return;
     if (reset) { appliedFilters = filters; appliedSort = order; }
     const previous = new Map(items.map((item) => [item.item_id, item]));
@@ -457,6 +541,7 @@
     const query = (view.query ?? {}) as JsonRecord;
     search = String(query.text ?? '');
     labelFilter = typeof query.label === 'string' ? query.label : null;
+    labelPath = typeof query.label_path === 'string' ? query.label_path : null; modelRun = String(query.model_run ?? '');
     reviewFilter = String(query.review ?? '');
     evidenceFilter = String(query.evidence ?? '');
     flaggedFilter = typeof query.flagged === 'boolean' ? (query.flagged ? 'flagged' : 'unflagged') : '';
@@ -471,10 +556,25 @@
     loadItems(true).catch((reason) => error = errorMessage(reason));
   }
   function clearFilterDraft(): void {
-    search = ''; reviewFilter = ''; evidenceFilter = ''; flaggedFilter = ''; labelFilter = null; descriptorFilter = '';
+    search = ''; reviewFilter = ''; evidenceFilter = ''; flaggedFilter = ''; labelFilter = null; labelPath = null; modelRun = ''; descriptorFilter = '';
     minWidth = ''; maxWidth = ''; minHeight = ''; maxHeight = '';
   }
-  function applyFilters(): void { loadItems(true).catch((reason) => error = errorMessage(reason)); }
+  function applyFilters(): void {
+    clearTimeout(filterTimer);
+    if (!datasetPath) return;
+    if ([minWidth, maxWidth, minHeight, maxHeight].some((value) => value.trim() && !(Number.isFinite(Number(value)) && Number(value) >= 0))) {
+      error = 'Width and height filters need non-negative numbers.';
+      return;
+    }
+    error = null;
+    void loadItems(true).catch((reason) => error = errorMessage(reason));
+  }
+
+  function queueFilters(delay = 180): void {
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(applyFilters, delay);
+  }
+
   function setColumn(column: string, shown: boolean): void {
     tableColumns = shown ? [...tableColumns, column] : tableColumns.filter((entry) => entry !== column);
   }
@@ -493,11 +593,6 @@
     };
   }
 
-  function storedRailWidth(profile: keyof typeof railDefaults, side: RailSide): number {
-    const saved = Number(localStorage.getItem(`pelagic-registry.rail.${profile}.${side}`));
-    return Number.isFinite(saved) && saved > 0 ? constrainRail(side, saved, 999) : railDefaults[profile][side];
-  }
-
   function constrainRail(side: RailSide, width: number, available: number): number {
     const minimum = side === 'left' ? 196 : 252;
     return Math.round(Math.max(minimum, Math.min(side === 'left' ? 360 : 440, available, width)));
@@ -510,14 +605,14 @@
     const profile = currentViewport >= 1440 ? 'wide' : 'standard';
     const otherWidth = side === 'left' ? rightWidth : leftWidth;
     const next = constrainRail(side, width, currentViewport - otherWidth - 416);
-    rails[profile][side] = next;
-    localStorage.setItem(`pelagic-registry.rail.${profile}.${side}`, String(next));
+    preferences[`${profile}_${side}`] = next;
   }
 
   function removeFilter(key: FilterKey): void {
     const filters = { ...appliedFilters, [key]: null };
     search = String(filters.text ?? '');
     labelFilter = typeof filters.label === 'string' ? filters.label : null;
+    labelPath = typeof filters.label_path === 'string' ? filters.label_path : null; modelRun = String(filters.model_run ?? '');
     reviewFilter = String(filters.review ?? ''); evidenceFilter = String(filters.evidence ?? '');
     flaggedFilter = typeof filters.flagged === 'boolean' ? (filters.flagged ? 'flagged' : 'unflagged') : '';
     descriptorFilter = String(filters.descriptor ?? '');
@@ -551,8 +646,8 @@
     try {
       let metadata: JsonRecord = {};
       if (collectionMetadata.trim()) metadata = JSON.parse(collectionMetadata) as JsonRecord;
-      if (collectionEditId) await call('update_collection', { path: datasetPath, collection_id: collectionEditId, name: collectionName.trim(), metadata, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
-      else await call('create_collection', { path: datasetPath, name: collectionName.trim(), metadata, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
+      if (collectionEditId) await call('update_collection', { path: datasetPath, collection_id: collectionEditId, name: collectionName.trim(), metadata, actor: annotator, expected_fingerprint: editFingerprint });
+      else await call('create_collection', { path: datasetPath, name: collectionName.trim(), metadata, actor: annotator, expected_fingerprint: editFingerprint });
       collectionOpen = false; await refresh(); await loadCollections(); notice = 'Saved collection.';
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
@@ -560,7 +655,7 @@
   async function archiveActiveCollection(): Promise<void> {
     if (!datasetPath || !collectionId) return;
     busy = true; error = null;
-    try { await call('archive_collection', { path: datasetPath, collection_id: collectionId, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); collectionId = null; await loadCollections(); await loadItems(true); notice = 'Archived collection.'; }
+    try { await call('archive_collection', { path: datasetPath, collection_id: collectionId, actor: annotator, expected_fingerprint: editFingerprint }); collectionId = null; await loadCollections(); await loadItems(true); notice = 'Archived collection.'; }
     catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
@@ -570,7 +665,7 @@
     busy = true; error = null;
     try {
       const target = { path: datasetPath, item_ids: ids, selection_token: token,
-        actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint };
+        actor: annotator, expected_fingerprint: editFingerprint };
       const result = collectionId
         ? await call('transfer_collection_members', { ...target, source_collection_id: collectionId,
             destination_collection_id: transferDestinationId, mode: transferMode })
@@ -585,7 +680,7 @@
   async function undoCollectionOperation(): Promise<void> {
     if (!datasetPath || !collectionEventId) return;
     busy = true; error = null;
-    try { await call('undo_collection_operation', { path: datasetPath, event_id: collectionEventId, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); collectionEventId = ''; await loadCollections(); await loadItems(true); notice = 'Undid the most recent collection operation.'; }
+    try { await call('undo_collection_operation', { path: datasetPath, event_id: collectionEventId, actor: annotator, expected_fingerprint: editFingerprint }); collectionEventId = ''; await loadCollections(); await loadItems(true); notice = 'Undid the most recent collection operation.'; }
     catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
@@ -680,7 +775,7 @@
     const source = transferSide === 'a' ? datasetPath : comparePath;
     if (!source || !transferDestinationPath || !items.length) return;
     const mode = transferMode === 'move' && transferSourceCollection ? 'move' : 'copy';
-    const draft = { source_path: source, destination_path: transferDestinationPath, item_ids: items, mode, source_collection_id: transferSourceCollection || null, destination_collection_id: transferDestinationCollectionId || null, actor: annotator.trim() || 'local curator' };
+    const draft = { source_path: source, destination_path: transferDestinationPath, item_ids: items, mode, source_collection_id: transferSourceCollection || null, destination_collection_id: transferDestinationCollectionId || null, actor: annotator };
     busy = true; error = null;
     try {
       transferPreview = await call('preview_transfer', draft);
@@ -704,7 +799,7 @@
   async function resumeCollectionMove(move: JsonRecord): Promise<void> {
     busy = true; error = null;
     try {
-      await call('transfer_items', { ...move, actor: annotator.trim() || 'local curator' });
+      await call('transfer_items', { ...move, actor: annotator });
       notice = 'Completed the pending collection move.';
       await chooseTransferDestination();
       await loadComparison(true);
@@ -790,11 +885,6 @@
     selected = next;
   }
 
-  function setShortcut(digit: string, labelId: string): void {
-    shortcutLabelIds = { ...shortcutLabelIds, [digit]: labelId };
-    localStorage.setItem('pelagic-registry.shortcuts', JSON.stringify(shortcutLabelIds));
-  }
-
   async function saveAnnotation(labelName = annotation, scope: EditScope = 'focused'): Promise<void> {
     const { ids, token, count } = editTarget(scope);
     if (busy || writeBlocked || !labelName.trim() || !count) return;
@@ -802,7 +892,7 @@
     try {
       const selectedLabel = labels.find((label) => String(label.name) === labelName.trim());
       if (!selectedLabel?.label_id || !datasetPath) throw new Error('Choose a dataset classification from the loaded vocabulary.');
-      const result = await call('assign_classification', { path: datasetPath, item_ids: ids, selection_token: token, label_id: selectedLabel.label_id, actor: annotator.trim() || null, expected_fingerprint: editFingerprint });
+      const result = await call('assign_classification', { path: datasetPath, item_ids: ids, selection_token: token, label_id: selectedLabel.label_id, actor: annotator, expected_fingerprint: editFingerprint });
       if (scope === 'batch') {
         batchLabelUndo = result.can_undo === true && Array.isArray(result.annotation_ids) ? result.annotation_ids.map(String) : [];
         batchOperation = null;
@@ -826,7 +916,7 @@
     busy = true; error = null;
     try {
       if (!datasetPath) throw new Error('Open a dataset first.');
-      await call('review_classification', { path: datasetPath, item_ids: ids, selection_token: token, decision, reviewer: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
+      await call('review_classification', { path: datasetPath, item_ids: ids, selection_token: token, decision, reviewer: annotator, expected_fingerprint: editFingerprint }); frozenSelection = null;
       notice = `Marked ${count.toLocaleString()} ROI${count === 1 ? '' : 's'} ${decision.replace('_', ' ')}.`; await refresh();
     }
     catch (reason) { error = errorMessage(reason); } finally { busy = false; }
@@ -837,7 +927,7 @@
     if (busy || writeBlocked || !ids.length || !datasetPath || (scope === 'batch' && batchUndoFingerprint !== editFingerprint)) return;
     busy = true; error = null;
     try {
-      await call('undo_classification', { path: datasetPath, annotation_ids: ids, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
+      await call('undo_classification', { path: datasetPath, annotation_ids: ids, actor: annotator, expected_fingerprint: editFingerprint });
       if (scope === 'batch') batchLabelUndo = [];
       frozenSelection = null;
       notice = `Restored ${ids.length.toLocaleString()} prior classification${ids.length === 1 ? '' : 's'}.`;
@@ -849,7 +939,7 @@
     if (!datasetPath || !newLabel.trim()) return;
     busy = true; error = null;
     try {
-      await call('create_label', { path: datasetPath, name: newLabel.trim(), actor: annotator.trim() || 'local curator', concept_node_id: newLabelConcept || undefined, relationship: newLabelConcept ? 'exact' : undefined, expected_fingerprint: editFingerprint });
+      await call('create_label', { path: datasetPath, name: newLabel.trim(), actor: annotator, concept_node_id: newLabelConcept || undefined, relationship: newLabelConcept ? 'exact' : undefined, expected_fingerprint: editFingerprint });
       newLabel = ''; newLabelConcept = '';
       const [inspected, result] = await Promise.all([call('inspect_dataset', { path: datasetPath }), call('list_labels', { path: datasetPath })]);
       dataset = (inspected.dataset as JsonRecord | undefined) ?? inspected;
@@ -882,7 +972,7 @@
     if (busy || writeBlocked || !name || !count || !datasetPath) return;
     busy = true; error = null;
     try {
-      await call('assign_descriptor', { path: datasetPath, item_ids: ids, selection_token: token, scope, name, assigned: true, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
+      await call('assign_descriptor', { path: datasetPath, item_ids: ids, selection_token: token, scope, name, assigned: true, actor: annotator, expected_fingerprint: editFingerprint }); frozenSelection = null;
       if (editScope === 'batch') batchOperation = null;
       else if (scope === 'target') targetDescriptor = ''; else imageDescriptor = '';
       notice = `Assigned ${scope} descriptor.`;
@@ -915,7 +1005,7 @@
     try {
       await call('save_truth_mask', {
         path: datasetPath, item_id: maskWorkspace.item_id, truth_png_base64: png,
-        coordinate_grid: maskWorkspace.coordinate_grid, actor: annotator.trim() || 'local curator',
+        coordinate_grid: maskWorkspace.coordinate_grid, actor: annotator,
         notes, expected_fingerprint: maskWorkspace.edit_fingerprint,
       });
       maskWorkspace = null;
@@ -942,7 +1032,7 @@
     try {
       const result = await call('revise_geometry', {
         path: datasetPath, item_id: focusedId, bbox: geometryDraft, crop: cropEnabled ? cropDraft : null, coordinate_grid: 'image_pixels',
-        reason: geometryReason.trim(), actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint,
+        reason: geometryReason.trim(), actor: annotator, expected_fingerprint: editFingerprint,
       });
       geometryDraft = null; collectionId = null; frozenSelection = null;
       focusedId = String(result.item_id);
@@ -981,7 +1071,7 @@
           version: metadataVersion.trim() || undefined,
           details: Object.fromEntries(Object.entries(metadataDetails).filter(([, value]) => value.trim()).map(([key, value]) => [key, value.trim()])),
         },
-        actor: annotator.trim() || 'local curator',
+        actor: annotator,
         expected_fingerprint: editFingerprint,
       });
       metadataOpen = false;
@@ -997,7 +1087,7 @@
       const picked = await invoke<JsonRecord>('pick_metadata_file');
       const documentPath = String(picked?.path ?? '');
       if (!documentPath) return;
-      await call('attach_metadata_document', { path: datasetPath, document_path: documentPath, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
+      await call('attach_metadata_document', { path: datasetPath, document_path: documentPath, actor: annotator, expected_fingerprint: editFingerprint });
       await showMetadata(); notice = 'Attached metadata document.';
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
@@ -1026,7 +1116,7 @@
       const destination = String(selectedDestination?.path ?? '');
       if (!destination) return;
       const method = lifecycleAction === 'fork' ? 'fork_working_copy' : 'create_training_release';
-      const result = await call(method, { path: datasetPath, destination, actor: annotator.trim() || 'local curator', reason: lifecycleReason.trim() || null, expected_fingerprint: editFingerprint });
+      const result = await call(method, { path: datasetPath, destination, actor: annotator, reason: lifecycleReason.trim() || null, expected_fingerprint: editFingerprint });
       if (lifecycleAction === 'fork') {
         const path = String(result.path ?? destination);
         await loadDataset(path);
@@ -1041,7 +1131,7 @@
     if (busy || writeBlocked || !datasetPath || !count) return;
     busy = true; error = null;
     try {
-      await call('set_roi_flag', { path: datasetPath, item_ids: ids, selection_token: token, flagged, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); frozenSelection = null;
+      await call('set_roi_flag', { path: datasetPath, item_ids: ids, selection_token: token, flagged, actor: annotator, expected_fingerprint: editFingerprint }); frozenSelection = null;
       notice = flagged ? `Flagged ${count.toLocaleString()} ROI${count === 1 ? '' : 's'}.` : `Cleared the flag from ${count.toLocaleString()} ROI${count === 1 ? '' : 's'}.`;
       await refresh();
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
@@ -1056,6 +1146,12 @@
 
   function errorMessage(reason: unknown): string { return reason instanceof Error ? reason.message : String(reason); }
   function historyEntries(value: unknown): JsonRecord[] { return Array.isArray(value) ? value.filter((entry): entry is JsonRecord => !!entry && typeof entry === 'object') : []; }
+  function evidenceCaption(summary: JsonRecord | undefined): string {
+    if (!summary || !Number(summary.count)) return '';
+    const prediction = typeof summary.prediction === 'string' ? summary.prediction : 'Model evidence';
+    const confidence = typeof summary.prediction_confidence === 'number' ? ` ${Math.round(summary.prediction_confidence * 100)}%` : '';
+    return summary.conflict ? `⚠ ${prediction}${confidence} · conflict` : `${prediction}${confidence}`;
+  }
   function historyKind(entry: JsonRecord): string { return String(entry.kind ?? entry.event_type ?? entry.decision ?? entry.status ?? entry.action ?? 'Recorded event'); }
   function historyActor(entry: JsonRecord): string { return String(entry.actor ?? entry.annotator ?? entry.reviewer ?? entry.username ?? 'Unknown actor'); }
   function historyTime(entry: JsonRecord): string { return String(entry.created_at ?? entry.recorded_at ?? entry.timestamp ?? 'Unknown time'); }
@@ -1070,13 +1166,24 @@
     else if (narrowPanel) narrowPanel = null;
     return;
   }
-  if (busy || writeBlocked || viewerOpen || document.querySelector('.modal-backdrop')) return;
+  if (busy || profileOpen || viewerOpen || document.querySelector('.modal-backdrop')) return;
   const target = event.target as HTMLElement;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return;
   if (event.key === ' ' && !target.closest('button, summary, a, [role=button]')) { if (focusedId) { event.preventDefault(); toggle(focusedId); } }
-  if (event.key.toLowerCase() === 'v') { event.preventDefault(); review('verified'); }
-  if (event.key.toLowerCase() === 'f') { event.preventDefault(); review('needs_review'); }
-  if (/^[0-9]$/.test(event.key)) { const labelId = shortcutLabelIds[event.key]; const label = labels.find((candidate) => String(candidate.label_id) === labelId); if (label) { event.preventDefault(); saveAnnotation(String(label.name)); } }
+  const key = shortcutKey(event.key);
+  if (!key) return;
+  if (key === preferences.shortcuts.viewer && focused) { event.preventDefault(); viewerOpen = true; return; }
+  if (writeBlocked || !focused) return;
+  const action = preferences.shortcuts;
+  if (key === action.verify) { event.preventDefault(); review('verified'); }
+  else if (key === action.review) { event.preventDefault(); review('needs_review'); }
+  else if (key === action.flag) { event.preventDefault(); setFlagged(!focused.flagged); }
+  else {
+    const label = preferences.label_shortcuts[key];
+    if (label && labels.some((entry) => entry.name === label)) {
+      event.preventDefault(); saveAnnotation(label);
+    }
+  }
 }}
 onclick={(event) => {
   const target = event.target;
@@ -1087,7 +1194,7 @@ onclick={(event) => {
   }
 }} />
 
-<main class="app-shell" aria-busy={busy}>
+<main class="app-shell" aria-busy={busy} inert={profileOpen || settingsOpen !== null}>
   <header class="topbar">
     <div class="document-title">
       <div class="brand"><span aria-hidden="true">◒</span><strong>Pelagic Registry</strong></div>
@@ -1111,7 +1218,8 @@ onclick={(event) => {
         {#if canRelease}<button onclick={() => lifecycleAction = 'release'} disabled={busy}>Create training release</button>{/if}
         <button onclick={() => exportDataset()} disabled={busy || !dataset}>Export SQLite</button>
       </div></details>
-      <button class="icon-button" aria-label="Toggle theme" onclick={() => theme = theme === 'dark' ? 'light' : 'dark'}>{theme === 'dark' ? '☀' : '◐'}</button>
+      <button onclick={() => openSettings('shortcuts')} aria-label="Keyboard shortcuts" title="Keyboard shortcuts">Keys</button>
+      <button onclick={() => openSettings('display')} aria-label="Preferences" title={activeProfile?.name ?? 'Preferences'}>Settings</button>
     </div>
   </header>
 
@@ -1127,8 +1235,9 @@ onclick={(event) => {
         <section class="rail-bottom"><h2>Dataset</h2><button onclick={showMetadata} disabled={!dataset}>Metadata and provenance</button><button onclick={showHistory} disabled={!focusedId}>Focused history</button></section>
       </div>
       <div class="rail-tab-content" role="tabpanel" id="navigation-panel-filters" aria-labelledby="navigation-tab-filters" hidden={navigationTab !== 'Filters'}>
-        <section><input aria-label="Search items" bind:value={search} placeholder="Text search" /><select aria-label="Review filter" bind:value={reviewFilter}><option value="">All reviews</option><option value="verified">Verified</option><option value="needs_review">Needs review</option></select><select bind:value={evidenceFilter} aria-label="Model evidence filter"><option value="">Any model evidence</option><option value="present">Has model evidence</option><option value="absent">No model evidence</option></select><select aria-label="Flag filter" bind:value={flaggedFilter}><option value="">Any flag</option><option value="flagged">Flagged</option><option value="unflagged">Unflagged</option></select><input aria-label="Descriptor filter" bind:value={descriptorFilter} placeholder="Descriptor" /><div class="range-inputs"><input bind:value={minWidth} placeholder="Min width" aria-label="Min width" /><input bind:value={maxWidth} placeholder="Max width" aria-label="Max width" /><input bind:value={minHeight} placeholder="Min height" aria-label="Min height" /><input bind:value={maxHeight} placeholder="Max height" aria-label="Max height" /></div><button onclick={applyFilters} disabled={busy}>Apply filters</button><select aria-label="Sort ROIs" bind:value={sort} onchange={applyFilters}><option value="updated_desc">Updated, newest</option><option value="updated_asc">Updated, oldest</option><option value="created_desc">Created, newest</option><option value="source_key_asc">Source</option><option value="item_id_asc">Item ID</option><option value="area_desc">Area</option></select></section>
-        <section class="taxonomy-section"><h2>Taxonomy</h2><input aria-label="Search taxonomy" bind:value={taxonomySearch} placeholder="Find a taxonomy label" /><button class:active={!labelFilter} onclick={() => { labelFilter = null; applyFilters(); }}>All classifications <span>{displayedItems.length}</span></button><div class="taxonomy-list">{#each labels.filter((label) => String(label.name).toLowerCase().includes(taxonomySearch.trim().toLowerCase())) as label (String(label.label_id))}<button class:active={labelFilter === String(label.name)} onclick={() => { labelFilter = labelFilter === String(label.name) ? null : String(label.name); applyFilters(); }}>{String(label.name)} </button>{:else}<p>{dataset ? 'No labels match.' : 'Open a dataset to load its classifications.'}</p>{/each}</div>{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each taxonomyOptions as option (option.id)}<option value={option.id}>{option.caption}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
+        <form class="filter-fields" onsubmit={(event) => { event.preventDefault(); applyFilters(); }} oninput={() => queueFilters()} onchange={() => queueFilters(0)}><input aria-label="Search items" bind:value={search} placeholder="Text search" /><select aria-label="Review filter" bind:value={reviewFilter}><option value="">All reviews</option><option value="verified">Verified</option><option value="needs_review">Needs review</option><option value="unreviewed">Unreviewed</option></select><select bind:value={evidenceFilter} aria-label="Model evidence filter"><option value="">Any model evidence</option><option value="present">Has model evidence</option><option value="absent">No model evidence</option><option value="conflict">Prediction conflicts</option></select>{#if evidenceRuns.length}<select aria-label="Model run" bind:value={modelRun}><option value="">All models</option>{#each evidenceRuns as run (String(run.inference_run_id))}<option value={String(run.inference_run_id)}>{String(run.name ?? run.model_artifact_id ?? 'Model')} · {String(run.created_at ?? '').slice(0, 10)}</option>{/each}</select>{/if}<select aria-label="Flag filter" bind:value={flaggedFilter}><option value="">Any flag</option><option value="flagged">Flagged</option><option value="unflagged">Unflagged</option></select><input aria-label="Descriptor filter" bind:value={descriptorFilter} placeholder="Descriptor" /><div class="range-inputs"><input bind:value={minWidth} inputmode="decimal" placeholder="Min width" aria-label="Min width" /><input bind:value={maxWidth} inputmode="decimal" placeholder="Max width" aria-label="Max width" /><input bind:value={minHeight} inputmode="decimal" placeholder="Min height" aria-label="Min height" /><input bind:value={maxHeight} inputmode="decimal" placeholder="Max height" aria-label="Max height" /></div><button type="submit" disabled={busy || !dataset}>Apply filters</button><select aria-label="Sort ROIs" bind:value={sort}><option value="updated_desc">Updated, newest</option><option value="updated_asc">Updated, oldest</option><option value="created_desc">Created, newest</option><option value="source_key_asc">Source</option><option value="item_id_asc">Item ID</option><option value="area_desc">Area</option><option value="confidence_desc">Highest model confidence</option><option value="prototype_desc">Highest prototype similarity</option></select></form>
+        <section class="taxonomy-section"><h2>Taxonomy</h2><input aria-label="Search taxonomy" bind:value={taxonomySearch} placeholder="Find a taxonomy label" /><button class:active={!labelFilter && !labelPath} onclick={() => { labelFilter = null; labelPath = null; applyFilters(); }}>All classifications <span>{displayedItems.length}</span></button><div class="taxonomy-list"><ClassHierarchy nodes={hierarchy} query={taxonomySearch} selected={labelPath}
+          onselect={(path) => { labelFilter = null; labelPath = labelPath === path ? null : path; applyFilters(); }} /></div>{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each taxonomyOptions as option (option.id)}<option value={option.id}>{option.caption}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
       </div>
       <div class="rail-tab-content" role="tabpanel" id="navigation-panel-saved-views" aria-labelledby="navigation-tab-saved-views" hidden={navigationTab !== 'Saved views'}>
         <section><details><summary>Table columns</summary>{#each availableColumns as column}<label class="view-column"><input type="checkbox" checked={tableColumns.includes(column)} onchange={(event) => setColumn(column, (event.currentTarget as HTMLInputElement).checked)} /> {column}</label>{/each}</details><input aria-label="View name" bind:value={savedViewName} placeholder="View name" /><button onclick={saveView} disabled={busy || !projectPath || !dataset || !savedViewName.trim()}>Save current view</button>{#each savedViews as view}<button onclick={() => applySavedView(view)}>{String(view.name)}</button>{/each}</section>
@@ -1207,23 +1316,34 @@ onclick={(event) => {
           onkeydown={(event) => { if (event.key === ' ') { event.preventDefault(); focus(item.item_id); toggle(item.item_id, event.shiftKey); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}>
           {#if pixelTiles}
             <div class="thumbnail" use:intrinsicTile={item.item_id} data-raster={raster ? (raster.proxy ? 'proxy' : 'intrinsic') : 'loading'}>
-              {#if raster?.url}<img src={raster.url} alt="" decoding="async" />{:else if raster}<span>Unavailable</span>{/if}
+              {#if raster?.url}<img class="roi-intensity" src={raster.url} alt="" decoding="async" /><RasterScaleBar width={item.width} height={item.height} pixelScale={tileScale / displayRatio} />{:else if raster}<span>Unavailable</span>{/if}
               {#if raster?.proxy && raster.url}<span class="proxy-label">Proxy</span>{/if}
             </div>
           {:else}
-            <div class="thumbnail" use:thumbnail={item.item_id}>{#if item.image_url}<img src={item.image_url} alt="" decoding="async" />{:else}<span>ROI</span>{/if}</div>
+            <div class="thumbnail" use:thumbnail={item.item_id}>{#if item.image_url}<img class="roi-intensity" src={item.image_url} alt="" decoding="async" /><RasterScaleBar width={item.width} height={item.height} />{:else}<span>ROI</span>{/if}</div>
           {/if}
-          <div class="tile-meta"><strong>{item.label ?? 'Unlabeled'}</strong><small>{item.source ?? item.item_id}</small><div>{#if item.flagged}<span class="badge flagged">Flagged</span>{/if}{#if item.label_status === 'candidate'}<span class="badge candidate">Candidate label</span>{/if}{#if item.review}<span class="badge">{item.review}</span>{/if}{#each item.target_descriptors ?? [] as descriptor}<span class="tag">{descriptor}</span>{/each}</div></div>
+          <div class="tile-meta">
+            <div class="tile-label">
+              <strong>{item.label ?? 'Unlabeled'}</strong>
+              {#if item.flagged}<span class="badge flagged">Flagged</span>{/if}
+              {#if item.label_status === 'candidate'}<span class="badge candidate">Candidate label</span>{/if}
+              {#if item.review}<span class="badge">{item.review}</span>{/if}
+            </div>
+            <small>{item.source ?? item.item_id}</small>
+            <div class="tile-evidence-line">
+              {#if preferences.show_evidence && Number(item.evidence?.count) > 0}<small class="tile-evidence" title={evidenceCaption(item.evidence)}>{evidenceCaption(item.evidence)}</small>{/if}
+              {#each item.target_descriptors ?? [] as descriptor}<span class="tag">{descriptor}</span>{/each}
+            </div>
+          </div>
         </button>{/each}</div>
-      {:else}<div class="table-wrap"><table><thead><tr><th>ROI</th>{#each availableColumns.filter((column) => tableColumns.includes(column)) as column}<th>{column}</th>{/each}</tr></thead><tbody>{#each displayedItems as item (item.item_id)}<tr class:focused={item.item_id === focusedId} class:selected={(frozenSelection ? item.frozen : selected.has(item.item_id))} tabindex="0" onclick={(event) => { focus(item.item_id); if (event.shiftKey) toggle(item.item_id, true); }} onkeydown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === ' ') { event.preventDefault(); toggle(item.item_id); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}><td><button onclick={(event) => { event.stopPropagation(); toggle(item.item_id); }} aria-pressed={(frozenSelection ? item.frozen : selected.has(item.item_id))} aria-label={`Select ${item.item_id}`}>{(frozenSelection ? item.frozen : selected.has(item.item_id)) ? '✓' : '○'}</button></td>{#if tableColumns.includes('Human label')}<td>{item.label ?? 'Unlabeled'}</td>{/if}{#if tableColumns.includes('Review')}<td>{item.review ?? 'Unreviewed'}</td>{/if}{#if tableColumns.includes('Source')}<td>{item.source ?? item.item_id}</td>{/if}{#if tableColumns.includes('Descriptors')}<td>{[...(item.target_descriptors ?? []), ...(item.image_descriptors ?? [])].join(', ') || '—'}</td>{/if}</tr>{/each}</tbody></table></div>{/if}
+      {:else}<div class="table-wrap"><table><thead><tr><th>ROI</th>{#each visibleColumns as column}<th>{column}</th>{/each}</tr></thead><tbody>{#each displayedItems as item (item.item_id)}<tr class:focused={item.item_id === focusedId} class:selected={(frozenSelection ? item.frozen : selected.has(item.item_id))} tabindex="0" onclick={(event) => { focus(item.item_id); if (event.shiftKey) toggle(item.item_id, true); }} onkeydown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === ' ') { event.preventDefault(); toggle(item.item_id); } if (event.key === 'Enter') { focus(item.item_id); viewerOpen = true; } }}><td><button onclick={(event) => { event.stopPropagation(); toggle(item.item_id); }} aria-pressed={(frozenSelection ? item.frozen : selected.has(item.item_id))} aria-label={`Select ${item.item_id}`}>{(frozenSelection ? item.frozen : selected.has(item.item_id)) ? '✓' : '○'}</button></td>{#if tableColumns.includes('Human label')}<td>{item.label ?? 'Unlabeled'}</td>{/if}{#if tableColumns.includes('Review')}<td>{item.review ?? 'Unreviewed'}</td>{/if}{#if visibleColumns.includes('Model evidence')}<td>{evidenceCaption(item.evidence) || '—'}</td>{/if}{#if tableColumns.includes('Source')}<td>{item.source ?? item.item_id}</td>{/if}{#if tableColumns.includes('Descriptors')}<td>{[...(item.target_descriptors ?? []), ...(item.image_descriptors ?? [])].join(', ') || '—'}</td>{/if}</tr>{/each}</tbody></table></div>{/if}
       {#if dataset && mode === 'gallery' && items.length}
         <div class="gallery-display" aria-label="Gallery display">
-          <button aria-pressed={!pixelTiles} class:active={!pixelTiles} onclick={() => pixelTiles = false}>Fit tiles</button>
-          <button aria-pressed={pixelTiles} class:active={pixelTiles} onclick={() => pixelTiles = true}>Original pixels</button>
-          <button onclick={() => { pixelTiles = true; tileScale = 1; }}>1:1</button>
-          {#if !pixelTiles}<label>Density <select bind:value={density}><option value="comfortable">Comfortable</option><option value="compact">Compact</option><option value="dense">Dense</option></select></label>{/if}
+          <button aria-pressed={!pixelTiles} class:active={!pixelTiles} onclick={() => preferences.pixel_tiles = false}>Fit tiles</button>
+          <button aria-pressed={pixelTiles} class:active={pixelTiles} onclick={() => { preferences.tile_scale = 1; preferences.pixel_tiles = true; }}>Original pixels</button>
+          {#if !pixelTiles}<label>Density <select bind:value={preferences.density}><option value="comfortable">Comfortable</option><option value="compact">Compact</option><option value="dense">Dense</option></select></label>{/if}
           {#if pixelTiles}
-            <label>Scale <input type="range" min="0.1" max="10" step="0.1" bind:value={tileScale} aria-valuetext={`${tileScale.toFixed(1)} times`} /></label>
+            <label>Scale <input type="range" min="0.1" max="10" step="0.1" bind:value={preferences.tile_scale} aria-valuetext={`${tileScale.toFixed(1)} times`} /></label>
             <output>{tileScale.toFixed(1)}×</output>
           {/if}
         </div>
@@ -1241,18 +1361,24 @@ onclick={(event) => {
           <button onclick={() => viewerOpen = true}>Open ROI viewer</button>
         </div>
         <div class="focus-preview">{#if detail?.preview_data_url || focused.image_url}
-          <img src={stringAt(detail, 'preview_data_url') ?? focused.image_url ?? ''} alt={`Focused ROI ${focused.item_id}`} />
+          <img class="roi-intensity" src={stringAt(detail, 'preview_data_url') ?? focused.image_url ?? ''} alt={`Focused ROI ${focused.item_id}`} />
+          <RasterScaleBar width={focused.width} height={focused.height} />
         {:else}<span>Preview unavailable</span>{/if}</div>
-        <WorkspaceTabs id="inspector" label="ROI inspector tabs" tabs={inspectorTabs} active={inspectorTab}
+        {#if preferences.show_evidence && modelEvidence.length}
+          <button class="evidence-peek" onclick={() => inspectorTab = 'Evidence'}>
+            {evidenceConflict ? '⚠ Prediction conflict' : 'Model evidence'} · {modelEvidence.length} {modelEvidence.length === 1 ? 'run' : 'runs'}
+          </button>
+        {/if}
+        <WorkspaceTabs id="inspector"  label="ROI inspector tabs" tabs={inspectorTabs} active={inspectorTab}
           onselect={(tab) => inspectorTab = tab} />
         <div role="tabpanel" class="inspector-tab-content" id="inspector-panel-curate" aria-labelledby="inspector-tab-curate" hidden={inspectorTab !== 'Curate'}>
           {#if dataset?.dataset_type === 'classification'}
             <section>{#if focused.label_status === 'candidate'}<p class="candidate-callout">Folder-import candidate. Choose its classification and use Accept / assign label before verification.</p>{/if}<label>Classification<input bind:value={annotation} list="dataset-labels" placeholder="Choose a dataset label" disabled={writeBlocked} /><datalist id="dataset-labels">{#each labels as label}<option value={String(label.name)}></option>{/each}</datalist></label><button class="primary" onclick={() => saveAnnotation()} disabled={busy || writeBlocked || !annotation.trim()}>Accept / assign label</button></section>
-            <section><div class="button-row"><button onclick={() => review('verified')} disabled={busy || writeBlocked || focused.label_status === 'candidate'}>Verify <kbd>V</kbd></button><button onclick={() => review('needs_review')} disabled={busy || writeBlocked}>Needs review <kbd>F</kbd></button><button onclick={() => setFlagged(!focused.flagged)} disabled={busy || writeBlocked}>{focused.flagged ? 'Clear flag' : 'Flag ROI'}</button><button onclick={() => undoAnnotation()} disabled={busy || writeBlocked || !focused.annotation_id}>Undo label</button></div><details><summary>Label shortcuts</summary><div class="shortcut-grid">{#each ['0','1','2','3','4','5','6','7','8','9'] as digit}<label><kbd>{digit}</kbd><select value={shortcutLabelIds[digit] ?? ''} onchange={(event) => setShortcut(digit, (event.currentTarget as HTMLSelectElement).value)}><option value="">Unassigned</option>{#each labels as label}<option value={String(label.label_id)}>{String(label.name)}</option>{/each}</select></label>{/each}</div></details></section>
+            <section><div class="button-row"><button onclick={() => review('verified')} disabled={busy || writeBlocked || focused.label_status === 'candidate'}>Verify {#if preferences.shortcuts.verify}<kbd>{preferences.shortcuts.verify.toUpperCase()}</kbd>{/if}</button><button onclick={() => review('needs_review')} disabled={busy || writeBlocked}>Needs review {#if preferences.shortcuts.review}<kbd>{preferences.shortcuts.review.toUpperCase()}</kbd>{/if}</button><button onclick={() => setFlagged(!focused.flagged)} disabled={busy || writeBlocked}>{focused.flagged ? 'Clear flag' : 'Flag ROI'}</button><button onclick={() => undoAnnotation()} disabled={busy || writeBlocked || !focused.annotation_id}>Undo label</button></div></section>
             <section><h2>Descriptors</h2><p class="chip-row">{#each [...(focused.target_descriptors ?? []), ...(focused.image_descriptors ?? [])] as tag}<span class="tag">{tag}</span>{:else}<span class="muted">No descriptors</span>{/each}</p><label>Target descriptor<input bind:value={targetDescriptor} list="target-descriptor-suggestions" placeholder="e.g. damaged" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('target'); } }} /></label><label>Image descriptor<input bind:value={imageDescriptor} list="image-descriptor-suggestions" placeholder="e.g. blurry" disabled={writeBlocked} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); assignDescriptor('image'); } }} /></label><datalist id="target-descriptor-suggestions">{#each descriptorSuggestions('target') as suggestion}<option value={suggestion}></option>{/each}</datalist><datalist id="image-descriptor-suggestions">{#each descriptorSuggestions('image') as suggestion}<option value={suggestion}></option>{/each}</datalist></section>
           {/if}
           <section class="inspector-identity">
-            <label>Actor<input bind:value={annotator} placeholder="Your name" disabled={writeBlocked && dataset?.can_edit_mask !== true} /></label>
+
             <div class="button-row">
               {#if dataset?.dataset_type === 'mask_refinement'}<button onclick={openMaskWorkspace} disabled={busy}>{dataset.can_edit_mask ? 'Edit truth mask' : 'View masks'}</button>{/if}
               {#if dataset?.can_revise_geometry}<button onclick={openGeometry} disabled={busy || detail?.item_id !== focusedId}>Revise bounding box</button>{/if}
@@ -1260,7 +1386,22 @@ onclick={(event) => {
           </section>
         </div>
         <div role="tabpanel" class="inspector-tab-content" id="inspector-panel-evidence" aria-labelledby="inspector-tab-evidence" hidden={inspectorTab !== 'Evidence'}>
-          <section><h2>Model evidence</h2>{#each modelEvidence as evidence (String(evidence.evidence_id))}<div class="evidence-row"><strong>{String(evidence.prediction_name ?? 'No prediction')}</strong>{#if typeof evidence.prediction_confidence === 'number'}<span>{Math.round(evidence.prediction_confidence * 100)}%</span>{/if}<small>{String(evidence.model_name ?? 'Unknown model')} · {String(evidence.run_status ?? 'unknown status')}</small><details><summary>Model provenance</summary><dl><dt>Artifact</dt><dd>{String(evidence.model_artifact_id ?? 'Unknown')}</dd><dt>Recorded</dt><dd>{String(evidence.created_at ?? 'Unknown')}</dd></dl></details></div>{:else}<p class="muted">No model evidence.</p>{/each}</section>
+          <section><h2>Model evidence</h2>
+            {#if !preferences.show_evidence}<p class="muted">Evidence display is off in Preferences.</p>
+            {:else}
+              {#if evidenceConflict}<p class="evidence-conflict">Completed runs predict different labels.</p>{/if}
+              {#each modelEvidence as evidence (String(evidence.evidence_id))}
+                <div class="evidence-row">
+                  <strong>{String(evidence.prediction_name ?? 'No prediction')}</strong>
+                  <span>{typeof evidence.prediction_confidence === 'number' ? `${Math.round(evidence.prediction_confidence * 100)}%` : '—'}</span>
+                  <small>{String(evidence.model_name ?? evidence.model_artifact_id ?? 'Unknown model')} · {String(evidence.run_status ?? 'Unknown status')}</small>
+                  {#if typeof evidence.prototype_similarity === 'number'}<small>Prototype similarity {evidence.prototype_similarity.toFixed(3)}</small>{/if}
+                  {#if typeof evidence.nearest_neighbor_similarity === 'number'}<small>Nearest-neighbor similarity {evidence.nearest_neighbor_similarity.toFixed(3)}</small>{/if}
+                  <details><summary>Run provenance</summary><dl><dt>Artifact</dt><dd>{String(evidence.model_artifact_id ?? 'Unknown')}</dd><dt>Recorded</dt><dd>{String(evidence.created_at ?? 'Unknown')}</dd></dl></details>
+                </div>
+              {:else}<p class="muted">No model evidence for this ROI and model scope.</p>{/each}
+            {/if}
+          </section>
           <section><h2>Provenance</h2><dl><dt>Source</dt><dd>{focused.source ?? 'Unknown'}</dd><dt>Label</dt><dd>{focused.label_status ?? 'None'}</dd><dt>Review</dt><dd>{focused.review ?? 'Unreviewed'}</dd></dl></section>
         </div>
         <div role="tabpanel" class="inspector-tab-content" id="inspector-panel-history" aria-labelledby="inspector-tab-history" hidden={inspectorTab !== 'History'}>
@@ -1280,7 +1421,7 @@ onclick={(event) => {
   <footer><span role="status">{busy ? 'Working…' : notice}</span><span>{dataset ? (dataset.lifecycle === 'frozen' ? 'Frozen SQLite dataset' : 'SQLite working copy') : 'No file open'}</span></footer>
 </main>
 
-<RoiViewer open={viewerOpen} imageUrl={intrinsicImage ?? focused?.image_url ?? null} intrinsic={!!intrinsicImage} title={focused?.label ?? focused?.item_id ?? 'ROI'} position={Math.max(1, displayedItems.findIndex((item) => item.item_id === focusedId) + 1)} total={itemTotal} onclose={() => viewerOpen = false} onprevious={() => viewerStep(-1)} onnext={() => viewerStep(1)} />
+<RoiViewer width={focused?.width} height={focused?.height} open={viewerOpen} imageUrl={intrinsicImage ?? focused?.image_url ?? null} intrinsic={!!intrinsicImage} title={focused?.label ?? focused?.item_id ?? 'ROI'} position={Math.max(1, displayedItems.findIndex((item) => item.item_id === focusedId) + 1)} total={itemTotal} onclose={() => viewerOpen = false} onprevious={() => viewerStep(-1)} onnext={() => viewerStep(1)} />
 
 {#if projectOpen}<div class="modal-backdrop"><div class="modal project-modal" role="dialog" aria-modal="true" aria-labelledby="project-title" use:dialogFocus={() => projectOpen = false}><header><h1 id="project-title">{projectMode === 'create' ? 'Create project' : 'Open project'}</h1><button onclick={() => projectOpen = false} aria-label="Dismiss dialog">×</button></header>{#if projectMode === 'create'}<div class="form-fields"><label>Name<input bind:value={projectName} placeholder="Gulf of Alaska 2026" /></label><label>Shortname<input bind:value={projectShortname} placeholder="goa-2026" /></label><label>Description<textarea bind:value={projectDescription} placeholder="Self-contained curation workspace"></textarea></label></div><p>Select an empty directory for the project workspace.</p>{:else}<p>Select an existing Pelagic Registry project directory.</p>{/if}<footer><button onclick={() => projectOpen = false}>Cancel</button><button class="primary" onclick={() => manageProject(projectMode)} disabled={busy || (projectMode === 'create' && (!projectName.trim() || !projectShortname.trim()))}>{projectMode === 'create' ? 'Choose workspace' : 'Choose project'}</button></footer></div></div>{/if}
 {#if lifecycleAction}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="lifecycle-title" use:dialogFocus={() => lifecycleAction = null}><header><h1 id="lifecycle-title">{lifecycleAction === 'fork' ? 'Fork working copy' : 'Create training release'}</h1><button onclick={() => lifecycleAction = null} aria-label="Dismiss dialog">×</button></header><p>{lifecycleAction === 'fork' ? 'Create a new editable revision from this frozen dataset. The source remains unchanged.' : 'Create a separate frozen training artifact from the current dataset. The working dataset remains open and unchanged.'}</p><label class="lifecycle-reason">Reason<input bind:value={lifecycleReason} placeholder={lifecycleAction === 'fork' ? 'Correct labels after review' : 'Training set release note'} /></label><footer><button onclick={() => lifecycleAction = null}>Cancel</button><button class="primary" onclick={performLifecycleAction} disabled={busy}>Choose destination</button></footer></div></div>{/if}
@@ -1341,4 +1482,59 @@ onclick={(event) => {
     </div>
     <footer><button onclick={() => geometryDraft = null}>Cancel</button><button class="primary" onclick={saveGeometry} disabled={busy || !geometryReason.trim() || geometryDraft.some((value) => value === undefined) || (cropEnabled && cropDraft.some((value) => value === undefined))}>Create revised ROI</button></footer>
   </div></div>
+{/if}
+
+{#if profileOpen}
+  <div class="modal-backdrop">
+    <div class="modal profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title" use:dialogFocus={() => { if (activeProfileId) profileOpen = false; }}>
+      <header><h1 id="profile-title">Choose a curator profile</h1>{#if activeProfileId}<button onclick={() => profileOpen = false} aria-label="Close profile chooser">×</button>{/if}</header>
+      {#if profiles.length}
+        <form class="settings-grid" onsubmit={(event) => { event.preventDefault(); selectProfile(chosenProfileId); }}>
+          <label>Existing profile<select bind:value={chosenProfileId}><option value="">Choose profile</option>{#each profiles as profile (profile.id)}<option value={profile.id}>{profile.name}</option>{/each}</select></label>
+          <button class="primary" type="submit" disabled={!chosenProfileId}>Continue</button>
+        </form>
+      {/if}
+      <form class="settings-grid" onsubmit={(event) => { event.preventDefault(); createProfile(); }}>
+        <label>New profile name<input bind:value={profileName} maxlength="80" autocomplete="off" /></label>
+        <button type="submit" disabled={!profileName.trim()}>Create profile</button>
+      </form>
+      {#if profileError}<p class="warning-text" role="alert">{profileError}</p>{/if}
+    </div>
+  </div>
+{/if}
+
+{#if settingsOpen && !profileOpen}
+  <div class="modal-backdrop">
+    <div class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" use:dialogFocus={() => settingsOpen = null}>
+      <header><h1 id="settings-title">{settingsOpen === 'display' ? 'Preferences' : 'Keyboard shortcuts'}</h1><button onclick={() => settingsOpen = null} aria-label="Close preferences">×</button></header>
+      <WorkspaceTabs id="settings" label="Preferences tabs" tabs={['Display', 'Shortcuts']} active={settingsOpen === 'display' ? 'Display' : 'Shortcuts'}
+        onselect={(tab) => settingsOpen = tab === 'Display' ? 'display' : 'shortcuts'} />
+      {#if settingsOpen === 'display'}
+        <div id="settings-panel-display" role="tabpanel" aria-labelledby="settings-tab-display">
+          <div class="settings-profile"><strong>{activeProfile?.name}</strong><button onclick={() => { settingsOpen = null; profileOpen = true; }}>Switch profile</button></div>
+          <div class="settings-grid">
+            <label>Theme<select aria-label="Theme" bind:value={preferences.theme}><option value="dark">Dark</option><option value="light">Light</option></select></label>
+            <label>Gallery density<select aria-label="Gallery density" bind:value={preferences.density}><option value="comfortable">Comfortable</option><option value="compact">Compact</option><option value="dense">Dense</option></select></label>
+            <label>Text size<select aria-label="Text size" bind:value={preferences.text_scale}><option value={0.9}>Small</option><option value={1}>Standard</option><option value={1.15}>Large</option><option value={1.3}>Extra large</option></select></label>
+            <label>Padding scale<select aria-label="Padding scale" bind:value={preferences.padding_scale}><option value={0.75}>Compact</option><option value={1}>Standard</option><option value={1.25}>Roomy</option></select></label>
+          </div>
+          <div class="settings-checks">
+            <label><input type="checkbox" bind:checked={preferences.invert} /> Invert ROI imagery</label>
+            <label><input type="checkbox" bind:checked={preferences.show_evidence} onchange={() => { if (datasetPath) void loadItems(true, false).catch((reason) => settingsError = errorMessage(reason)); }} /> Show model evidence</label>
+          </div>
+          <div class="button-row">
+            <button onclick={() => portablePreferences('import')}>Import preferences</button>
+            <button onclick={() => portablePreferences('export')}>Export preferences</button>
+          </div>
+        </div>
+      {:else}
+        <div id="settings-panel-shortcuts" role="tabpanel" aria-labelledby="settings-tab-shortcuts">
+          <ShortcutSettings settings={preferences} labels={labels.map((label) => String(label.name))}
+            onchange={(settings) => preferences = settings} />
+        </div>
+      {/if}
+      {#if settingsError}<p class="warning-text" role="alert">{settingsError}</p>{/if}
+      {#if settingsNotice}<p role="status">{settingsNotice}</p>{/if}
+    </div>
+  </div>
 {/if}

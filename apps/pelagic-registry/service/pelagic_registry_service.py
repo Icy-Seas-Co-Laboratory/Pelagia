@@ -1064,6 +1064,7 @@ def _collection_filter(
 
 
 def browse_items(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_evidence import evidence_rows, summarize
     from registry_flags import flag_states
     from registry_views import query_items
 
@@ -1076,13 +1077,16 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
         connection.execute("BEGIN")
         info = _assert_dataset_readable(connection)
         where, collection_values = _collection_filter(connection, params)
+        filters = _requested_filters(params)
+        model_run = filters.get("model_run")
+        include_evidence = params.get("include_evidence") is True
         page_ids = None
         page_total = None
         query_offset = offset
         if "filters" in params or params.get("sort"):
             page = query_items(
                 connection,
-                filters=_requested_filters(params),
+                filters=filters,
                 sort=str(params.get("sort", "updated_desc")),
                 limit=limit,
                 offset=offset,
@@ -1112,6 +1116,14 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
                     offset=offset,
                     total=page_total,
                 )
+            if include_evidence:
+                evidence = evidence_rows(
+                    connection, [row["item_id"] for row in result["items"]], model_run
+                )
+                for row in result["items"]:
+                    row["evidence_summary"] = summarize(
+                        evidence.get(row["item_id"], [])
+                    )
             return result
         values: list[Any] = [info["dataset_id"], *collection_values]
         if query:
@@ -1143,6 +1155,7 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
             rows = [by_id[item_id] for item_id in page_ids]
         ids = [row["item_id"] for row in rows]
         flags = flag_states(connection, ids)
+        evidence = evidence_rows(connection, ids, model_run) if include_evidence else {}
         frozen: set[str] = set()
         if ids and params.get("selection_token"):
             slots = ",".join("?" for _ in ids)
@@ -1162,6 +1175,9 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
                 **_item_row(row),
                 "flagged": flags.get(row["item_id"], False),
                 "frozen": row["item_id"] in frozen,
+                "evidence_summary": summarize(evidence.get(row["item_id"], []))
+                if include_evidence
+                else None,
             }
             for row in rows
         ],
@@ -1238,21 +1254,24 @@ def _mask_item_detail(connection: sqlite3.Connection, item_id: str) -> dict[str,
 def _item_model_evidence(
     connection: sqlite3.Connection, item_id: str
 ) -> list[dict[str, Any]]:
-    rows = connection.execute(
-        """
-        SELECT evidence.evidence_id,evidence.inference_run_id,evidence.created_at,
-               label.name AS prediction_name,evidence.prediction_confidence,
-               run.name AS model_name,run.model_artifact_id,run.model_run_id,
-               run.model_artifact_fingerprint_sha256,run.status AS run_status,
-               evidence.logits_array_id,evidence.embedding_array_id,evidence.output_array_id
-        FROM inference_runs run JOIN model_evidence evidence ON evidence.inference_run_id=run.inference_run_id
-        LEFT JOIN annotation_labels label ON label.label_id=evidence.predicted_label_id
-        WHERE evidence.item_id=?
-        ORDER BY evidence.created_at DESC,evidence.evidence_id DESC LIMIT 24
-    """,
-        (item_id,),
-    ).fetchall()
-    return [dict(row) for row in rows]
+    from registry_evidence import evidence_rows
+
+    return evidence_rows(connection, [item_id]).get(item_id, [])
+
+
+def list_evidence_runs(params: dict[str, Any]) -> dict[str, Any]:
+    with closing(_connection(_path(params["path"]))) as connection:
+        return {
+            "runs": [
+                dict(row)
+                for row in connection.execute("""
+                SELECT inference_run_id,name,model_artifact_id,created_at,status
+                FROM inference_runs r WHERE EXISTS (
+                    SELECT 1 FROM model_evidence e WHERE e.inference_run_id=r.inference_run_id
+                ) ORDER BY created_at DESC,inference_run_id
+            """)
+            ]
+        }
 
 
 def _geometry_state(connection: sqlite3.Connection, item_id: str) -> dict[str, Any]:
@@ -2233,7 +2252,23 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     return result
 
 
+def import_preferences(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_preferences import read_preferences
+
+    return read_preferences(_path(params["path"]))
+
+
+def export_preferences(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_preferences import write_preferences
+
+    destination = _path(params["destination"])
+    write_preferences(destination, params["settings"])
+    return {"path": str(destination)}
+
+
 METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "import_preferences": import_preferences,
+    "export_preferences": export_preferences,
     "create_project": create_project,
     "open_project": open_project,
     "create_dataset": create_dataset,
@@ -2251,6 +2286,7 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "transfer_items": transfer_items,
     "pending_transfers": pending_transfers,
     "browse_items": browse_items,
+    "list_evidence_runs": list_evidence_runs,
     "item_detail": item_detail,
     "item_preview": item_preview,
     "mask_workspace": mask_workspace,
