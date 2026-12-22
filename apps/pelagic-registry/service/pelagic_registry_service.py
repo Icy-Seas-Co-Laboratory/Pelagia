@@ -1553,7 +1553,7 @@ def review_classification(params: dict[str, Any]) -> dict[str, Any]:
     connection = _connection(path, writable=True)
     try:
         _assert_expected_fingerprint(connection, params)
-        if params.get("selection_token"):
+        if params.get("selection_token") or "item_ids" in params:
             selected = _selected_item_ids(params, connection)
             slots = ",".join("?" for _ in selected)
             annotation_ids = [

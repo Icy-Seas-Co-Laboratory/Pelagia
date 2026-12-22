@@ -41,7 +41,7 @@ def specimen(index):
     return image.filter(ImageFilter.GaussianBlur(0.3 + index % 4 * 0.15))
 
 
-def build_fixture(path):
+def build_fixture(path, count=10):
     with closing(sqlite3.connect(path)) as connection, connection:
         initialize_database(
             connection,
@@ -54,8 +54,8 @@ def build_fixture(path):
             dataset.add_classification_label(index, name)
             for index, name in enumerate(("copepod", "detritus"))
         ]
-        for index in range(10):
-            image = specimen(index)
+        for index in range(count):
+            image = specimen(index % 10) if index % 13 else specimen(0).resize((28, 184))
             output = io.BytesIO()
             image.save(output, format="PNG")
             filename = f"station-03-roi-{index:03d}.png"
@@ -114,3 +114,5 @@ if __name__ == "__main__":
         )
     if len(sys.argv) > 3:
         build_mask_fixture(sys.argv[3])
+    if len(sys.argv) > 4:
+        build_fixture(sys.argv[4], count=650)
