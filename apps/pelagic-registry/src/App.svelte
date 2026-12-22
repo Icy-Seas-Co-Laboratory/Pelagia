@@ -74,6 +74,25 @@
   let transferDestinationId = $state('');
   let transferMode = $state<'copy' | 'move'>('copy');
   let collectionEventId = $state('');
+  let compareOpen = $state(false);
+  let comparePath = $state('');
+  let compareFilter = $state('all');
+  let compareCollectionId = $state('');
+  let compareCollections = $state<JsonRecord[]>([]);
+  let destinationCollections = $state<JsonRecord[]>([]);
+  let transferSide = $state<'a' | 'b'>('b');
+  let transferDraft = $state<JsonRecord | null>(null);
+  let pendingMoves = $state<JsonRecord[]>([]);
+  const transferSourceCollection = $derived(transferSide === 'a' ? collectionId : compareCollectionId);
+  let compareRows = $state<JsonRecord[]>([]);
+  let compareTotal = $state(0);
+  let compareOffset = $state(0);
+  let compareSelection = $state(new Set<string>());
+  let comparisonDetail = $state<JsonRecord | null>(null);
+  let comparisonDetailOpen = $state(false);
+  let transferPreview = $state<JsonRecord | null>(null);
+  let transferDestinationPath = $state('');
+  let transferDestinationCollectionId = $state('');
   let metadataDetails = $state<Record<string, string>>({});
   let lifecycleAction = $state<'fork' | 'release' | null>(null);
   let lifecycleReason = $state('');
@@ -92,6 +111,7 @@
   const canRelease = $derived(dataset?.can_release === true);
   const projectDatasets = $derived(Array.isArray(project?.datasets) ? project.datasets as JsonRecord[] : []);
   const coreNodes = $derived(Array.isArray((coreVocabulary?.taxonomy as JsonRecord | undefined)?.nodes) ? ((coreVocabulary?.taxonomy as JsonRecord).nodes as JsonRecord[]) : []);
+  const sourceCollections = $derived(collections.filter((entry) => !entry.archived));
   const modelEvidence = $derived(Array.isArray(detail?.model_evidence) ? detail.model_evidence as JsonRecord[] : []);
 
   $effect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('pelagic-registry.theme', theme); });
@@ -343,6 +363,117 @@
     try { await loadDataset(path); } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
+  async function pickComparisonDataset(): Promise<void> {
+    busy = true; error = null;
+    try { const picked = await invoke<JsonRecord>('pick_dataset_file'); const path = String(picked?.path ?? ''); if (!path) return; await selectComparisonPath(path); }
+    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function selectComparisonPath(path: string): Promise<void> {
+    comparePath = path;
+    compareCollectionId = '';
+    try {
+      const result = await call('list_collections', { path });
+      if (comparePath !== path) return;
+      compareCollections = Array.isArray(result.collections) ? result.collections as JsonRecord[] : [];
+      await loadComparison(true);
+    } catch (reason) { error = errorMessage(reason); }
+  }
+
+  async function loadComparison(reset: boolean): Promise<void> {
+    if (!projectPath || !datasetPath || !comparePath) return;
+    const offset = reset ? 0 : compareOffset;
+    try {
+      const result = await call('compare', { project_path: projectPath, path: datasetPath, source_path: comparePath, filter: compareFilter, limit: 200, offset, a_collection_id: collectionId, b_collection_id: compareCollectionId || null });
+      const rows = Array.isArray(result.items) ? result.items as JsonRecord[] : [];
+      compareRows = reset ? rows : [...compareRows, ...rows];
+      compareOffset = offset + rows.length;
+      compareTotal = typeof result.total === 'number' ? result.total : compareRows.length;
+      if (reset) { compareSelection = new Set(); transferPreview = null; transferDraft = null; }
+    } catch (reason) { error = errorMessage(reason); }
+  }
+
+  function comparisonItemId(row: JsonRecord, side: 'a' | 'b'): string {
+    if (side === 'a') return String(row.a_item_id ?? '');
+    if (row.b_item_id) return String(row.b_item_id);
+    return Array.isArray(row.b_item_ids) && row.b_item_ids.length === 1 ? String(row.b_item_ids[0]) : '';
+  }
+
+  async function showComparisonDetail(row: JsonRecord): Promise<void> {
+    if (!projectPath || !datasetPath || !comparePath) return;
+    const aItemId = comparisonItemId(row, 'a');
+    const bItemId = comparisonItemId(row, 'b');
+    if (!aItemId || !bItemId) { comparisonDetail = row; comparisonDetailOpen = true; return; }
+    busy = true; error = null;
+    try { comparisonDetail = await call('comparison_detail', { project_path: projectPath, path: datasetPath, source_path: comparePath, a_item_id: aItemId, b_item_id: bItemId, a_collection_id: collectionId, b_collection_id: compareCollectionId || null }); comparisonDetailOpen = true; }
+    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  function comparisonRowId(row: JsonRecord): string {
+    return `${String(row.a_item_id ?? '')}:${String(row.b_item_id ?? '')}`;
+  }
+
+  function resetTransferPreview(): void { transferPreview = null; transferDraft = null; }
+
+  function toggleComparison(row: JsonRecord): void {
+    const id = comparisonRowId(row);
+    const next = new Set(compareSelection);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    compareSelection = next;
+    resetTransferPreview();
+  }
+
+  async function chooseTransferDestination(): Promise<void> {
+    resetTransferPreview();
+    transferDestinationCollectionId = '';
+    destinationCollections = [];
+    pendingMoves = [];
+    if (!transferDestinationPath) return;
+    try {
+      const result = await call('list_collections', { path: transferDestinationPath });
+      destinationCollections = Array.isArray(result.collections) ? result.collections as JsonRecord[] : [];
+      const pending = await call('pending_transfers', { path: transferDestinationPath });
+      pendingMoves = Array.isArray(pending.transfers) ? pending.transfers as JsonRecord[] : [];
+    } catch (reason) { error = errorMessage(reason); }
+  }
+
+  async function previewComparisonTransfer(): Promise<void> {
+    const items = [...new Set(compareRows.filter((row) => compareSelection.has(comparisonRowId(row))).map((row) => comparisonItemId(row, transferSide)).filter(Boolean))];
+    const source = transferSide === 'a' ? datasetPath : comparePath;
+    if (!source || !transferDestinationPath || !items.length) return;
+    const mode = transferMode === 'move' && transferSourceCollection ? 'move' : 'copy';
+    const draft = { source_path: source, destination_path: transferDestinationPath, item_ids: items, mode, source_collection_id: transferSourceCollection || null, destination_collection_id: transferDestinationCollectionId || null, actor: annotator.trim() || 'local curator' };
+    busy = true; error = null;
+    try {
+      transferPreview = await call('preview_transfer', draft);
+      transferDraft = { ...draft, transfer_id: transferPreview.transfer_id, expected_source_fingerprint: transferPreview.source_fingerprint, expected_destination_fingerprint: transferPreview.destination_fingerprint };
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function executeComparisonTransfer(): Promise<void> {
+    if (!transferDraft || transferPreview?.safe !== true) return;
+    busy = true; error = null;
+    try {
+      const result = await call('transfer_items', transferDraft);
+      const count = result.item_id_map && typeof result.item_id_map === 'object' ? Object.keys(result.item_id_map).length : 0;
+      notice = `Transferred ${count} ROI${count === 1 ? '' : 's'}.`;
+      resetTransferPreview();
+      await loadComparison(true);
+      await refresh();
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function resumeCollectionMove(move: JsonRecord): Promise<void> {
+    busy = true; error = null;
+    try {
+      await call('transfer_items', { ...move, actor: annotator.trim() || 'local curator' });
+      notice = 'Completed the pending collection move.';
+      await chooseTransferDestination();
+      await loadComparison(true);
+      await refresh();
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
   function thumbnail(node: HTMLElement, itemId: string): { destroy(): void } {
     const observer = new IntersectionObserver(async ([entry]) => {
       if (!entry?.isIntersecting || !datasetPath || thumbnailLoading.has(itemId) || items.find((item) => item.item_id === itemId)?.image_url) return;
@@ -575,6 +706,7 @@
       <button onclick={previewFolderImport} disabled={busy}>Import folder</button>
       <button onclick={previewImageImport} disabled={busy}>Import images</button>
       <button onclick={openDataset} disabled={busy}>Open dataset</button>
+      <button onclick={() => { compareOpen = true; compareRows = []; comparePath = ''; }} disabled={busy || !dataset || !projectPath}>Compare datasets</button>
       {#if canFork}<button onclick={() => lifecycleAction = 'fork'} disabled={busy}>Fork working copy</button>{/if}
       {#if canRelease}<button onclick={() => lifecycleAction = 'release'} disabled={busy}>Create training release</button>{/if}
       <button onclick={exportDataset} disabled={busy || !dataset}>Export SQLite</button>
@@ -621,6 +753,8 @@
 {#if lifecycleAction}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="lifecycle-title"><header><h1 id="lifecycle-title">{lifecycleAction === 'fork' ? 'Fork working copy' : 'Create training release'}</h1><button onclick={() => lifecycleAction = null}>×</button></header><p>{lifecycleAction === 'fork' ? 'Create a new editable revision from this frozen dataset. The source remains unchanged.' : 'Create a separate frozen training artifact from the current dataset. The working dataset remains open and unchanged.'}</p><label class="lifecycle-reason">Reason<input bind:value={lifecycleReason} placeholder={lifecycleAction === 'fork' ? 'Correct labels after review' : 'Training set release note'} /></label><footer><button onclick={() => lifecycleAction = null}>Cancel</button><button class="primary" onclick={performLifecycleAction} disabled={busy}>Choose destination</button></footer></div></div>{/if}
 {#if collectionOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="collection-title"><header><h1 id="collection-title">{collectionId ? 'Edit collection' : 'New collection'}</h1><button onclick={() => collectionOpen = false}>×</button></header><div class="form-fields"><label>Name<input bind:value={collectionName} /></label><label>Collection metadata JSON<textarea bind:value={collectionMetadata} placeholder="Optional JSON metadata"></textarea></label></div><footer><button onclick={() => collectionOpen = false}>Cancel</button><button class="primary" onclick={saveCollection} disabled={busy || !collectionName.trim()}>Save collection</button></footer></div></div>{/if}
 {#if transferOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="transfer-title"><header><h1 id="transfer-title">Transfer collection members</h1><button onclick={() => transferOpen = false}>×</button></header><div class="form-fields"><label>Destination collection<select bind:value={transferDestinationId}>{#each collections.filter((entry) => String(entry.collection_id) !== collectionId && !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><label>Operation<select bind:value={transferMode}><option value="copy">Copy membership</option><option value="move">Move membership</option></select></label></div><footer><button onclick={() => transferOpen = false}>Cancel</button><button class="primary" onclick={transferMembers} disabled={busy || !transferDestinationId}>Transfer selected</button></footer></div></div>{/if}
+{#if compareOpen}<div class="modal-backdrop"><div class="modal comparison-modal" role="dialog" aria-modal="true" aria-labelledby="compare-title"><header><h1 id="compare-title">Compare datasets</h1><button onclick={() => compareOpen = false}>×</button></header><div class="form-fields"><div class="button-row"><button onclick={pickComparisonDataset}>Choose comparison dataset</button>{#each projectDatasets.filter((entry) => String(entry.path) !== datasetPath) as entry}<button onclick={() => { selectComparisonPath(String(entry.path)); }}>{String(entry.name ?? entry.dataset_id)}</button>{/each}</div>{#if comparePath}<label>Scope<select aria-label="Comparison scope" bind:value={compareFilter} onchange={() => loadComparison(true)}><option value="all">All records</option><option value="a_only">Only in current dataset</option><option value="b_only">Only in comparison dataset</option><option value="shared">Shared records</option><option value="conflicts">Conflicts</option></select></label><label>Comparison collection<select bind:value={compareCollectionId} onchange={() => loadComparison(true)}><option value="">All ROIs</option>{#each compareCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><p class="muted">Matching basis and field differences are shown per row. No comparison result changes either dataset.</p><div class="comparison-list">{#each compareRows as row (comparisonRowId(row))}<div class="comparison-row"><input type="checkbox" aria-label="Select comparison record" disabled={!comparisonItemId(row, transferSide)} checked={compareSelection.has(comparisonRowId(row))} onchange={() => toggleComparison(row)} /><button onclick={() => showComparisonDetail(row)}><strong>{String(row.match_reason ?? 'Unmatched').replaceAll('_', ' ')}</strong><span>{String(row.summary ?? row.status ?? row.a_item_id ?? '')}</span></button><small>{row.differences && typeof row.differences === 'object' ? Object.keys(row.differences).join(', ') : ''}</small></div>{:else}<p class="muted">No records in this comparison scope.</p>{/each}</div>{#if compareOffset < compareTotal}<button onclick={() => loadComparison(false)} disabled={busy}>Load more comparisons</button>{/if}<details open={compareSelection.size > 0}><summary>Transfer selected comparison records</summary><label>Source side<select bind:value={transferSide} onchange={() => { compareSelection = new Set(); resetTransferPreview(); }}><option value="a">Current dataset</option><option value="b">Comparison dataset</option></select></label><label>Destination dataset<select bind:value={transferDestinationPath} onchange={chooseTransferDestination}><option value="">Choose destination</option><option value={datasetPath ?? ''}>Current dataset</option>{#each projectDatasets as entry}<option value={String(entry.path)}>{String(entry.name ?? entry.dataset_id)}</option>{/each}</select></label>{#each pendingMoves as move (String(move.transfer_id))}<button onclick={() => resumeCollectionMove(move)} disabled={busy}>Resume pending move ({Array.isArray(move.item_ids) ? move.item_ids.length : 0} ROIs)</button>{/each}<label>Mode<select bind:value={transferMode} onchange={resetTransferPreview}><option value="copy">Copy</option>{#if transferSourceCollection}<option value="move">Move collection membership across files</option>{/if}</select></label><label>Destination collection<select bind:value={transferDestinationCollectionId} onchange={resetTransferPreview}><option value="">All ROIs</option>{#each destinationCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><button onclick={previewComparisonTransfer} disabled={busy || !transferDestinationPath}>Preview transfer</button>{#if transferPreview}<p class:warning-text={!transferPreview.safe}>{transferPreview.safe ? 'Transfer preview is safe.' : 'Transfer preview has conflicts.'}</p><pre>{JSON.stringify(transferPreview.conflicts ?? transferPreview, null, 2)}</pre><button class="primary" onclick={executeComparisonTransfer} disabled={busy || !transferPreview.safe}>Execute previewed transfer</button>{/if}</details>{/if}</div><footer><button onclick={() => compareOpen = false}>Close</button></footer></div></div>{/if}
+{#if comparisonDetailOpen && comparisonDetail}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="comparison-detail-title"><header><h1 id="comparison-detail-title">Comparison detail</h1><button onclick={() => comparisonDetailOpen = false}>×</button></header><pre>{JSON.stringify(comparisonDetail, null, 2)}</pre><footer><button onclick={() => comparisonDetailOpen = false}>Close</button></footer></div></div>{/if}
 {#if folderImportOpen && folderImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-import-title"><header><h1 id="folder-import-title">Import folder preview</h1><button onclick={() => folderImportOpen = false}>×</button></header><div class="form-fields"><label>Dataset name<input bind:value={folderImportName} /></label><p>{Number(folderImport.image_count ?? 0).toLocaleString()} images found. Mode {String(folderImport.mode ?? 'auto')}.</p><label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label>{#if Array.isArray(folderImport.classes) && folderImport.classes.length}<p>Classes {folderImport.classes.map(String).join(', ')}</p>{/if}{#if Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length}<p class="warning-text">{folderImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}{#if Array.isArray(folderImport.errors) && folderImport.errors.length}<pre>{folderImport.errors.map(String).join('\n')}</pre>{/if}</div><footer><button onclick={() => folderImportOpen = false}>Cancel</button><button class="primary" onclick={importFolder} disabled={busy || (Array.isArray(folderImport.errors) && folderImport.errors.length > 0) || (folderDuplicatePolicy === 'error' && Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length > 0)}>Create managed dataset</button></footer></div></div>{/if}
 {#if imageImportOpen && imageImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="image-import-title"><header><h1 id="image-import-title">Import images preview</h1><button onclick={() => imageImportOpen = false}>×</button></header><div class="form-fields"><label>Dataset name<input bind:value={imageImportName} /></label><p>{Number(imageImport.image_count ?? 0).toLocaleString()} images found.</p>{#if Array.isArray(imageImport.duplicate_groups) && imageImport.duplicate_groups.length}<p class="warning-text">{imageImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}<label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label></div><footer><button onclick={() => imageImportOpen = false}>Cancel</button><button class="primary" onclick={importImages} disabled={busy}>Create managed dataset</button></footer></div></div>{/if}
 {#if metadataOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="metadata-title"><header><h1 id="metadata-title">Dataset metadata</h1><button onclick={() => metadataOpen = false}>×</button></header><div class="form-fields"><label>Name<input bind:value={metadataName} disabled={writeBlocked} /></label><label>Title<input bind:value={metadataTitle} disabled={writeBlocked} /></label><label>Description<textarea bind:value={metadataDescription} disabled={writeBlocked}></textarea></label><label>Version<input bind:value={metadataVersion} disabled={writeBlocked} /></label><details><summary>Scientific and curation context</summary>{#each ['contributors','license','citation','source','acquisition','instrument','calibration','imaging','curation'] as key}<label>{key}<textarea value={metadataDetails[key] ?? ''} oninput={(event) => metadataDetails = { ...metadataDetails, [key]: (event.currentTarget as HTMLTextAreaElement).value }} disabled={writeBlocked}></textarea></label>{/each}</details><details><summary>Raw source documents and event history</summary><pre>{metadataDocumentsText}</pre></details></div><footer><button onclick={attachMetadataDocument} disabled={busy || writeBlocked}>Attach document</button><button onclick={() => metadataOpen = false}>Cancel</button><button class="primary" onclick={saveMetadata} disabled={busy || writeBlocked}>Save metadata</button></footer></div></div>{/if}

@@ -122,7 +122,7 @@ fn validate_paths(state: &RegistryState, params: &Value) -> Result<(), String> {
     let params = params.as_object().ok_or("Registry request params must be an object.")?;
     // Service methods accept only these top-level location fields. Do not walk
     // arbitrary metadata, where strings named `path` are scientific metadata.
-    for key in ["path", "destination", "project_path", "source_path"] {
+    for key in ["path", "destination", "project_path", "source_path", "destination_path"] {
         if let Some(value) = params.get(key) {
             let candidate = value.as_str().ok_or_else(|| format!("{key} must be a string path."))?;
             if !state.permits(Path::new(candidate))? {

@@ -86,6 +86,14 @@ Exercise calibrated and uncalibrated images, malformed sidecars, and duplicates.
 
 ## 3. Compare datasets and transfer ROIs
 
+**Implemented for native same-task transfers and exact comparison.** The
+Registry comparison cache supports two collection scopes, match reasons, and
+field differences. Native transfers preview conflicts and record a durable
+receipt. Moves remove source membership after the copy commits and can resume
+from the destination. Transfers with bound archives, unresolved controlled
+taxonomy mappings, or opaque extensions still fail closed. The comparison
+index is rebuildable, and large-project scaling remains unverified.
+
 - Support **Only in A**, **Only in B**, **In both**, and **Matches with differences**
   for two datasets or collections. Match by preserved ROI identity or exact
   encoded-image digest and show the basis of each match. Report same identity

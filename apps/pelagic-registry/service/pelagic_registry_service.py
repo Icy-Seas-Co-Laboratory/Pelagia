@@ -732,6 +732,38 @@ def inspect_dataset(params: dict[str, Any]) -> dict[str, Any]:
     return _open_info(_path(params["path"]))
 
 
+def compare_datasets(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_comparison import compare
+
+    open_project({"path": params["project_path"]})
+    return compare(params)
+
+
+def comparison_detail(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_comparison import comparison_detail as detail
+
+    open_project({"path": params["project_path"]})
+    return detail(params)
+
+
+def preview_transfer(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_transfer import preview_transfer as preview
+
+    return preview(params)
+
+
+def transfer_items(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_transfer import transfer_items as transfer
+
+    return transfer(params)
+
+
+def pending_transfers(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_transfer import pending_transfers as load
+
+    return {"transfers": load(params["path"])}
+
+
 def _new_lifecycle_file(params: dict[str, Any], *, release: bool) -> dict[str, Any]:
     from registry_lifecycle import create_training_release, fork_working_copy
 
@@ -1866,6 +1898,11 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "preview_images_import": preview_images_import,
     "import_images": import_images,
     "inspect_dataset": inspect_dataset,
+    "compare": compare_datasets,
+    "comparison_detail": comparison_detail,
+    "preview_transfer": preview_transfer,
+    "transfer_items": transfer_items,
+    "pending_transfers": pending_transfers,
     "browse_items": browse_items,
     "item_detail": item_detail,
     "item_preview": item_preview,

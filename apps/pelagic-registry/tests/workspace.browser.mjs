@@ -134,6 +134,18 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     assert.deepEqual(exportedItem.target_descriptors, ['damaged']);
     assert.deepEqual(await readFile(source), originalSource, 'Managed import must preserve the original dataset');
 
+    await page.getByRole('button', { name: 'Compare datasets', exact: true }).click();
+    const comparison = page.getByRole('dialog', { name: 'Compare datasets' });
+    await comparison.getByRole('button', { name: 'Choose comparison dataset' }).click();
+    await comparison.getByRole('combobox', { name: 'Comparison scope' }).selectOption('conflicts');
+    await expect(comparison.locator('.comparison-row')).toHaveCount(1);
+    await expect(comparison.locator('.comparison-row')).toContainText('label');
+    await comparison.locator('.comparison-row button').click();
+    const difference = page.getByRole('dialog', { name: 'Comparison detail' });
+    await expect(difference).toContainText('detritus');
+    await difference.getByRole('button', { name: 'Close' }).click();
+    await comparison.getByRole('button', { name: 'Close' }).click();
+
     await page.getByRole('button', { name: 'Import folder', exact: true }).click();
     const folderImport = page.getByRole('dialog', { name: 'Import folder preview' });
     await expect(folderImport).toContainText('2 images found');
