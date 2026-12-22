@@ -60,6 +60,21 @@
   let folderImport = $state<JsonRecord | null>(null);
   let folderImportOpen = $state(false);
   let folderImportName = $state('');
+  let folderImportMode = $state('auto');
+  let folderDuplicatePolicy = $state<'error' | 'allow' | 'skip'>('error');
+  let imageImport = $state<JsonRecord | null>(null);
+  let imageImportOpen = $state(false);
+  let imageImportName = $state('');
+  let collections = $state<JsonRecord[]>([]);
+  let collectionId = $state<string | null>(null);
+  let collectionOpen = $state(false);
+  let collectionName = $state('');
+  let collectionMetadata = $state('');
+  let transferOpen = $state(false);
+  let transferDestinationId = $state('');
+  let transferMode = $state<'copy' | 'move'>('copy');
+  let collectionEventId = $state('');
+  let metadataDetails = $state<Record<string, string>>({});
   let lifecycleAction = $state<'fork' | 'release' | null>(null);
   let lifecycleReason = $state('');
   const thumbnailLoading = new Set<string>();
@@ -134,6 +149,7 @@
       labels = Array.isArray(labelResult.labels) ? labelResult.labels as JsonRecord[] : [];
       try { coreVocabulary = await call('list_core_vocabulary'); } catch { coreVocabulary = null; }
       await loadItems(true);
+      await loadCollections();
       focusedId = items[0]?.item_id ?? null;
       selected = new Set();
       detail = null;
@@ -187,7 +203,7 @@
       const selectedDirectory = await invoke<JsonRecord>('pick_directory');
       const sourcePath = String(selectedDirectory?.path ?? '');
       if (!sourcePath) return;
-      const preview = await call('preview_folder_import', { source_path: sourcePath, mode: 'auto' });
+      const preview = await call('preview_folder_import', { source_path: sourcePath, mode: folderImportMode });
       folderImport = preview;
       folderImportName = String(preview.name ?? 'Imported folder');
       folderImportOpen = true;
@@ -198,7 +214,7 @@
     if (!folderImport || !projectPath) return;
     busy = true; error = null;
     try {
-      const result = await call('import_folder', { project_path: projectPath, source_path: folderImport.source_path, mode: folderImport.mode, preview_token: folderImport.preview_token, name: folderImportName.trim() || undefined, duplicate_policy: 'error', actor: annotator.trim() || 'local curator' });
+      const result = await call('import_folder', { project_path: projectPath, source_path: folderImport.source_path, mode: folderImport.mode, preview_token: folderImport.preview_token, name: folderImportName.trim() || undefined, duplicate_policy: folderDuplicatePolicy, actor: annotator.trim() || 'local curator' });
       folderImportOpen = false;
       project = result.project as JsonRecord;
       const imported = result.dataset as JsonRecord;
@@ -206,6 +222,31 @@
       if (!path) throw new Error('The imported folder did not return a managed dataset path.');
       await loadDataset(path);
       notice = `Imported ${Number(folderImport.image_count ?? 0).toLocaleString()} images into a managed working copy.`;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function previewImageImport(): Promise<void> {
+    if (!projectPath) { projectMode = 'create'; projectOpen = true; return; }
+    busy = true; error = null;
+    try {
+      const picked = await invoke<JsonRecord>('pick_image_files');
+      const paths = Array.isArray(picked?.paths) ? picked.paths.map(String) : [];
+      if (!paths.length) return;
+      const preview = await call('preview_images_import', { source_paths: paths });
+      imageImport = preview; imageImportName = 'Imported images'; imageImportOpen = true;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function importImages(): Promise<void> {
+    if (!imageImport || !projectPath) return;
+    busy = true; error = null;
+    try {
+      const result = await call('import_images', { project_path: projectPath, source_paths: imageImport.source_paths, preview_token: imageImport.preview_token, name: imageImportName.trim() || undefined, duplicate_policy: folderDuplicatePolicy });
+      imageImportOpen = false; project = result.project as JsonRecord;
+      const path = String((result.dataset as JsonRecord).path ?? '');
+      if (!path) throw new Error('The image import did not return a managed dataset path.');
+      await loadDataset(path);
+      notice = `Imported ${Number(imageImport.image_count ?? 0).toLocaleString()} images into a managed working copy.`;
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
@@ -227,11 +268,67 @@
   async function loadItems(reset: boolean): Promise<void> {
     if (!datasetPath) return;
     const offset = reset ? 0 : itemOffset;
-    const result = await call('browse_items', { path: datasetPath, query: search.trim() || null, limit: 500, offset });
+    const result = await call('browse_items', { path: datasetPath, collection_id: collectionId, query: search.trim() || null, limit: 500, offset });
     const next = asItems(result);
     items = reset ? next : [...items, ...next.filter((item) => !items.some((existing) => existing.item_id === item.item_id))];
     itemOffset = offset + next.length;
     itemTotal = typeof result.total === 'number' ? result.total : items.length;
+  }
+
+  async function loadCollections(): Promise<void> {
+    if (!datasetPath) return;
+    const result = await call('list_collections', { path: datasetPath });
+    collections = Array.isArray(result.collections) ? result.collections as JsonRecord[] : [];
+  }
+
+  async function selectCollection(id: string | null): Promise<void> {
+    collectionId = id; selectedCollection = id ? String(collections.find((entry) => String(entry.collection_id) === id)?.name ?? 'Collection') : 'All items';
+    busy = true; error = null;
+    try { await loadItems(true); } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function saveCollection(): Promise<void> {
+    if (!datasetPath || !collectionName.trim()) return;
+    busy = true; error = null;
+    try {
+      let metadata: JsonRecord = {};
+      if (collectionMetadata.trim()) metadata = JSON.parse(collectionMetadata) as JsonRecord;
+      if (collectionId) await call('update_collection', { path: datasetPath, collection_id: collectionId, name: collectionName.trim(), metadata, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
+      else await call('create_collection', { path: datasetPath, name: collectionName.trim(), metadata, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
+      collectionOpen = false; await refresh(); await loadCollections(); notice = 'Saved collection.';
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function addToCollection(): Promise<void> {
+    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
+    if (!datasetPath || !collectionId || !ids.length) return;
+    busy = true; error = null;
+    try { await call('add_collection_members', { path: datasetPath, collection_id: collectionId, item_ids: ids, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); notice = `Added ${ids.length} ROI${ids.length === 1 ? '' : 's'} to the collection.`; await refresh(); await loadCollections(); }
+    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function archiveActiveCollection(): Promise<void> {
+    if (!datasetPath || !collectionId) return;
+    busy = true; error = null;
+    try { await call('archive_collection', { path: datasetPath, collection_id: collectionId, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); collectionId = null; await loadCollections(); await loadItems(true); notice = 'Archived collection.'; }
+    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function transferMembers(): Promise<void> {
+    const ids = [...selected.size ? selected : focusedId ? [focusedId] : []];
+    if (!datasetPath || !collectionId || !transferDestinationId || !ids.length) return;
+    busy = true; error = null;
+    try {
+      const result = await call('transfer_collection_members', { path: datasetPath, source_collection_id: collectionId, destination_collection_id: transferDestinationId, item_ids: ids, mode: transferMode, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
+      collectionEventId = String(result.event_id ?? ''); transferOpen = false; await loadCollections(); await loadItems(true); notice = `${transferMode === 'copy' ? 'Copied' : 'Moved'} ${ids.length} collection member${ids.length === 1 ? '' : 's'}.`;
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
+  async function undoCollectionOperation(): Promise<void> {
+    if (!datasetPath || !collectionEventId) return;
+    busy = true; error = null;
+    try { await call('undo_collection_operation', { path: datasetPath, event_id: collectionEventId, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint }); collectionEventId = ''; await loadCollections(); await loadItems(true); notice = 'Undid the most recent collection operation.'; }
+    catch (reason) { error = errorMessage(reason); } finally { busy = false; }
   }
 
   async function loadMore(): Promise<void> {
@@ -363,6 +460,8 @@
       metadataTitle = String(metadataDataset?.title ?? '');
       metadataDescription = String(metadataDataset?.description ?? '');
       metadataVersion = String(metadataDataset?.version ?? '');
+      const detailValues = metadataDataset?.details;
+      metadataDetails = detailValues && typeof detailValues === 'object' ? Object.fromEntries(Object.entries(detailValues as JsonRecord).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])) : {};
       metadataDocumentsText = JSON.stringify({ documents: result.documents ?? [], events: result.events ?? [] }, null, 2);
       metadataOpen = true;
     } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
@@ -379,6 +478,7 @@
           title: metadataTitle.trim() || undefined,
           description: metadataDescription.trim() || undefined,
           version: metadataVersion.trim() || undefined,
+          details: Object.fromEntries(Object.entries(metadataDetails).filter(([, value]) => value.trim()).map(([key, value]) => [key, value.trim()])),
         },
         actor: annotator.trim() || 'local curator',
         expected_fingerprint: editFingerprint,
@@ -389,12 +489,24 @@
     } catch (reason) { error = `Metadata was not saved. ${errorMessage(reason)}`; } finally { busy = false; }
   }
 
+  async function attachMetadataDocument(): Promise<void> {
+    if (!datasetPath) return;
+    busy = true; error = null;
+    try {
+      const picked = await invoke<JsonRecord>('pick_metadata_file');
+      const documentPath = String(picked?.path ?? '');
+      if (!documentPath) return;
+      await call('attach_metadata_document', { path: datasetPath, document_path: documentPath, actor: annotator.trim() || 'local curator', expected_fingerprint: editFingerprint });
+      await showMetadata(); notice = 'Attached metadata document.';
+    } catch (reason) { error = errorMessage(reason); } finally { busy = false; }
+  }
+
   async function exportDataset(): Promise<void> {
     busy = true; error = null;
     try {
       if (!datasetPath) throw new Error('Open a dataset first.');
       const destination = await invoke<JsonRecord>('save_export_file', { suggestedName: `${String(dataset?.name ?? 'pelagic-registry')}.sqlite` });
-      const result = await call('export_preservation', { path: datasetPath, destination: destination.path });
+      const result = await call('export_preservation', { path: datasetPath, destination: destination.path, collection_id: collectionId });
       notice = `Exported ${String(result.path ?? destination.path ?? 'dataset')}.`;
     }
     catch (reason) { error = errorMessage(reason); } finally { busy = false; }
@@ -459,7 +571,9 @@
       <button onclick={() => { projectMode = 'open'; projectOpen = true; }} disabled={busy}>Open project</button>
       <button onclick={() => { projectMode = 'create'; projectOpen = true; }} disabled={busy}>New project</button>
       <button onclick={importDataset} disabled={busy}>Import as collection</button>
+      <select aria-label="Folder import interpretation" bind:value={folderImportMode} disabled={busy}><option value="auto">Auto folders</option><option value="class_folders">Class folders</option><option value="unlabeled">Unlabeled folder</option><option value="collections">Collections</option><option value="source_groups">Source groups</option></select>
       <button onclick={previewFolderImport} disabled={busy}>Import folder</button>
+      <button onclick={previewImageImport} disabled={busy}>Import images</button>
       <button onclick={openDataset} disabled={busy}>Open dataset</button>
       {#if canFork}<button onclick={() => lifecycleAction = 'fork'} disabled={busy}>Fork working copy</button>{/if}
       {#if canRelease}<button onclick={() => lifecycleAction = 'release'} disabled={busy}>Create training release</button>{/if}
@@ -472,13 +586,13 @@
 
   <section class="workspace">
     <aside class="left-rail" aria-label="Dataset navigation">
-      <section><h2>Collections</h2><button class:active={selectedCollection === 'All items'} onclick={() => { selectedCollection = 'All items'; refresh(); }}>All items <span>{items.length}</span></button>{#if project}<p>{String(project.name ?? project.shortname ?? 'Project')}</p>{#each projectDatasets as entry (String(entry.dataset_id ?? entry.path))}<button class:active={String(entry.path) === datasetPath} onclick={() => openCatalogDataset(entry)}>{String(entry.name ?? entry.dataset_id ?? 'Dataset')}<small>{entry.managed === true ? 'managed' : 'reference'}</small></button>{/each}{/if}</section>
+      <section><h2>Collections</h2><button class:active={!collectionId} onclick={() => selectCollection(null)}>All items <span>{itemTotal || items.length}</span></button>{#each collections as entry (String(entry.collection_id))}<button class:active={collectionId === String(entry.collection_id)} onclick={() => selectCollection(String(entry.collection_id))}>{String(entry.name)}<small>{Number(entry.member_count ?? 0)}</small></button>{/each}{#if dataset && !writeBlocked}<button onclick={() => { collectionId = null; collectionName = ''; collectionMetadata = ''; collectionOpen = true; }}>＋ New collection</button>{/if}{#if project}<p>{String(project.name ?? project.shortname ?? 'Project')}</p>{#each projectDatasets as entry (String(entry.dataset_id ?? entry.path))}<button class:active={String(entry.path) === datasetPath} onclick={() => openCatalogDataset(entry)}>{String(entry.name ?? entry.dataset_id ?? 'Dataset')}<small>{entry.managed === true ? 'managed' : 'reference'}</small></button>{/each}{/if}</section>
       <section><h2>Taxonomy</h2><input aria-label="Search items" bind:value={search} placeholder="Search labels, descriptors…" /><button class:active={!labelFilter} onclick={() => labelFilter = null}>All classifications <span>{displayedItems.length}</span></button>{#each labels as label (String(label.label_id))}<button class:active={labelFilter === String(label.name)} onclick={() => labelFilter = labelFilter === String(label.name) ? null : String(label.name)}>{String(label.name)} </button>{:else}<p>Open a dataset to load its classifications.</p>{/each}{#if dataset && !writeBlocked}<details><summary>Add dataset label</summary><div class="form-fields"><label>Name<input bind:value={newLabel} placeholder="e.g. copepod" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); createLabel(); } }} /></label>{#if coreNodes.length}<label>Pelagia Core concept<select bind:value={newLabelConcept}><option value="">No standard mapping</option>{#each coreNodes as node (String(node.id))}<option value={String(node.id)}>{String(node.display_name ?? node.name ?? node.id)}</option>{/each}</select></label>{/if}<button onclick={createLabel} disabled={busy || !newLabel.trim()}>Create label</button></div></details>{/if}</section>
       <section class="rail-bottom"><h2>Dataset</h2><button onclick={showMetadata} disabled={!dataset}>Metadata and provenance</button><button onclick={showHistory} disabled={!focusedId}>Focused history</button></section>
     </aside>
 
     <section class="result-pane" aria-label="ROI browser">
-      <header class="result-tools"><div><strong>{displayedItems.length.toLocaleString()} ROIs</strong>{#if selected.size}<span class="selection-count">{selected.size} selected</span>{/if}</div><div class="view-switch" aria-label="View"><button class:active={mode === 'gallery'} onclick={() => mode = 'gallery'}>Gallery</button><button class:active={mode === 'table'} onclick={() => mode = 'table'}>Table</button></div></header>
+      <header class="result-tools"><div><strong>{displayedItems.length.toLocaleString()} ROIs</strong>{#if selected.size}<span class="selection-count">{selected.size} selected</span>{/if}</div><div class="view-switch" aria-label="View">{#if collectionId}<button onclick={() => { const current = collections.find((entry) => String(entry.collection_id) === collectionId); collectionName = String(current?.name ?? ''); collectionMetadata = JSON.stringify(current?.metadata ?? {}, null, 2); collectionOpen = true; }} disabled={busy || writeBlocked}>Edit collection</button>{#if selected.size}<button onclick={() => { transferDestinationId = ''; transferMode = 'copy'; transferOpen = true; }} disabled={busy || writeBlocked}>Copy or move</button>{/if}<button onclick={archiveActiveCollection} disabled={busy || writeBlocked}>Archive</button>{/if}{#if collectionEventId}<button onclick={undoCollectionOperation} disabled={busy || writeBlocked}>Undo collection action</button>{/if}<button class:active={mode === 'gallery'} onclick={() => mode = 'gallery'}>Gallery</button><button class:active={mode === 'table'} onclick={() => mode = 'table'}>Table</button></div></header>
       {#if !dataset}<div class="empty-state"><h1>Ready to curate</h1><p>{notice}</p><button class="primary" onclick={openDataset} disabled={busy}>Choose a SQLite dataset</button></div>
       {:else if mode === 'gallery'}<div class="gallery">{#each displayedItems as item (item.item_id)}
         <button use:thumbnail={item.item_id} class:focused={item.item_id === focusedId} class:selected={selected.has(item.item_id)} class="roi-tile" aria-pressed={selected.has(item.item_id)} onclick={(event) => { focus(item.item_id); if (event.detail === 2 || event.shiftKey) toggle(item.item_id, event.shiftKey); }} onkeydown={(event) => { if (event.key === ' ') { event.preventDefault(); toggle(item.item_id); } if (event.key === 'Enter') focus(item.item_id); }}>
@@ -505,6 +619,9 @@
 
 {#if projectOpen}<div class="modal-backdrop"><div class="modal project-modal" role="dialog" aria-modal="true" aria-labelledby="project-title"><header><h1 id="project-title">{projectMode === 'create' ? 'Create project' : 'Open project'}</h1><button onclick={() => projectOpen = false}>×</button></header>{#if projectMode === 'create'}<div class="form-fields"><label>Name<input bind:value={projectName} placeholder="Gulf of Alaska 2026" /></label><label>Shortname<input bind:value={projectShortname} placeholder="goa-2026" /></label><label>Description<textarea bind:value={projectDescription} placeholder="Self-contained curation workspace"></textarea></label></div><p>Select an empty directory for the project workspace.</p>{:else}<p>Select an existing Pelagic Registry project directory.</p>{/if}<footer><button onclick={() => projectOpen = false}>Cancel</button><button class="primary" onclick={() => manageProject(projectMode)} disabled={busy || (projectMode === 'create' && (!projectName.trim() || !projectShortname.trim()))}>{projectMode === 'create' ? 'Choose workspace' : 'Choose project'}</button></footer></div></div>{/if}
 {#if lifecycleAction}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="lifecycle-title"><header><h1 id="lifecycle-title">{lifecycleAction === 'fork' ? 'Fork working copy' : 'Create training release'}</h1><button onclick={() => lifecycleAction = null}>×</button></header><p>{lifecycleAction === 'fork' ? 'Create a new editable revision from this frozen dataset. The source remains unchanged.' : 'Create a separate frozen training artifact from the current dataset. The working dataset remains open and unchanged.'}</p><label class="lifecycle-reason">Reason<input bind:value={lifecycleReason} placeholder={lifecycleAction === 'fork' ? 'Correct labels after review' : 'Training set release note'} /></label><footer><button onclick={() => lifecycleAction = null}>Cancel</button><button class="primary" onclick={performLifecycleAction} disabled={busy}>Choose destination</button></footer></div></div>{/if}
-{#if folderImportOpen && folderImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-import-title"><header><h1 id="folder-import-title">Import folder preview</h1><button onclick={() => folderImportOpen = false}>×</button></header><div class="form-fields"><label>Dataset name<input bind:value={folderImportName} /></label><p>{Number(folderImport.image_count ?? 0).toLocaleString()} images found. Mode {String(folderImport.mode ?? 'auto')}.</p>{#if Array.isArray(folderImport.classes) && folderImport.classes.length}<p>Classes {folderImport.classes.map(String).join(', ')}</p>{/if}{#if Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length}<p class="warning-text">{folderImport.duplicate_groups.length} duplicate image groups must be resolved before the default import can proceed.</p>{/if}{#if Array.isArray(folderImport.errors) && folderImport.errors.length}<pre>{folderImport.errors.map(String).join('\n')}</pre>{/if}</div><footer><button onclick={() => folderImportOpen = false}>Cancel</button><button class="primary" onclick={importFolder} disabled={busy || (Array.isArray(folderImport.errors) && folderImport.errors.length > 0) || (Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length > 0)}>Create managed dataset</button></footer></div></div>{/if}
-{#if metadataOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="metadata-title"><header><h1 id="metadata-title">Dataset metadata</h1><button onclick={() => metadataOpen = false}>×</button></header><div class="form-fields"><label>Name<input bind:value={metadataName} disabled={writeBlocked} /></label><label>Title<input bind:value={metadataTitle} disabled={writeBlocked} /></label><label>Description<textarea bind:value={metadataDescription} disabled={writeBlocked}></textarea></label><label>Version<input bind:value={metadataVersion} disabled={writeBlocked} /></label><details><summary>Raw source documents and event history</summary><pre>{metadataDocumentsText}</pre></details></div><footer><button onclick={() => metadataOpen = false}>Cancel</button><button class="primary" onclick={saveMetadata} disabled={busy || writeBlocked}>Save metadata</button></footer></div></div>{/if}
+{#if collectionOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="collection-title"><header><h1 id="collection-title">{collectionId ? 'Edit collection' : 'New collection'}</h1><button onclick={() => collectionOpen = false}>×</button></header><div class="form-fields"><label>Name<input bind:value={collectionName} /></label><label>Collection metadata JSON<textarea bind:value={collectionMetadata} placeholder="Optional JSON metadata"></textarea></label></div><footer><button onclick={() => collectionOpen = false}>Cancel</button><button class="primary" onclick={saveCollection} disabled={busy || !collectionName.trim()}>Save collection</button></footer></div></div>{/if}
+{#if transferOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="transfer-title"><header><h1 id="transfer-title">Transfer collection members</h1><button onclick={() => transferOpen = false}>×</button></header><div class="form-fields"><label>Destination collection<select bind:value={transferDestinationId}>{#each collections.filter((entry) => String(entry.collection_id) !== collectionId && !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><label>Operation<select bind:value={transferMode}><option value="copy">Copy membership</option><option value="move">Move membership</option></select></label></div><footer><button onclick={() => transferOpen = false}>Cancel</button><button class="primary" onclick={transferMembers} disabled={busy || !transferDestinationId}>Transfer selected</button></footer></div></div>{/if}
+{#if folderImportOpen && folderImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-import-title"><header><h1 id="folder-import-title">Import folder preview</h1><button onclick={() => folderImportOpen = false}>×</button></header><div class="form-fields"><label>Dataset name<input bind:value={folderImportName} /></label><p>{Number(folderImport.image_count ?? 0).toLocaleString()} images found. Mode {String(folderImport.mode ?? 'auto')}.</p><label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label>{#if Array.isArray(folderImport.classes) && folderImport.classes.length}<p>Classes {folderImport.classes.map(String).join(', ')}</p>{/if}{#if Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length}<p class="warning-text">{folderImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}{#if Array.isArray(folderImport.errors) && folderImport.errors.length}<pre>{folderImport.errors.map(String).join('\n')}</pre>{/if}</div><footer><button onclick={() => folderImportOpen = false}>Cancel</button><button class="primary" onclick={importFolder} disabled={busy || (Array.isArray(folderImport.errors) && folderImport.errors.length > 0) || (folderDuplicatePolicy === 'error' && Array.isArray(folderImport.duplicate_groups) && folderImport.duplicate_groups.length > 0)}>Create managed dataset</button></footer></div></div>{/if}
+{#if imageImportOpen && imageImport}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="image-import-title"><header><h1 id="image-import-title">Import images preview</h1><button onclick={() => imageImportOpen = false}>×</button></header><div class="form-fields"><label>Dataset name<input bind:value={imageImportName} /></label><p>{Number(imageImport.image_count ?? 0).toLocaleString()} images found.</p>{#if Array.isArray(imageImport.duplicate_groups) && imageImport.duplicate_groups.length}<p class="warning-text">{imageImport.duplicate_groups.length} duplicate image groups were detected.</p>{/if}<label>Duplicate policy<select bind:value={folderDuplicatePolicy}><option value="error">Stop on duplicates</option><option value="skip">Skip duplicates</option><option value="allow">Allow duplicates</option></select></label></div><footer><button onclick={() => imageImportOpen = false}>Cancel</button><button class="primary" onclick={importImages} disabled={busy}>Create managed dataset</button></footer></div></div>{/if}
+{#if metadataOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="metadata-title"><header><h1 id="metadata-title">Dataset metadata</h1><button onclick={() => metadataOpen = false}>×</button></header><div class="form-fields"><label>Name<input bind:value={metadataName} disabled={writeBlocked} /></label><label>Title<input bind:value={metadataTitle} disabled={writeBlocked} /></label><label>Description<textarea bind:value={metadataDescription} disabled={writeBlocked}></textarea></label><label>Version<input bind:value={metadataVersion} disabled={writeBlocked} /></label><details><summary>Scientific and curation context</summary>{#each ['contributors','license','citation','source','acquisition','instrument','calibration','imaging','curation'] as key}<label>{key}<textarea value={metadataDetails[key] ?? ''} oninput={(event) => metadataDetails = { ...metadataDetails, [key]: (event.currentTarget as HTMLTextAreaElement).value }} disabled={writeBlocked}></textarea></label>{/each}</details><details><summary>Raw source documents and event history</summary><pre>{metadataDocumentsText}</pre></details></div><footer><button onclick={attachMetadataDocument} disabled={busy || writeBlocked}>Attach document</button><button onclick={() => metadataOpen = false}>Cancel</button><button class="primary" onclick={saveMetadata} disabled={busy || writeBlocked}>Save metadata</button></footer></div></div>{/if}
 {#if historyOpen}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="history-title"><header><h1 id="history-title">ROI history</h1><button onclick={() => historyOpen = false}>×</button></header><pre>{JSON.stringify(detail?.history ?? [], null, 2)}</pre><footer><button onclick={() => historyOpen = false}>Close</button></footer></div></div>{/if}

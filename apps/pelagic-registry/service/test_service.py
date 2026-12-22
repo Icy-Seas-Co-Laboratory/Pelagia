@@ -167,6 +167,98 @@ def test_folder_import_rejects_duplicate_content_by_default(tmp_path: Path):
         )
 
 
+def test_selected_images_collection_move_undo_and_subset(tmp_path: Path):
+    project = tmp_path / "project"
+    call("create_project", path=str(project), name="Project", shortname="p")
+    paths = [tmp_path / "one.png", tmp_path / "two.png"]
+    for index, path in enumerate(paths):
+        Image.new("L", (2, 3), 42 + index).save(path)
+    source_paths = [str(path) for path in paths]
+    preview = call("preview_images_import", source_paths=source_paths)
+    imported = call(
+        "import_images",
+        project_path=str(project),
+        source_paths=source_paths,
+        name="Field ROIs",
+        preview_token=preview["preview_token"],
+    )
+    dataset = imported["dataset"]
+    path = dataset["path"]
+    [source] = call("list_collections", path=path)["collections"]
+    other = call(
+        "create_collection", path=path, name="Reviewed", metadata={"station": "A"}
+    )
+    [first, second] = call(
+        "browse_items", path=path, collection_id=source["collection_id"]
+    )["items"]
+    moved = call(
+        "transfer_collection_members",
+        path=path,
+        source_collection_id=source["collection_id"],
+        destination_collection_id=other["collection_id"],
+        item_ids=[first["item_id"]],
+        mode="move",
+    )
+    assert (
+        call("browse_items", path=path, collection_id=other["collection_id"])["total"]
+        == 1
+    )
+    exported = call(
+        "export_preservation",
+        path=path,
+        destination=str(tmp_path / "subset.sqlite"),
+        collection_id=other["collection_id"],
+    )
+    assert exported["parent_revision_id"] == dataset["revision_id"]
+    assert call("browse_items", path=exported["path"])["total"] == 1
+    call("undo_collection_operation", path=path, event_id=moved["event_id"])
+    assert [
+        item["item_id"]
+        for item in call(
+            "browse_items", path=path, collection_id=source["collection_id"]
+        )["items"]
+    ] == [first["item_id"], second["item_id"]]
+    assert (
+        call("browse_items", path=path, collection_id=other["collection_id"])["total"]
+        == 0
+    )
+
+
+def test_source_document_revisions_and_nested_metadata_merge(tmp_path: Path):
+    path = make_dataset(tmp_path / "metadata.sqlite")
+    call(
+        "update_metadata",
+        path=path,
+        details={"imaging": {"polarity": "dark_on_light", "unknown": "retained"}},
+    )
+    result = call(
+        "update_metadata", path=path, details={"imaging": {"polarity": "light_on_dark"}}
+    )
+    assert result["dataset"]["metadata"]["imaging"] == {
+        "polarity": "light_on_dark",
+        "unknown": "retained",
+    }
+    sidecar = tmp_path / "provenance.toml"
+    sidecar.write_text('site = "A"\n')
+    call(
+        "attach_metadata_document",
+        path=path,
+        document_path=str(sidecar),
+        actor="curator",
+    )
+    sidecar.write_text('site = "B"\n')
+    result = call(
+        "attach_metadata_document",
+        path=path,
+        document_path=str(sidecar),
+        actor="curator",
+    )
+    assert result["documents"][0]["parsed_json"] == {"site": "B"}
+    newest, older = result["document_revisions"]
+    assert newest["previous_revision_id"] == older["revision_id"]
+    assert 'site = "A"' in older["snapshot_json"]["raw_text"]
+
+
 def test_create_label_enables_unlabeled_dataset_curation(tmp_path: Path):
     path = make_dataset(tmp_path / "unlabeled.sqlite")
     created = call(

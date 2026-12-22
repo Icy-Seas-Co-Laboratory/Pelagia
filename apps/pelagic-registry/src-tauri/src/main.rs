@@ -4,7 +4,7 @@ use serde::{Serialize};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex},
 };
@@ -28,6 +28,11 @@ struct SelectedPath {
     path: String,
 }
 
+#[derive(Serialize)]
+struct SelectedPaths {
+    paths: Vec<String>,
+}
+
 #[derive(Default)]
 struct RegistryState {
     service: Mutex<Option<ServiceProcess>>,
@@ -49,10 +54,34 @@ impl RegistryState {
     }
 
     fn permits(&self, path: &Path) -> Result<bool, String> {
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let canonical = canonical_or_existing_parent(path)?;
         let permitted = self.permitted_paths.lock().map_err(|_| "Registry state is unavailable.".to_string())?;
         Ok(permitted.iter().any(|grant| canonical == grant.path || (grant.descendants && canonical.starts_with(&grant.path))))
     }
+}
+
+/// Resolve an existing location, or reconstruct a missing location from its
+/// nearest canonical parent. This prevents a caller from escaping an exact
+/// save grant with lexical `..` components.
+fn canonical_or_existing_parent(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("Registry paths must be absolute.".into());
+    }
+    if path.components().any(|component| matches!(component, Component::ParentDir)) {
+        return Err("Registry paths cannot contain parent-directory components.".into());
+    }
+    let mut candidate = path;
+    let mut missing = Vec::new();
+    while !candidate.exists() {
+        let name = candidate.file_name().ok_or("Could not resolve the selected path.")?;
+        missing.push(name.to_os_string());
+        candidate = candidate.parent().ok_or("Could not resolve the selected path.")?;
+    }
+    let mut resolved = candidate.canonicalize().map_err(|_| "Could not resolve the selected path.".to_string())?;
+    for name in missing.iter().rev() {
+        resolved.push(name);
+    }
+    Ok(resolved)
 }
 
 fn service_command(app: &AppHandle) -> Result<Command, String> {
@@ -101,6 +130,24 @@ fn validate_paths(state: &RegistryState, params: &Value) -> Result<(), String> {
             }
         }
     }
+    if let Some(value) = params.get("source_paths") {
+        let paths = value.as_array().ok_or("source_paths must be an array of file paths.")?;
+        if paths.is_empty() {
+            return Err("source_paths must include at least one file path.".into());
+        }
+        for value in paths {
+            let candidate = value.as_str().ok_or("source_paths must contain only string paths.")?;
+            if !state.permits(Path::new(candidate))? {
+                return Err("Choose image files through Pelagic Registry before importing them.".into());
+            }
+        }
+    }
+    if let Some(value) = params.get("document_path") {
+        let candidate = value.as_str().ok_or("document_path must be a string path.")?;
+        if !state.permits(Path::new(candidate))? {
+            return Err("Choose the metadata document through Pelagic Registry before importing it.".into());
+        }
+    }
     Ok(())
 }
 
@@ -134,12 +181,45 @@ fn selected_path(path: Option<FilePath>, state: &RegistryState, descendants: boo
     Ok(Some(SelectedPath { path: state.permit_existing(path.to_path_buf(), descendants)? }))
 }
 
+fn selected_paths(paths: Option<Vec<FilePath>>, state: &RegistryState) -> Result<Option<SelectedPaths>, String> {
+    let Some(paths) = paths else { return Ok(None); };
+    let mut granted = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = path.as_path().ok_or("The selected location is not a local path.")?;
+        granted.push(state.permit_existing(path.to_path_buf(), false)?);
+    }
+    Ok(Some(SelectedPaths { paths: granted }))
+}
+
 #[tauri::command]
 async fn pick_dataset_file(app: AppHandle, state: State<'_, Arc<RegistryState>>) -> Result<Option<SelectedPath>, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         selected_path(app.dialog().file().add_filter("SQLite dataset", &["sqlite", "db", "sqlite3"]).blocking_pick_file(), &state, false)
     }).await.map_err(|_| "Dataset picker could not be completed.".to_string())?
+}
+
+#[tauri::command]
+async fn pick_image_files(app: AppHandle, state: State<'_, Arc<RegistryState>>) -> Result<Option<SelectedPaths>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        selected_paths(
+            app.dialog().file().add_filter("ROI images", &["png", "jpg", "jpeg", "tif", "tiff"]).blocking_pick_files(),
+            &state,
+        )
+    }).await.map_err(|_| "Image picker could not be completed.".to_string())?
+}
+
+#[tauri::command]
+async fn pick_metadata_file(app: AppHandle, state: State<'_, Arc<RegistryState>>) -> Result<Option<SelectedPath>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        selected_path(
+            app.dialog().file().add_filter("Metadata document", &["toml", "json", "yaml", "yml"]).blocking_pick_file(),
+            &state,
+            false,
+        )
+    }).await.map_err(|_| "Metadata document picker could not be completed.".to_string())?
 }
 
 #[tauri::command]
@@ -168,7 +248,7 @@ fn main() {
         .manage(Arc::new(RegistryState::default()))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| { if let Some(window) = app.get_webview_window("main") { let _ = window.set_focus(); } }))
-        .invoke_handler(tauri::generate_handler![registry_call, pick_dataset_file, pick_directory, save_export_file])
+        .invoke_handler(tauri::generate_handler![registry_call, pick_dataset_file, pick_image_files, pick_metadata_file, pick_directory, save_export_file])
         .run(tauri::generate_context!())
         .expect("failed to run Pelagic Registry");
 }

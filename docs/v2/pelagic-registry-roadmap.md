@@ -49,6 +49,12 @@ that a frozen training release passes Oracle preflight for its dataset type.
 
 ## 2. Collections, import, and metadata
 
+**Implemented for native working datasets.** Registry supports individual
+image selection, folder mappings, collection-level curation and native subset
+export, and versioned source documents. Pelagia imports populated Registry
+collections and retains their metadata snapshots. Bound or opaque SQLite graphs
+still use whole-dataset preservation export when a safe subset cannot be proven.
+
 - Store named collections, membership, collection metadata, and their revisions
   in a versioned extension inside each dataset SQLite file. Keep the project
   catalog for organizing managed files. A single ROI can belong to several

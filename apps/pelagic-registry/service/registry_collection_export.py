@@ -1,0 +1,227 @@
+"""Fail-closed, lossless native-V1 collection subset export."""
+
+from __future__ import annotations
+
+import os
+import json
+import sqlite3
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+from oracle_data_contracts.datasets import (
+    dataset_fingerprint,
+    read_dataset_info,
+    validate_database,
+)
+from oracle_data_contracts.datasets.schema import utc_now
+
+
+class RegistryCollectionExportError(ValueError):
+    pass
+
+
+_KNOWN_TABLES = {
+    "ob_schema",
+    "dataset",
+    "assets",
+    "dataset_items",
+    "item_geometry",
+    "metadata_documents",
+    "import_events",
+    "dataset_events",
+    "classification_labels",
+    "classification_items",
+    "classification_annotations",
+    "mask_refinement_items",
+    "mask_annotations",
+    "annotation_labels",
+    "item_label_annotations",
+    "annotation_reviews",
+    "inference_runs",
+    "evidence_arrays",
+    "model_evidence",
+    "taxonomy_concepts",
+    "taxonomy_concept_mappings",
+    "classification_label_concepts",
+    "classification_annotation_reviews",
+    "descriptor_definitions",
+    "item_descriptor_annotations",
+    "registry_collections",
+    "registry_collection_members",
+    "registry_collection_events",
+    "registry_roi_flag_events",
+    "registry_document_revisions",
+}
+
+
+def _tables(connection: sqlite3.Connection) -> set[str]:
+    return {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table'"
+        )
+    }
+
+
+def _assert_projectable(connection: sqlite3.Connection) -> None:
+    tables = _tables(connection)
+    if any(name.startswith("pelagia_extension_") for name in tables):
+        raise RegistryCollectionExportError(
+            "Pelagia-bound archives cannot yet be subset safely because extension ownership is not projectable"
+        )
+    for table in sorted(tables - _KNOWN_TABLES):
+        if connection.execute(
+            f'SELECT 1 FROM "{table.replace(chr(34), chr(34) * 2)}" LIMIT 1'
+        ).fetchone():
+            raise RegistryCollectionExportError(
+                f"Cannot subset database with unknown populated table {table!r}; export preservation instead"
+            )
+
+
+def export_collection_subset(
+    source_path: str | Path,
+    destination: str | Path,
+    *,
+    collection_id: str,
+    expected_fingerprint: str | None = None,
+) -> dict[str, Any]:
+    """Export exact collection membership while retaining all selected ROI history.
+
+    The result is a SQLite backup projection: payload bytes, annotation/review,
+    descriptor, taxonomy, inference, and metadata rows for retained ROIs are
+    never reconstructed or re-encoded.  Unsupported bound/unknown ownership
+    fails before an output is published.
+    """
+    source, output = (
+        Path(source_path).expanduser().resolve(),
+        Path(destination).expanduser().resolve(),
+    )
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    if source == output:
+        raise RegistryCollectionExportError("Destination must differ from source")
+    if output.exists():
+        raise FileExistsError(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True) as origin:
+        origin.row_factory = sqlite3.Row
+        origin.execute("BEGIN")
+        report = validate_database(origin)
+        if not report["valid"]:
+            raise RegistryCollectionExportError(
+                "Cannot export invalid dataset: " + "; ".join(report["errors"])
+            )
+        _assert_projectable(origin)
+        info, fingerprint = read_dataset_info(origin), dataset_fingerprint(origin)
+        if info["lifecycle"] != "working":
+            raise RegistryCollectionExportError(
+                "Fork the frozen dataset before exporting a subset"
+            )
+        if expected_fingerprint is not None and expected_fingerprint != fingerprint:
+            raise RegistryCollectionExportError(
+                "Dataset changed since collection selection; refresh and retry"
+            )
+        collection = origin.execute(
+            "SELECT * FROM registry_collections WHERE collection_id=?", (collection_id,)
+        ).fetchone()
+        if collection is None or collection["dataset_id"] != info["dataset_id"]:
+            raise RegistryCollectionExportError(
+                "Collection does not belong to this dataset"
+            )
+        item_ids = [
+            str(row[0])
+            for row in origin.execute(
+                "SELECT item_id FROM registry_collection_members WHERE collection_id=? ORDER BY position,item_id",
+                (collection_id,),
+            )
+        ]
+        if not item_ids:
+            raise RegistryCollectionExportError("Collection has no ROIs to export")
+        directory = Path(tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent))
+        staged = directory / output.name
+        try:
+            with sqlite3.connect(staged) as target:
+                origin.backup(target)
+            with sqlite3.connect(staged) as target:
+                target.execute("PRAGMA foreign_keys=ON")
+                slots = ",".join("?" for _ in item_ids)
+                # Registry additions do not declare cascading FKs so remove
+                # associations first; their durable event history remains.
+                if "registry_collection_members" in _tables(target):
+                    target.execute(
+                        f"DELETE FROM registry_collection_members WHERE item_id NOT IN ({slots})",
+                        item_ids,
+                    )
+                if "registry_roi_flag_events" in _tables(target):
+                    target.execute(
+                        f"DELETE FROM registry_roi_flag_events WHERE item_id NOT IN ({slots})",
+                        item_ids,
+                    )
+                target.execute(
+                    f"DELETE FROM dataset_items WHERE item_id NOT IN ({slots})",
+                    item_ids,
+                )
+                if info["dataset_type"] == "classification":
+                    target.execute("""DELETE FROM assets WHERE asset_id NOT IN
+                        (SELECT image_asset_id FROM classification_items)""")
+                else:
+                    target.execute("""DELETE FROM assets WHERE asset_id NOT IN
+                        (SELECT image_asset_id FROM mask_refinement_items UNION
+                         SELECT candidate_mask_asset_id FROM mask_refinement_items WHERE candidate_mask_asset_id IS NOT NULL UNION
+                         SELECT mask_asset_id FROM mask_annotations)""")
+                violations = target.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise RegistryCollectionExportError(
+                        f"Subset has {len(violations)} foreign-key violation(s)"
+                    )
+                revision_id = str(uuid.uuid4())
+                now = utc_now()
+                target.execute(
+                    "UPDATE dataset SET revision_id=?,parent_revision_id=?,updated_at=? WHERE singleton=1",
+                    (revision_id, info["revision_id"], now),
+                )
+                target.execute(
+                    """INSERT INTO dataset_events(event_id,dataset_id,revision_id,event_type,created_at,details_json)
+                    VALUES (?,?,?,'pelagic_registry.collection_exported',?,?)""",
+                    (
+                        str(uuid.uuid4()),
+                        info["dataset_id"],
+                        revision_id,
+                        now,
+                        json.dumps(
+                            {
+                                "collection_id": collection_id,
+                                "item_count": len(item_ids),
+                                "source_fingerprint": fingerprint,
+                            },
+                            sort_keys=True,
+                        ),
+                    ),
+                )
+                target.commit()
+                result_report = validate_database(target)
+                if not result_report["valid"]:
+                    raise RegistryCollectionExportError(
+                        "Subset validation failed: "
+                        + "; ".join(result_report["errors"])
+                    )
+                result_fingerprint = dataset_fingerprint(target)
+            try:
+                os.link(staged, output)
+            except FileExistsError:
+                raise FileExistsError(output) from None
+        finally:
+            staged.unlink(missing_ok=True)
+            directory.rmdir()
+    return {
+        "source": str(source),
+        "path": str(output),
+        "collection_id": collection_id,
+        "item_count": len(item_ids),
+        "source_fingerprint": fingerprint,
+        "fingerprint": result_fingerprint,
+        "dataset_type": info["dataset_type"],
+        "history": "retained for exported ROIs; source-wide provenance remains in dataset events",
+    }

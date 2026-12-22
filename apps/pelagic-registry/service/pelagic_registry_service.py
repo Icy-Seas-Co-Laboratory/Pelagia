@@ -19,7 +19,7 @@ import tomllib
 import uuid
 from collections.abc import Callable
 from contextlib import closing
-from functools import lru_cache
+from functools import lru_cache, partial
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -238,8 +238,16 @@ def create_project(params: dict[str, Any]) -> dict[str, Any]:
 def _folder_inventory(root: Path, requested_mode: str) -> dict[str, Any]:
     if not root.is_dir():
         raise ServiceError("Choose an image folder")
-    if requested_mode not in {"auto", "class_folders", "unlabeled"}:
-        raise ServiceError("mode must be auto, class_folders, or unlabeled")
+    if requested_mode not in {
+        "auto",
+        "class_folders",
+        "unlabeled",
+        "collections",
+        "source_groups",
+    }:
+        raise ServiceError(
+            "Choose automatic, class folders, unlabeled, collections, or source groups"
+        )
     image_paths = [
         path
         for path in sorted(root.rglob("*"))
@@ -321,6 +329,13 @@ def _folder_inventory(root: Path, requested_mode: str) -> dict[str, Any]:
     if mode == "class_folders":
         for image in images:
             image["class"] = image["relative"].split("/", 1)[0]
+    if mode in {"collections", "source_groups"}:
+        for image in images:
+            image["group"] = (
+                image["relative"].split("/", 1)[0]
+                if "/" in image["relative"]
+                else "Ungrouped"
+            )
     groups: dict[str, list[str]] = {}
     for image in images:
         groups.setdefault(image["sha256"], []).append(image["relative"])
@@ -353,7 +368,12 @@ def _folder_inventory(root: Path, requested_mode: str) -> dict[str, Any]:
 
 def _folder_preview(inventory: dict[str, Any]) -> dict[str, Any]:
     return {
-        "source_path": str(inventory["root"]),
+        "source_path": str(inventory["root"])
+        if inventory["root"] is not None
+        else None,
+        "groups": sorted(
+            {image["group"] for image in inventory["images"] if image.get("group")}
+        ),
         "mode": inventory["mode"],
         "image_count": len(inventory["images"]),
         "classes": inventory["classes"],
@@ -514,28 +534,53 @@ def preview_folder_import(params: dict[str, Any]) -> dict[str, Any]:
 
 def import_folder(params: dict[str, Any]) -> dict[str, Any]:
     """Build and catalog a new managed classification dataset from one folder."""
+    root = _path(params["source_path"])
+    return _import_raster_inventory(
+        params, _folder_inventory(root, str(params.get("mode", "auto")))
+    )
+
+
+def preview_images_import(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_image_inputs import selected_inputs
+
+    return _folder_preview(selected_inputs(params.get("source_paths")))
+
+
+def import_images(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_image_inputs import selected_inputs
+
+    return _import_raster_inventory(params, selected_inputs(params.get("source_paths")))
+
+
+def _import_raster_inventory(
+    params: dict[str, Any], inventory: dict[str, Any]
+) -> dict[str, Any]:
+    from registry_collections import add_members, create_collection
+    from registry_image_inputs import read_image_input
+
     project_root = _path(params["project_path"])
     project = open_project({"path": str(project_root)})
-    root = _path(params["source_path"])
-    inventory = _folder_inventory(root, str(params.get("mode", "auto")))
+    root = inventory["root"]
     expected_token = params.get("preview_token")
     if expected_token is not None and expected_token != inventory["preview_token"]:
         raise ServiceError(
-            "The import folder changed after preview. Inspect it again before importing"
+            "The image sources changed after preview. Inspect them again before importing"
         )
     if inventory["errors"]:
         raise ServiceError(
-            "Folder import has unreadable images: " + "; ".join(inventory["errors"][:5])
+            "Import has unreadable inputs: " + "; ".join(inventory["errors"][:5])
         )
     duplicates = inventory["duplicates"]
     duplicate_policy = str(params.get("duplicate_policy", "error"))
-    if duplicate_policy not in {"error", "allow"}:
-        raise ServiceError("duplicate_policy must be error or allow")
+    if duplicate_policy not in {"error", "allow", "skip"}:
+        raise ServiceError("duplicate_policy must be error, allow, or skip")
     if duplicates and duplicate_policy == "error":
         raise ServiceError(
-            "Folder import has duplicate encoded image content. Choose an explicit allow policy or remove duplicates"
+            "Import has duplicate encoded image content. Choose to keep or skip duplicates"
         )
-    dataset_name = str(params.get("name") or root.name).strip()
+    dataset_name = str(
+        params.get("name") or (root.name if root is not None else "Selected images")
+    ).strip()
     if not dataset_name:
         raise ServiceError("A dataset name is required")
     dataset_id = str(uuid.uuid4())
@@ -546,6 +591,7 @@ def import_folder(params: dict[str, Any]) -> dict[str, Any]:
     def build(temporary: Path) -> None:
         connection = sqlite3.connect(temporary)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
         try:
             initialize_database(
                 connection,
@@ -557,7 +603,7 @@ def import_folder(params: dict[str, Any]) -> dict[str, Any]:
                 version=params.get("version"),
                 metadata={
                     "pelagic_registry": {
-                        "source_folder": root.name,
+                        "source_folder": root.name if root is not None else None,
                         "import_mode": inventory["mode"],
                     }
                 },
@@ -570,12 +616,18 @@ def import_folder(params: dict[str, Any]) -> dict[str, Any]:
                     label,
                     metadata={"pelagic_registry": {"imported_from_folder": True}},
                 )
+            seen = set()
+            all_items = []
+            groups: dict[str, list[str]] = {}
             for image in inventory["images"]:
-                payload = _source_bytes(image["path"], root)
+                payload = read_image_input(image["path"], root)
                 if hashlib.sha256(payload).hexdigest() != image["sha256"]:
                     raise ServiceError(
-                        f"{image['relative']} changed during import. Inspect the folder again"
+                        f"{image['relative']} changed during import. Inspect the sources again"
                     )
+                if duplicate_policy == "skip" and image["sha256"] in seen:
+                    continue
+                seen.add(image["sha256"])
                 asset = repository.add_asset(
                     payload,
                     encoding=image["encoding"],
@@ -587,7 +639,14 @@ def import_folder(params: dict[str, Any]) -> dict[str, Any]:
                 item_id = repository.add_item(
                     source_key=image["relative"],
                     metadata={
-                        "pelagic_registry": {"source_relative_path": image["relative"]}
+                        "pelagic_registry": {
+                            "source_relative_path": image["relative"],
+                            **(
+                                {"source_group": image["group"]}
+                                if inventory["mode"] == "source_groups"
+                                else {}
+                            ),
+                        }
                     },
                     image_shape=image["shape"],
                 )
@@ -595,6 +654,9 @@ def import_folder(params: dict[str, Any]) -> dict[str, Any]:
                     "INSERT INTO classification_items(item_id,image_asset_id) VALUES (?,?)",
                     (item_id, asset.asset_id),
                 )
+                all_items.append(item_id)
+                if inventory["mode"] == "collections":
+                    groups.setdefault(image["group"], []).append(item_id)
                 if image["class"] is not None:
                     label_id = label_ids[image["class"]]
                     annotation_id = str(uuid.uuid4())
@@ -619,15 +681,26 @@ def import_folder(params: dict[str, Any]) -> dict[str, Any]:
             _insert_folder_metadata_documents(
                 connection, inventory["documents"], repository.info["dataset_id"]
             )
+            for name, members in (groups or {dataset_name: all_items}).items():
+                collection = create_collection(
+                    connection, name=name, actor=params.get("actor")
+                )
+                if members:
+                    add_members(
+                        connection,
+                        collection["collection_id"],
+                        members,
+                        actor=params.get("actor"),
+                    )
             _event(
                 connection,
                 repository.info,
-                "pelagic_registry.folder_imported",
+                "pelagic_registry.images_imported",
                 params.get("actor"),
                 {
-                    "source_folder": root.name,
+                    "source_folder": root.name if root is not None else None,
                     "mode": inventory["mode"],
-                    "items": len(inventory["images"]),
+                    "items": len(all_items),
                     "duplicate_policy": duplicate_policy,
                     "duplicates": duplicates,
                 },
@@ -765,6 +838,101 @@ def set_roi_flag(params: dict[str, Any]) -> dict[str, Any]:
         connection.close()
 
 
+def list_collections(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_collections import list_collections as read_collections
+
+    with closing(_connection(_path(params["path"]))) as connection:
+        return {"collections": read_collections(connection)}
+
+
+def _collection_action(params: dict[str, Any], action: str) -> dict[str, Any]:
+    from registry_collections import (
+        add_members,
+        archive_collection,
+        create_collection,
+        remove_members,
+        transfer_members,
+        undo_membership_event,
+        update_collection,
+    )
+
+    actor = params.get("actor")
+    collection_id = str(params.get("collection_id") or "")
+    with closing(_connection(_path(params["path"]), writable=True)) as connection:
+        _assert_expected_fingerprint(connection, params)
+        if action == "create":
+            result = create_collection(
+                connection,
+                name=params["name"],
+                metadata=params.get("metadata"),
+                actor=actor,
+            )
+        elif action == "update":
+            result = update_collection(
+                connection,
+                collection_id,
+                name=params.get("name"),
+                metadata=params.get("metadata"),
+                actor=actor,
+            )
+        elif action == "archive":
+            result = archive_collection(
+                connection,
+                collection_id,
+                archived=bool(params.get("archived", True)),
+                actor=actor,
+            )
+        elif action == "add":
+            result = add_members(
+                connection, collection_id, _selected_item_ids(params), actor=actor
+            )
+        elif action == "remove":
+            result = remove_members(
+                connection, collection_id, _selected_item_ids(params), actor=actor
+            )
+        elif action == "transfer":
+            result = transfer_members(
+                connection,
+                str(params["source_collection_id"]),
+                str(params["destination_collection_id"]),
+                _selected_item_ids(params),
+                mode=str(params.get("mode", "copy")),
+                actor=actor,
+            )
+            result["event_id"] = result["destination_event_id"]
+        else:
+            result = undo_membership_event(
+                connection, str(params["event_id"]), actor=actor
+            )
+        _event(
+            connection,
+            read_dataset_info(connection),
+            f"pelagic_registry.collection_{action}",
+            actor,
+            result,
+        )
+        connection.commit()
+        return result
+
+
+def _collection_filter(
+    connection: sqlite3.Connection, params: dict[str, Any]
+) -> tuple[str, list[str]]:
+    from registry_collections import list_collections as read_collections
+
+    collection_id = params.get("collection_id")
+    if not collection_id:
+        return "", []
+    if not any(
+        row["collection_id"] == collection_id for row in read_collections(connection)
+    ):
+        raise ServiceError("Collection does not exist in this dataset")
+    return (
+        " AND EXISTS (SELECT 1 FROM registry_collection_members cm WHERE cm.item_id=i.item_id AND cm.collection_id=?)",
+        [collection_id],
+    )
+
+
 def browse_items(params: dict[str, Any]) -> dict[str, Any]:
     from registry_flags import flag_states
 
@@ -775,12 +943,14 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
     connection = _connection(path)
     try:
         info = _assert_dataset_readable(connection)
+        where, collection_values = _collection_filter(connection, params)
         if info["dataset_type"] == "mask_refinement":
-            return _browse_mask_items(connection, info, query, limit, offset)
-        where = ""
-        values: list[Any] = [info["dataset_id"]]
+            return _browse_mask_items(
+                connection, info, query, limit, offset, where, collection_values
+            )
+        values: list[Any] = [info["dataset_id"], *collection_values]
         if query:
-            where = " AND (lower(coalesce(i.source_key,'')) LIKE ? OR lower(coalesce(label.name,'')) LIKE ?)"
+            where += " AND (lower(coalesce(i.source_key,'')) LIKE ? OR lower(coalesce(label.name,'')) LIKE ?)"
             values.extend([f"%{query}%", f"%{query}%"])
         rows = connection.execute(
             f"""SELECT i.item_id,i.source_key,i.metadata_json,a.content_sha256,a.media_type,a.encoding,a.shape_json,
@@ -819,11 +989,12 @@ def _browse_mask_items(
     query: str,
     limit: int,
     offset: int,
+    where: str = "",
+    collection_values: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
-    where = ""
-    values: list[Any] = [info["dataset_id"]]
+    values: list[Any] = [info["dataset_id"], *collection_values]
     if query:
-        where = " AND lower(coalesce(i.source_key,'')) LIKE ?"
+        where += " AND lower(coalesce(i.source_key,'')) LIKE ?"
         values.append(f"%{query}%")
     rows = connection.execute(
         f"""SELECT i.item_id,i.source_key,i.metadata_json,a.content_sha256,a.media_type,a.encoding,a.shape_json,
@@ -1447,10 +1618,18 @@ def metadata_history(params: dict[str, Any]) -> dict[str, Any]:
             "SELECT event_id,event_type,created_at,actor,details_json FROM dataset_events WHERE dataset_id=? ORDER BY created_at DESC,event_id DESC LIMIT 500",
             (info["dataset_id"],),
         ).fetchall()
+        revisions = []
+        if connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='registry_document_revisions' AND type='table'"
+        ).fetchone():
+            revisions = connection.execute(
+                "SELECT * FROM registry_document_revisions ORDER BY rowid DESC LIMIT 500"
+            ).fetchall()
         return {
             "dataset": info,
             "documents": [_row(row) for row in documents],
             "events": [_row(row) for row in events],
+            "document_revisions": [_row(row) for row in revisions],
         }
     finally:
         connection.close()
@@ -1463,7 +1642,12 @@ def update_metadata(params: dict[str, Any]) -> dict[str, Any]:
     changes = {
         key: value for key, value in params.get("dataset", {}).items() if key in allowed
     }
-    if not changes:
+    from registry_documents import update_dataset_details
+
+    details = params.get("details") or {}
+    if not isinstance(details, dict):
+        raise ServiceError("Dataset details must be an object")
+    if not changes and not details:
         raise ServiceError("Supply at least one supported dataset metadata field")
     if not str(changes.get("name", "existing")).strip():
         raise ServiceError("Dataset name cannot be empty")
@@ -1472,21 +1656,47 @@ def update_metadata(params: dict[str, Any]) -> dict[str, Any]:
         _assert_expected_fingerprint(connection, params)
         info = read_dataset_info(connection)
         previous = {key: info.get(key) for key in changes}
-        assignments = ", ".join(f"{key}=?" for key in changes)
-        connection.execute(
-            f"UPDATE dataset SET {assignments}, updated_at=? WHERE singleton=1",
-            [*changes.values(), utc_now()],
-        )
+        if changes:
+            assignments = ", ".join(f"{key}=?" for key in changes)
+            connection.execute(
+                f"UPDATE dataset SET {assignments}, updated_at=? WHERE singleton=1",
+                [*changes.values(), utc_now()],
+            )
+        structured = update_dataset_details(connection, details) if details else {}
         _event(
             connection,
             info,
             "pelagic_registry.metadata_updated",
             params.get("actor"),
-            {"before": previous, "after": changes},
+            {"before": previous, "after": changes, "details": structured},
         )
         connection.commit()
     finally:
         connection.close()
+    return metadata_history({"path": str(path)})
+
+
+def attach_metadata_document(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_documents import attach_document
+
+    path = _path(params["path"])
+    with closing(_connection(path, writable=True)) as connection:
+        _assert_expected_fingerprint(connection, params)
+        result = attach_document(
+            connection,
+            _path(params["document_path"]),
+            name=params.get("name"),
+            actor=params.get("actor"),
+        )
+        if result["changed"]:
+            _event(
+                connection,
+                read_dataset_info(connection),
+                "pelagic_registry.metadata_document_revised",
+                params.get("actor"),
+                result,
+            )
+        connection.commit()
     return metadata_history({"path": str(path)})
 
 
@@ -1533,6 +1743,19 @@ def import_dataset(params: dict[str, Any]) -> dict[str, Any]:
 def export_preservation(params: dict[str, Any]) -> dict[str, Any]:
     source = _path(params["path"])
     destination = _path(params["destination"])
+    if params.get("collection_id"):
+        from registry_collection_export import export_collection_subset
+
+        with closing(_connection(source)) as connection:
+            _assert_expected_fingerprint(connection, params)
+            expected = dataset_fingerprint(connection)
+        export_collection_subset(
+            source,
+            destination,
+            collection_id=str(params["collection_id"]),
+            expected_fingerprint=expected,
+        )
+        return _open_info(destination)
     if source == destination or destination.exists():
         raise ServiceError("Export destination must be a new path")
     source_connection = _connection(source)
@@ -1640,12 +1863,22 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "create_dataset": create_dataset,
     "preview_folder_import": preview_folder_import,
     "import_folder": import_folder,
+    "preview_images_import": preview_images_import,
+    "import_images": import_images,
     "inspect_dataset": inspect_dataset,
     "browse_items": browse_items,
     "item_detail": item_detail,
     "item_preview": item_preview,
     "list_labels": list_labels,
     "list_core_vocabulary": list_core_vocabulary,
+    "list_collections": list_collections,
+    "create_collection": partial(_collection_action, action="create"),
+    "update_collection": partial(_collection_action, action="update"),
+    "archive_collection": partial(_collection_action, action="archive"),
+    "add_collection_members": partial(_collection_action, action="add"),
+    "remove_collection_members": partial(_collection_action, action="remove"),
+    "transfer_collection_members": partial(_collection_action, action="transfer"),
+    "undo_collection_operation": partial(_collection_action, action="undo"),
     "create_label": create_label,
     "assign_classification": assign_classification,
     "review_classification": review_classification,
@@ -1655,6 +1888,7 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "set_roi_flag": set_roi_flag,
     "metadata_history": metadata_history,
     "update_metadata": update_metadata,
+    "attach_metadata_document": attach_metadata_document,
     "import_dataset": import_dataset,
     "export_preservation": export_preservation,
     "fork_working_copy": fork_working_copy,

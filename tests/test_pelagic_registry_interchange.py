@@ -320,6 +320,18 @@ def test_registry_oracle_edit_imports_into_pelagia_with_prior_annotations_and_re
         }
     )
     [annotation_id] = assignment["result"]["annotation_ids"]
+    collection = _call(
+        "create_collection",
+        path=str(working),
+        name="Registry accession",
+        metadata={"license": "CC BY"},
+    )
+    _call(
+        "add_collection_members",
+        path=str(working),
+        collection_id=collection["collection_id"],
+        item_ids=[item_id],
+    )
     [detail] = _registry(
         {"method": "item_detail", "params": {"path": str(working), "item_id": item_id}}
     )
@@ -373,6 +385,11 @@ def test_registry_oracle_edit_imports_into_pelagia_with_prior_annotations_and_re
 
     project = _import_copy(roi_repository, portable)
     with roi_repository.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT name FROM {roi_repository.schema}.review_collections WHERE project_id=%s",
+            (project,),
+        )
+        assert "Registry accession" in {row["name"] for row in cursor}
         cursor.execute(
             f"""SELECT label.name, ann.is_current, ann.actor_username
             FROM {roi_repository.schema}.roi_label_annotations ann

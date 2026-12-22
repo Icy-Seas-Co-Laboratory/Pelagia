@@ -61,6 +61,7 @@ _KNOWN_TABLES = frozenset({
     "classification_annotation_reviews", "descriptor_definitions",
     "item_descriptor_annotations", "workspace_snapshots", "workspace_checkpoints",
     "pelagia_extension_manifest", "pelagia_extension_records", "pelagia_extension_payloads",
+    "registry_collections", "registry_collection_members", "registry_collection_events", "registry_document_revisions",
 })
 
 
@@ -659,6 +660,18 @@ def _oracle_descriptor_history(source: sqlite3.Connection, item_id: str) -> dict
     return {"tag_history": tags}
 
 
+def _native_registry_collections(source: sqlite3.Connection, item_id: str) -> list[dict[str, Any]]:
+    tables = {row[0] for row in source.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not {"registry_collections", "registry_collection_members"} <= tables:
+        return []
+    return [
+        {"collection_id": row["collection_id"], "name": row["name"], "metadata": _json(row["metadata_json"])}
+        for row in source.execute("""SELECT c.collection_id,c.name,c.metadata_json
+            FROM registry_collections c JOIN registry_collection_members m ON m.collection_id=c.collection_id
+            WHERE m.item_id=? AND c.archived=0 ORDER BY c.name,c.collection_id""", (item_id,))
+    ]
+
+
 def _restore_extension_assertions(
     cursor: Any, *, schema: str, project_id: str, import_id: str,
     observation_id: str, record: Mapping[str, Any] | None, actor_user_id: str | None,
@@ -1232,6 +1245,9 @@ def import_roi_dataset(
             metadata["recipe_product_descriptors"] = {key:value for key,value in descriptors.items() if value is not None}
             if extension_observation is not None:
                 metadata["source_pelagia_extension"] = extension_observation
+            registry_collections = _native_registry_collections(source_db, str(row["item_id"]))
+            if registry_collections:
+                metadata["registry_collection_snapshots"] = registry_collections
             with repository.connect() as connection, connection.cursor() as cursor:
                 cursor.execute(f"""INSERT INTO {repository.schema}.versioned_refined_rois
                     (id,project_id,generation_id,import_generation_id,roi_index,
@@ -1274,6 +1290,10 @@ def import_roi_dataset(
                 assertion_record = extension_observation
                 if assertion_record is None:
                     assertion_record = _oracle_descriptor_history(source_db, str(row["item_id"]))
+                if registry_collections:
+                    assertion_record = dict(assertion_record or {})
+                    prior_collections = assertion_record.get("collection_memberships")
+                    assertion_record["collection_memberships"] = [*(prior_collections if isinstance(prior_collections, list) else []), *registry_collections]
                 restored_collections=_restore_extension_assertions(cursor,schema=repository.schema,project_id=project_id,import_id=str(import_id),observation_id=observation_id,record=assertion_record,actor_user_id=actor_user_id,actor_username=actor_username)
                 cursor.execute(f"UPDATE {repository.schema}.roi_interchange_items SET source_extensions=source_extensions || %s::jsonb WHERE import_id=%s AND source_item_id=%s",(json.dumps({"restored_collection_names":restored_collections}),import_id,row["item_id"]))
                 connection.commit()
@@ -1722,6 +1742,8 @@ def export_training_dataset(
                     source_extension=row_metadata.get("source_pelagia_extension")
                     if isinstance(source_extension,Mapping) and isinstance(source_extension.get("registry_flag_history"),list):
                         record["registry_flag_history"]=source_extension["registry_flag_history"]
+                    if isinstance(row_metadata.get("registry_collection_snapshots"),list):
+                        record["registry_collection_snapshots"]=row_metadata["registry_collection_snapshots"]
                     mask_roles=(("truth",row["mask_payload_ref"],row["mask_encoding"] or row["mask_format"],row["mask_format"],row["mask_shape"],row["mask_dtype"]),
                                 ("candidate",row["candidate_mask_payload_ref"],row["candidate_mask_encoding"],row["candidate_mask_format"],row["candidate_mask_shape"],row["candidate_mask_dtype"]))
                     for role,retained_mask_ref,retained_encoding,retained_format,retained_shape,retained_dtype in mask_roles:
