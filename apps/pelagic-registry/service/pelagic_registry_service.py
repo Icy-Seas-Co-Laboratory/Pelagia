@@ -732,6 +732,69 @@ def inspect_dataset(params: dict[str, Any]) -> dict[str, Any]:
     return _open_info(_path(params["path"]))
 
 
+def saved_views(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_views import list_saved_views
+
+    project = open_project({"path": params["project_path"]})
+    with closing(_connection(_path(params["path"]))) as connection:
+        return {
+            "views": list_saved_views(
+                project["path"], _assert_dataset_readable(connection)["dataset_id"]
+            )
+        }
+
+
+def save_view(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_views import save_view as store
+
+    project = open_project({"path": params["project_path"]})
+    with closing(_connection(_path(params["path"]))) as connection:
+        dataset_id = _assert_dataset_readable(connection)["dataset_id"]
+    return store(
+        project["path"],
+        dataset_id,
+        **{
+            key: params[key]
+            for key in (
+                "name",
+                "query",
+                "sort",
+                "layout",
+                "columns",
+                "collection_id",
+                "view_id",
+            )
+            if key in params
+        },
+    )
+
+
+def _requested_filters(params: dict[str, Any]) -> dict[str, Any]:
+    filters = params.get("filters") or {}
+    if not isinstance(filters, dict):
+        raise ServiceError("Filters must be an object")
+    result = dict(filters)
+    if params.get("collection_id"):
+        result["collection_id"] = params["collection_id"]
+    if params.get("query") and not result.get("text"):
+        result["text"] = params["query"]
+    return result
+
+
+def freeze_selection(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_views import create_selection_snapshot
+
+    with closing(_connection(_path(params["path"]), writable=True)) as connection:
+        _assert_expected_fingerprint(connection, params)
+        result = create_selection_snapshot(
+            connection,
+            filters=_requested_filters(params),
+            sort=str(params.get("sort", "updated_desc")),
+        )
+        connection.commit()
+        return {key: value for key, value in result.items() if key != "item_ids"}
+
+
 def compare_datasets(params: dict[str, Any]) -> dict[str, Any]:
     from registry_comparison import compare
 
@@ -819,7 +882,22 @@ def _sync_bound_item(
         )
 
 
-def _selected_item_ids(params: dict[str, Any]) -> list[str]:
+def _selected_item_ids(
+    params: dict[str, Any], connection: sqlite3.Connection | None = None
+) -> list[str]:
+    if params.get("selection_token"):
+        from registry_views import resolve_selection_snapshot
+
+        if connection is None:
+            raise ServiceError(
+                "Selection snapshots require an open dataset transaction"
+            )
+        snapshot = resolve_selection_snapshot(
+            connection, str(params["selection_token"]), require_current=True
+        )
+        if not snapshot["item_ids"]:
+            raise ServiceError("The selected query contains no ROIs")
+        return snapshot["item_ids"]
     ids = params.get("item_ids")
     if (
         not isinstance(ids, list)
@@ -833,13 +911,13 @@ def _selected_item_ids(params: dict[str, Any]) -> list[str]:
 def set_roi_flag(params: dict[str, Any]) -> dict[str, Any]:
     from registry_flags import append_flags
 
-    item_ids = _selected_item_ids(params)
     flagged = params.get("flagged")
     if not isinstance(flagged, bool):
         raise ServiceError("Flagged must be true or false")
     connection = _connection(_path(params["path"]), writable=True)
     try:
         _assert_expected_fingerprint(connection, params)
+        item_ids = _selected_item_ids(params, connection)
         prepared = _prepare_bound_items(connection, item_ids)
         actor = params.get("actor")
         flag_ids = append_flags(
@@ -916,18 +994,24 @@ def _collection_action(params: dict[str, Any], action: str) -> dict[str, Any]:
             )
         elif action == "add":
             result = add_members(
-                connection, collection_id, _selected_item_ids(params), actor=actor
+                connection,
+                collection_id,
+                _selected_item_ids(params, connection),
+                actor=actor,
             )
         elif action == "remove":
             result = remove_members(
-                connection, collection_id, _selected_item_ids(params), actor=actor
+                connection,
+                collection_id,
+                _selected_item_ids(params, connection),
+                actor=actor,
             )
         elif action == "transfer":
             result = transfer_members(
                 connection,
                 str(params["source_collection_id"]),
                 str(params["destination_collection_id"]),
-                _selected_item_ids(params),
+                _selected_item_ids(params, connection),
                 mode=str(params.get("mode", "copy")),
                 actor=actor,
             )
@@ -967,6 +1051,7 @@ def _collection_filter(
 
 def browse_items(params: dict[str, Any]) -> dict[str, Any]:
     from registry_flags import flag_states
+    from registry_views import query_items
 
     path = _path(params["path"])
     limit = min(max(int(params.get("limit", 80)), 1), 500)
@@ -974,12 +1059,46 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
     query = str(params.get("query") or "").strip().lower()
     connection = _connection(path)
     try:
+        connection.execute("BEGIN")
         info = _assert_dataset_readable(connection)
         where, collection_values = _collection_filter(connection, params)
-        if info["dataset_type"] == "mask_refinement":
-            return _browse_mask_items(
-                connection, info, query, limit, offset, where, collection_values
+        page_ids = None
+        page_total = None
+        query_offset = offset
+        if "filters" in params or params.get("sort"):
+            page = query_items(
+                connection,
+                filters=_requested_filters(params),
+                sort=str(params.get("sort", "updated_desc")),
+                limit=limit,
+                offset=offset,
             )
+            page_ids = [row["item_id"] for row in page["items"]]
+            page_total = page["total"]
+            if not page_ids:
+                return {
+                    "items": [],
+                    "total": page_total,
+                    "offset": offset,
+                    "limit": limit,
+                }
+            slots = ",".join("?" for _ in page_ids)
+            where += f" AND i.item_id IN ({slots})"
+            collection_values.extend(page_ids)
+            query = ""
+            query_offset = 0
+        if info["dataset_type"] == "mask_refinement":
+            result = _browse_mask_items(
+                connection, info, query, limit, query_offset, where, collection_values
+            )
+            if page_ids is not None:
+                by_id = {row["item_id"]: row for row in result["items"]}
+                result.update(
+                    items=[by_id[item_id] for item_id in page_ids],
+                    offset=offset,
+                    total=page_total,
+                )
+            return result
         values: list[Any] = [info["dataset_id"], *collection_values]
         if query:
             where += " AND (lower(coalesce(i.source_key,'')) LIKE ? OR lower(coalesce(label.name,'')) LIKE ?)"
@@ -995,12 +1114,19 @@ def browse_items(params: dict[str, Any]) -> dict[str, Any]:
             LEFT JOIN classification_labels label ON label.label_id=ann.label_id
             LEFT JOIN classification_annotation_reviews review ON review.review_id=(SELECT r.review_id FROM classification_annotation_reviews r WHERE r.annotation_id=ann.annotation_id ORDER BY r.created_at DESC,r.review_id DESC LIMIT 1)
             WHERE i.dataset_id=? {where} ORDER BY i.created_at,i.item_id LIMIT ? OFFSET ?""",
-            [*values, limit, offset],
+            [*values, limit, query_offset],
         ).fetchall()
-        total = connection.execute(
-            f"""SELECT count(*) FROM dataset_items i LEFT JOIN classification_annotations ann ON ann.item_id=i.item_id AND ann.is_current=1 LEFT JOIN classification_labels label ON label.label_id=ann.label_id WHERE i.dataset_id=? {where}""",
-            values,
-        ).fetchone()[0]
+        total = (
+            page_total
+            if page_total is not None
+            else connection.execute(
+                f"""SELECT count(*) FROM dataset_items i LEFT JOIN classification_annotations ann ON ann.item_id=i.item_id AND ann.is_current=1 LEFT JOIN classification_labels label ON label.label_id=ann.label_id WHERE i.dataset_id=? {where}""",
+                values,
+            ).fetchone()[0]
+        )
+        if page_ids is not None:
+            by_id = {row["item_id"]: row for row in rows}
+            rows = [by_id[item_id] for item_id in page_ids]
         flags = flag_states(connection, [row["item_id"] for row in rows])
     finally:
         connection.close()
@@ -1139,6 +1265,10 @@ def item_detail(params: dict[str, Any]) -> dict[str, Any]:
         flags = flag_history(connection, item_id)
         result["flag_history"] = flags
         result["flagged"] = bool(flags and flags[-1]["flagged"])
+        result["review_history"] = [dict(entry) for entry in connection.execute("""SELECT r.*
+            FROM classification_annotation_reviews r
+            JOIN classification_annotations a ON a.annotation_id=r.annotation_id
+            WHERE a.item_id=? ORDER BY julianday(r.created_at) DESC,r.review_id DESC""", (item_id,))]
         result["model_evidence"] = _item_model_evidence(connection, item_id)
         return result
     finally:
@@ -1179,14 +1309,12 @@ def item_preview(params: dict[str, Any]) -> dict[str, Any]:
 
 def assign_classification(params: dict[str, Any]) -> dict[str, Any]:
     path = _path(params["path"])
-    item_ids = _selected_item_ids(params)
     label_id = str(params["label_id"])
     actor = params.get("actor")
-    if not item_ids:
-        raise ServiceError("Select at least one item")
     connection = _connection(path, writable=True)
     try:
         _assert_expected_fingerprint(connection, params)
+        item_ids = _selected_item_ids(params, connection)
         info = read_dataset_info(connection)
         if (
             connection.execute(
@@ -1262,15 +1390,29 @@ def review_classification(params: dict[str, Any]) -> dict[str, Any]:
     path = _path(params["path"])
     actor = str(params["reviewer"]).strip()
     annotation_ids = list(
-        dict.fromkeys(str(value) for value in params["annotation_ids"])
+        dict.fromkeys(str(value) for value in params.get("annotation_ids", []))
     )
     if not actor:
         raise ServiceError("Reviewer is required")
-    if not annotation_ids:
-        raise ServiceError("Select at least one annotation")
     connection = _connection(path, writable=True)
     try:
         _assert_expected_fingerprint(connection, params)
+        if params.get("selection_token"):
+            selected = _selected_item_ids(params, connection)
+            slots = ",".join("?" for _ in selected)
+            annotation_ids = [
+                row[0]
+                for row in connection.execute(
+                    f"SELECT annotation_id FROM classification_annotations WHERE is_current=1 AND item_id IN ({slots})",
+                    selected,
+                )
+            ]
+            if len(annotation_ids) != len(selected):
+                raise ServiceError(
+                    "Every selected ROI needs a current classification before review"
+                )
+        if not annotation_ids:
+            raise ServiceError("Select at least one annotation")
         info = read_dataset_info(connection)
         annotations = {}
         for annotation_id in annotation_ids:
@@ -1406,14 +1548,12 @@ def assign_descriptor(params: dict[str, Any]) -> dict[str, Any]:
     path = _path(params["path"])
     scope = str(params["scope"]).lower().removesuffix("_tags")
     descriptor_id = params.get("descriptor_id")
-    item_ids = _selected_item_ids(params)
     if scope not in {"target", "image"}:
         raise ServiceError("Descriptor scope must be target or image")
-    if not item_ids:
-        raise ServiceError("Select at least one item")
     connection = _connection(path, writable=True)
     try:
         _assert_expected_fingerprint(connection, params)
+        item_ids = _selected_item_ids(params, connection)
         info = read_dataset_info(connection)
         prepared = _prepare_bound_items(connection, item_ids)
         if descriptor_id is None:
@@ -1775,7 +1915,7 @@ def import_dataset(params: dict[str, Any]) -> dict[str, Any]:
 def export_preservation(params: dict[str, Any]) -> dict[str, Any]:
     source = _path(params["path"])
     destination = _path(params["destination"])
-    if params.get("collection_id"):
+    if params.get("collection_id") or params.get("selection_token"):
         from registry_collection_export import export_collection_subset
 
         with closing(_connection(source)) as connection:
@@ -1784,7 +1924,10 @@ def export_preservation(params: dict[str, Any]) -> dict[str, Any]:
         export_collection_subset(
             source,
             destination,
-            collection_id=str(params["collection_id"]),
+            collection_id=params.get("collection_id")
+            if not params.get("selection_token")
+            else None,
+            selection_token=params.get("selection_token"),
             expected_fingerprint=expected,
         )
         return _open_info(destination)
@@ -1898,6 +2041,9 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "preview_images_import": preview_images_import,
     "import_images": import_images,
     "inspect_dataset": inspect_dataset,
+    "list_saved_views": saved_views,
+    "save_view": save_view,
+    "freeze_selection": freeze_selection,
     "compare": compare_datasets,
     "comparison_detail": comparison_detail,
     "preview_transfer": preview_transfer,

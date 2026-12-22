@@ -107,6 +107,25 @@ test('curates and exports a real Oracle SQLite dataset through the Registry work
     assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight),
       'Desktop workspace controls must fit the viewport');
 
+    await page.getByPlaceholder('View name').fill('Verified detritus');
+    await page.getByRole('textbox', { name: 'Search items' }).fill('station-03-roi-000.png');
+    await page.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(page.locator('.roi-tile')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Save current view' }).click();
+    await expect(page.getByRole('button', { name: 'Verified detritus' })).toBeVisible();
+    await page.getByRole('button', { name: 'Freeze matching selection' }).click();
+    await expect(page.getByText('1 frozen matches')).toBeVisible();
+    await page.getByRole('button', { name: 'Clear frozen selection' }).click();
+    await editedTile.click();
+    await page.getByRole('button', { name: 'Open ROI viewer' }).click();
+    const viewer = page.getByRole('dialog', { name: 'ROI viewer' });
+    await expect(viewer.getByRole('img')).toBeVisible();
+    await viewer.getByRole('button', { name: '1:1 display' }).click();
+    await viewer.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Search items' }).clear();
+    await page.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(page.locator('.roi-tile')).toHaveCount(10);
+
     const captures = process.env.PELAGIC_REGISTRY_QA_CAPTURE;
     if (captures) {
       await mkdir(captures, { recursive: true });

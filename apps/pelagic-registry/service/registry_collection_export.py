@@ -53,6 +53,8 @@ _KNOWN_TABLES = {
     "registry_collection_events",
     "registry_roi_flag_events",
     "registry_document_revisions",
+    "registry_selection_snapshots",
+    "registry_selection_snapshot_items",
 }
 
 
@@ -84,7 +86,8 @@ def export_collection_subset(
     source_path: str | Path,
     destination: str | Path,
     *,
-    collection_id: str,
+    collection_id: str | None = None,
+    selection_token: str | None = None,
     expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Export exact collection membership while retaining all selected ROI history.
@@ -104,6 +107,10 @@ def export_collection_subset(
         raise RegistryCollectionExportError("Destination must differ from source")
     if output.exists():
         raise FileExistsError(output)
+    if bool(collection_id) == bool(selection_token):
+        raise RegistryCollectionExportError(
+            "Choose a collection or one frozen selection to export"
+        )
     output.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True) as origin:
         origin.row_factory = sqlite3.Row
@@ -123,20 +130,28 @@ def export_collection_subset(
             raise RegistryCollectionExportError(
                 "Dataset changed since collection selection; refresh and retry"
             )
-        collection = origin.execute(
-            "SELECT * FROM registry_collections WHERE collection_id=?", (collection_id,)
-        ).fetchone()
-        if collection is None or collection["dataset_id"] != info["dataset_id"]:
-            raise RegistryCollectionExportError(
-                "Collection does not belong to this dataset"
-            )
-        item_ids = [
-            str(row[0])
-            for row in origin.execute(
-                "SELECT item_id FROM registry_collection_members WHERE collection_id=? ORDER BY position,item_id",
+        if selection_token:
+            from registry_views import resolve_selection_snapshot
+
+            item_ids = resolve_selection_snapshot(
+                origin, selection_token, require_current=True
+            )["item_ids"]
+        else:
+            collection = origin.execute(
+                "SELECT * FROM registry_collections WHERE collection_id=?",
                 (collection_id,),
-            )
-        ]
+            ).fetchone()
+            if collection is None or collection["dataset_id"] != info["dataset_id"]:
+                raise RegistryCollectionExportError(
+                    "Collection does not belong to this dataset"
+                )
+            item_ids = [
+                str(row[0])
+                for row in origin.execute(
+                    "SELECT item_id FROM registry_collection_members WHERE collection_id=? ORDER BY position,item_id",
+                    (collection_id,),
+                )
+            ]
         if not item_ids:
             raise RegistryCollectionExportError("Collection has no ROIs to export")
         directory = Path(tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent))
@@ -146,22 +161,27 @@ def export_collection_subset(
                 origin.backup(target)
             with sqlite3.connect(staged) as target:
                 target.execute("PRAGMA foreign_keys=ON")
-                slots = ",".join("?" for _ in item_ids)
+                target.execute(
+                    "CREATE TEMP TABLE registry_export_items(item_id TEXT PRIMARY KEY)"
+                )
+                target.executemany(
+                    "INSERT INTO registry_export_items VALUES (?)",
+                    [(item_id,) for item_id in item_ids],
+                )
+                target.execute("DROP TABLE IF EXISTS registry_selection_snapshot_items")
+                target.execute("DROP TABLE IF EXISTS registry_selection_snapshots")
                 # Registry additions do not declare cascading FKs so remove
                 # associations first; their durable event history remains.
                 if "registry_collection_members" in _tables(target):
                     target.execute(
-                        f"DELETE FROM registry_collection_members WHERE item_id NOT IN ({slots})",
-                        item_ids,
+                        "DELETE FROM registry_collection_members WHERE item_id NOT IN (SELECT item_id FROM registry_export_items)",
                     )
                 if "registry_roi_flag_events" in _tables(target):
                     target.execute(
-                        f"DELETE FROM registry_roi_flag_events WHERE item_id NOT IN ({slots})",
-                        item_ids,
+                        "DELETE FROM registry_roi_flag_events WHERE item_id NOT IN (SELECT item_id FROM registry_export_items)",
                     )
                 target.execute(
-                    f"DELETE FROM dataset_items WHERE item_id NOT IN ({slots})",
-                    item_ids,
+                    "DELETE FROM dataset_items WHERE item_id NOT IN (SELECT item_id FROM registry_export_items)",
                 )
                 if info["dataset_type"] == "classification":
                     target.execute("""DELETE FROM assets WHERE asset_id NOT IN
@@ -193,6 +213,7 @@ def export_collection_subset(
                         json.dumps(
                             {
                                 "collection_id": collection_id,
+                                "selection_token": selection_token,
                                 "item_count": len(item_ids),
                                 "source_fingerprint": fingerprint,
                             },

@@ -125,6 +125,13 @@ on representative multi-database projects before making scale claims.
 
 ## 4. Review workspace parity
 
+**Implemented for saved views, frozen selections, and the ROI viewer.** Saved
+views retain collection scope, filters, sort, layout, and columns. Frozen
+working classification selections can drive bulk classification, review, tags,
+flags, membership changes, and supported subset exports. The viewer supports
+keyboard navigation, pan, fit, and proxy 1:1 display. The workspace adds label
+search and a compact gallery. Hierarchical search, descriptor suggestions, and evidence filters remain open.
+
 - Add named saved views with filters, sort, columns, layout, and collection
   scope. Keep appearance and shortcut preferences at user scope, and saved
   queries at project scope. Keep focused ROI, selection, and filtered

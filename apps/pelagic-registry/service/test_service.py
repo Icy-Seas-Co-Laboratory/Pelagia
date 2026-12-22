@@ -259,6 +259,27 @@ def test_source_document_revisions_and_nested_metadata_merge(tmp_path: Path):
     assert 'site = "A"' in older["snapshot_json"]["raw_text"]
 
 
+def test_frozen_selection_applies_to_all_matches_and_rejects_later_state(tmp_path: Path):
+    path = make_dataset(tmp_path / "views.sqlite")
+    with sqlite3.connect(path) as connection:
+        dataset_id = connection.execute("SELECT dataset_id FROM dataset").fetchone()[0]
+        for index in range(3):
+            item_id = f"item-{index}"
+            connection.execute("INSERT INTO dataset_items(item_id,dataset_id,source_key,created_at,updated_at) VALUES (?,?,?,'now','now')", (item_id, dataset_id, f"source-{index}"))
+            connection.execute("INSERT INTO classification_items(item_id,image_asset_id) VALUES (?,'asset-a')", (item_id,))
+            connection.execute("""INSERT INTO item_geometry(item_id,coordinate_space,bbox_x,bbox_y,bbox_w,bbox_h,crop_bbox_x,crop_bbox_y,crop_bbox_w,crop_bbox_h)
+                              VALUES (?,'image_pixels',0,0,1,1,0,0,1,1)""", (item_id,))
+    query = {"text": "source-"}
+    page = call("browse_items", path=path, filters=query, sort="source_key_asc", limit=1)
+    assert page["total"] == 4 and len(page["items"]) == 1
+    snapshot = call("freeze_selection", path=path, filters=query, sort="source_key_asc")
+    assert snapshot["item_count"] == 4 and "item_ids" not in snapshot
+    result = call("assign_classification", path=path, selection_token=snapshot["selection_token"], label_id="label-a", actor="curator")
+    assert result["count"] == 4
+    with pytest.raises(ValueError, match="stale"):
+        call("set_roi_flag", path=path, selection_token=snapshot["selection_token"], flagged=True, actor="curator")
+
+
 def test_create_label_enables_unlabeled_dataset_curation(tmp_path: Path):
     path = make_dataset(tmp_path / "unlabeled.sqlite")
     created = call(
