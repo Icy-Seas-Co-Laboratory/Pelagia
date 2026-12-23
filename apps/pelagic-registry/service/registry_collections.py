@@ -461,6 +461,18 @@ def remove_members(
     return {"event_id": event_id, "removed": ids}
 
 
+def remove_deleted_roi_memberships(
+    connection: sqlite3.Connection, *, actor: str | None
+) -> None:
+    affected = connection.execute("""SELECT c.*, count(*) AS removed_count
+        FROM registry_collections c JOIN registry_collection_members m USING(collection_id)
+        JOIN registry_deleted_items d ON d.item_id=m.item_id GROUP BY c.collection_id""").fetchall()
+    connection.execute("DELETE FROM registry_collection_members WHERE item_id IN (SELECT item_id FROM registry_deleted_items)")
+    for collection in affected:
+        _event(connection, collection, "membership.rois_deleted", actor,
+               {"item_count": collection["removed_count"]}, [])
+
+
 def transfer_members(
     connection: sqlite3.Connection,
     source_collection_id: str,
@@ -552,6 +564,8 @@ def undo_membership_event(
         ).fetchone()
         if initial is None:
             raise RegistryCollectionError("Collection event does not exist")
+        if initial["event_type"] == "membership.rois_deleted":
+            raise RegistryCollectionError("Restore deleted ROIs using the dataset checkpoint")
         events = list(
             connection.execute(
                 "SELECT * FROM registry_collection_events WHERE operation_id=? ORDER BY collection_id",

@@ -67,19 +67,22 @@ def _tables(connection: sqlite3.Connection) -> set[str]:
     }
 
 
-def _assert_projectable(connection: sqlite3.Connection) -> None:
+def assert_projectable(
+    connection: sqlite3.Connection, *, operation: str = "subset", known_history: frozenset[str] = frozenset()
+) -> set[str]:
     tables = _tables(connection)
     if any(name.startswith("pelagia_extension_") for name in tables):
         raise RegistryCollectionExportError(
             "Pelagia-bound archives cannot yet be subset safely because extension ownership is not projectable"
         )
-    for table in sorted(tables - _KNOWN_TABLES):
+    for table in sorted(tables - _KNOWN_TABLES - known_history):
         if connection.execute(
             f'SELECT 1 FROM "{table.replace(chr(34), chr(34) * 2)}" LIMIT 1'
         ).fetchone():
             raise RegistryCollectionExportError(
-                f"Cannot subset database with unknown populated table {table!r}; export preservation instead"
+                f"Cannot {operation} database with unknown populated table {table!r}; export preservation instead"
             )
+    return tables
 
 
 def export_collection_subset(
@@ -121,7 +124,7 @@ def export_collection_subset(
             raise RegistryCollectionExportError(
                 "Cannot export invalid dataset: " + "; ".join(report["errors"])
             )
-        _assert_projectable(origin)
+        assert_projectable(origin)
         info, fingerprint = read_dataset_info(origin), dataset_fingerprint(origin)
         if info["lifecycle"] != "working":
             raise RegistryCollectionExportError(

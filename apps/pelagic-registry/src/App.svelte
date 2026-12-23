@@ -134,6 +134,8 @@
   let intrinsicImage = $state<string | null>(null);
   let maskWorkspace = $state<JsonRecord | null>(null);
   let revisionError = $state<string | null>(null);
+  let deletion = $state<(ReturnType<typeof editTarget> & { path: string; fingerprint: string }) | null>(null);
+  let deletionError = $state('');
   let error = $state<string | null>(null);
   let notice = $state('Open an Oracle Builder SQLite dataset to begin curation.');
   let busy = $state(false);
@@ -446,8 +448,7 @@
     try { coreVocabulary = await call('list_core_vocabulary'); } catch { coreVocabulary = null; }
     await loadCollections();
     await loadDescriptors();
-    const evidence = await call('list_evidence_runs', { path });
-    evidenceRuns = Array.isArray(evidence.runs) ? evidence.runs as JsonRecord[] : [];
+    await loadEvidenceRuns();
     await loadSavedViews();
     await loadItems(true);
     notice = `${itemTotal.toLocaleString()} ROI${itemTotal === 1 ? '' : 's'} ready for review.`;
@@ -603,6 +604,12 @@
     collections = Array.isArray(result.collections) ? result.collections as JsonRecord[] : [];
   }
 
+  async function loadEvidenceRuns(): Promise<void> {
+    if (!datasetPath) return;
+    const result = await call('list_evidence_runs', { path: datasetPath });
+    evidenceRuns = Array.isArray(result.runs) ? result.runs as JsonRecord[] : [];
+  }
+
   async function loadSavedViews(): Promise<void> {
     savedViews = [];
     if (!projectPath || !datasetPath) return;
@@ -750,6 +757,39 @@
       token,
       count: scope === 'batch' ? batchCount : focused ? 1 : 0,
     };
+  }
+
+  function confirmDeletion(): void {
+    if (!datasetPath || dataset?.can_delete_rois !== true || busy) return;
+    const target = editTarget(activeEditScope);
+    if (!target.count) return;
+    deletionError = '';
+    deletion = { ...target, path: datasetPath, fingerprint: editFingerprint };
+  }
+
+  async function deleteRois(): Promise<void> {
+    if (!deletion || deletion.path !== datasetPath || busy) return;
+    const target = $state.snapshot(deletion);
+    busy = true;
+    deletionError = '';
+    error = null;
+    try {
+      const result = await call('delete_rois', { path: target.path, item_ids: target.ids, selection_token: target.token,
+        actor: annotator, expected_fingerprint: target.fingerprint, expected_count: target.count });
+      deletion = null;
+      clearBatchSelection();
+      focusedId = null; detail = null; annotation = ''; focusRequest++;
+      collectionEventId = ''; undoEdits = []; redoEdits = []; historyFingerprint = '';
+      datasetTotal = Number(result.remaining_count);
+      notice = `Deleted ${target.count.toLocaleString()} ${target.count === 1 ? 'ROI' : 'ROIs'}. A recovery checkpoint is in Edit History.`;
+      await refresh();
+      await loadCollections();
+      await loadEvidenceRuns();
+      if (items[0]) await focus(items[0].item_id);
+    } catch (reason) {
+      if (deletion) deletionError = errorMessage(reason);
+      else error = errorMessage(reason);
+    } finally { busy = false; }
   }
 
   function constrainRail(side: RailSide, width: number, available: number): number {
@@ -1863,7 +1903,7 @@ onclick={(event) => {
                 Needs review {#if preferences.shortcuts.review}<kbd>{preferences.shortcuts.review.toUpperCase()}</kbd>{/if}
               </button>
             {/if}
-            {#if (activeEditCount && dataset.dataset_type === 'classification') || batchCount || collectionEventId}
+            {#if (activeEditCount && (dataset.dataset_type === 'classification' || dataset.can_delete_rois)) || batchCount || collectionEventId}
             <details class="command-menu curation-menu"><summary>Actions</summary><div class="command-list batch-menu">
               {#if activeEditCount && dataset.dataset_type === 'classification'}
                 <button disabled={busy || writeBlocked} onclick={() => setFlagged(true)}>Flag ROIs</button>
@@ -1879,6 +1919,9 @@ onclick={(event) => {
                 {#if !frozenSelection}<button onclick={freezeCurrentSelection} disabled={busy || browsing || writeBlocked || !itemTotal}>Freeze matching selection</button>{/if}
               {/if}
               {#if collectionEventId}<button onclick={undoCollectionOperation} disabled={busy || writeBlocked}>Undo membership change</button>{/if}
+              {#if activeEditCount && dataset.can_delete_rois}
+                <button class="destructive" onclick={confirmDeletion} disabled={busy || browsing}>Delete {batchCount > 1 ? 'ROIs' : 'ROI'} from dataset…</button>
+              {/if}
             </div></details>
             {/if}
           </div>
@@ -2020,6 +2063,21 @@ onclick={(event) => {
     </div>
   </div>
 {/if}
+{#if deletion}
+  <div class="modal-backdrop">
+    <div class="modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-impact"
+      use:dialogFocus={() => { if (!busy) deletion = null; }}>
+      <header><h1 id="delete-title">Delete {deletion.count.toLocaleString()} {deletion.count === 1 ? 'ROI' : 'ROIs'}</h1></header>
+      <p id="delete-impact">This deletes the selected records from <strong>{datasetName}</strong> and all of its collections, along with their annotations, reviews, and model evidence.</p>
+      <p class="muted">Registry saves a recovery checkpoint before deleting. Open Edit History to restore it as a separate SQLite copy.</p>
+      {#if deletionError}<p class="warning-text" role="alert">{deletionError}</p>{/if}
+      <footer>
+        <button data-initial-focus onclick={() => deletion = null} disabled={busy}>Cancel</button>
+        <button class="destructive destructive-confirm" onclick={deleteRois} disabled={busy}>{busy ? 'Deleting…' : 'Delete from dataset'}</button>
+      </footer>
+    </div>
+  </div>
+{/if}
 {#if transferOpen}<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="transfer-title" use:dialogFocus={() => transferOpen = false}><header><h1 id="transfer-title">Transfer collection members</h1><button onclick={() => transferOpen = false} aria-label="Dismiss dialog">×</button></header><p>{batchCount.toLocaleString()} ROIs from {selectedCollection}.</p><div class="form-fields"><label>Destination collection<select bind:value={transferDestinationId}><option value="">Choose a collection</option>{#each collections.filter((entry) => String(entry.collection_id) !== collectionId && !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><label>Operation<select bind:value={transferMode}><option value="copy">Copy membership</option>{#if collectionId}<option value="move">Move membership</option>{/if}</select></label></div><footer><button onclick={() => transferOpen = false}>Cancel</button><button class="primary" onclick={transferMembers} disabled={busy || !transferDestinationId}>Transfer selected</button></footer></div></div>{/if}
 {#if compareOpen}<div class="modal-backdrop"><div class="modal comparison-modal" role="dialog" aria-modal="true" aria-labelledby="compare-title" use:dialogFocus={() => compareOpen = false}><header><h1 id="compare-title">Compare datasets</h1><button onclick={() => compareOpen = false} aria-label="Dismiss dialog">×</button></header><div class="form-fields"><div class="button-row"><button onclick={pickComparisonDataset}>Choose comparison dataset</button>{#each projectDatasets.filter((entry) => String(entry.path) !== datasetPath) as entry}<button onclick={() => compareCatalogDataset(entry)}>{String(entry.displayName)}</button>{/each}</div>{#if comparePath}<label>Scope<select aria-label="Comparison scope" bind:value={compareFilter} onchange={() => loadComparison(true)}><option value="all">All records</option><option value="a_only">Only in current dataset</option><option value="b_only">Only in comparison dataset</option><option value="shared">Shared records</option><option value="conflicts">Conflicts</option></select></label><label>Comparison collection<select bind:value={compareCollectionId} onchange={() => loadComparison(true)}><option value="">All ROIs</option>{#each compareCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><p class="muted">Matching basis and field differences are shown per row. No comparison result changes either dataset.</p><div class="comparison-list">{#each compareRows as row (comparisonRowId(row))}<div class="comparison-row"><input type="checkbox" aria-label="Select comparison record" disabled={!comparisonItemId(row, transferSide)} checked={compareSelection.has(comparisonRowId(row))} onchange={() => toggleComparison(row)} /><button onclick={() => showComparisonDetail(row)}><strong>{String(row.match_reason ?? 'Unmatched').replaceAll('_', ' ')}</strong><span>{String(row.summary ?? row.status ?? row.a_item_id ?? '')}</span></button><small>{row.differences && typeof row.differences === 'object' ? Object.keys(row.differences).join(', ') : ''}</small></div>{:else}<p class="muted">No records in this comparison scope.</p>{/each}</div>{#if compareOffset < compareTotal}<button onclick={() => loadComparison(false)} disabled={busy}>Load more comparisons</button>{/if}<details open={compareSelection.size > 0}><summary>Transfer selected comparison records</summary><label>Source side<select bind:value={transferSide} onchange={() => { compareSelection = new Set(); resetTransferPreview(); }}><option value="a">Current dataset</option><option value="b">Comparison dataset</option></select></label><label>Destination dataset<select bind:value={transferDestinationPath} onchange={chooseTransferDestination}><option value="">Choose destination</option><option value={datasetPath ?? ''}>Current dataset</option>{#each projectDatasets as entry}<option value={String(entry.path)}>{String(entry.displayName)}</option>{/each}</select></label>{#each pendingMoves as move (String(move.transfer_id))}<button onclick={() => resumeCollectionMove(move)} disabled={busy}>Resume pending move ({Array.isArray(move.item_ids) ? move.item_ids.length : 0} ROIs)</button>{/each}<label>Mode<select bind:value={transferMode} onchange={resetTransferPreview}><option value="copy">Copy</option>{#if transferSourceCollection}<option value="move">Move collection membership across files</option>{/if}</select></label><label>Destination collection<select bind:value={transferDestinationCollectionId} onchange={resetTransferPreview}><option value="">All ROIs</option>{#each destinationCollections.filter((entry) => !entry.archived) as entry}<option value={String(entry.collection_id)}>{String(entry.name)}</option>{/each}</select></label><button onclick={previewComparisonTransfer} disabled={busy || !transferDestinationPath}>Preview transfer</button>{#if transferPreview}<p class:warning-text={!transferPreview.safe}>{transferPreview.safe ? 'Transfer preview is safe.' : 'Transfer preview has conflicts.'}</p><pre>{JSON.stringify(transferPreview.conflicts ?? transferPreview, null, 2)}</pre><button class="primary" onclick={executeComparisonTransfer} disabled={busy || !transferPreview.safe}>Execute previewed transfer</button>{/if}</details>{/if}</div><footer><button onclick={() => compareOpen = false}>Close</button></footer></div></div>{/if}
 {#if comparisonDetailOpen && comparisonDetail}<div class="modal-backdrop"><div class="modal history" role="dialog" aria-modal="true" aria-labelledby="comparison-detail-title" use:dialogFocus={() => comparisonDetailOpen = false}><header><h1 id="comparison-detail-title">Comparison detail</h1><button onclick={() => comparisonDetailOpen = false} aria-label="Dismiss dialog">×</button></header><pre>{JSON.stringify(comparisonDetail, null, 2)}</pre><footer><button onclick={() => comparisonDetailOpen = false}>Close</button></footer></div></div>{/if}
@@ -2158,10 +2216,13 @@ onclick={(event) => {
           <h2>Recorded edits</h2>
           <ol class="history-list">
             {#each historyEntries(datasetHistory.events) as entry (String(entry.event_id))}
-              {@const point = checkpoints.find((checkpoint) => checkpoint.event_id === entry.event_id)}
+              {@const deletionCheckpoint = entry.event_type === 'pelagic_registry.rois_deleted' ? (entry.details_json as JsonRecord | undefined)?.checkpoint_id : undefined}
+              {@const point = deletionCheckpoint
+                ? checkpoints.find((checkpoint) => checkpoint.checkpoint_id === deletionCheckpoint)
+                : checkpoints.find((checkpoint) => checkpoint.event_id === entry.event_id)}
               <li><strong>{historyKind(entry).replace(/^pelagic_registry\./, '').replaceAll('_', ' ')}</strong>
                 <small>{historyActor(entry)} · {historyTime(entry)}</small>
-                {#if point}<button onclick={() => restoreCheckpoint(point)} disabled={busy}>Restore checkpoint as a copy…</button>{/if}
+                {#if point}<button onclick={() => restoreCheckpoint(point)} disabled={busy}>{deletionCheckpoint ? 'Restore before deletion as a copy…' : 'Restore checkpoint as a copy…'}</button>{/if}
                 {#if entry.details_json}<details><summary>Details</summary><pre>{JSON.stringify(entry.details_json, null, 2)}</pre></details>{/if}
               </li>
             {:else}<li class="muted">No edits recorded.</li>{/each}

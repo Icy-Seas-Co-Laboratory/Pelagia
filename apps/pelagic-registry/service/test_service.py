@@ -192,6 +192,76 @@ def test_frozen_and_pelagia_bound_files_reject_writes(tmp_path: Path):
         )
 
 
+def test_delete_rois_with_snapshot_membership_and_recovery(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("PELAGIC_REGISTRY_HISTORY_DIR", str(tmp_path / "history"))
+    path = make_dataset(tmp_path / "delete.sqlite")
+    with sqlite3.connect(path) as connection:
+        connection.execute("""INSERT INTO dataset_items(item_id,dataset_id,source_key,created_at,updated_at)
+            SELECT 'item-b',dataset_id,'source-b',created_at,updated_at FROM dataset_items WHERE item_id='item-a'""")
+        connection.execute("INSERT INTO classification_items VALUES ('item-b','asset-a')")
+        connection.execute("""INSERT INTO item_geometry VALUES
+            ('item-b','image_pixels',0,0,1,1,0,0,1,1,'{}')""")
+    for name in ("Training", "Review"):
+        collection = call("create_collection", path=path, name=name)["collection_id"]
+        call("add_collection_members", path=path, collection_id=collection, item_ids=["item-a", "item-b"])
+    assigned = call("assign_classification", path=path, label_id="label-a", item_ids=["item-a", "item-b"])
+    call("set_roi_flag", path=path, flagged=True, item_ids=["item-a"])
+    fingerprint = call("inspect_dataset", path=path)["edit_fingerprint"]
+    selection = call("freeze_selection", path=path, filters={"text": "source-a"})["selection_token"]
+    params = dict(path=path, expected_fingerprint=fingerprint, selection_token=selection, actor="curator")
+    with pytest.raises(service.ServiceError, match="count changed"):
+        call("delete_rois", **params, expected_count=2)
+    with pytest.raises(service.ServiceError, match="changed since"):
+        call("delete_rois", **{**params, "expected_fingerprint": "stale"}, expected_count=1)
+    assert not call("dataset_history", path=path)["checkpoints"]
+
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE classification_annotations SET parent_annotation_id=? WHERE item_id='item-b'",
+                           (assigned["annotation_ids"][0],))
+    dependent = call("inspect_dataset", path=path)["edit_fingerprint"]
+    with pytest.raises(service.ServiceError, match="surviving record depends"):
+        call("delete_rois", path=path, item_ids=["item-a"], expected_count=1, expected_fingerprint=dependent)
+    assert [entry["member_count"] for entry in call("list_collections", path=path)["collections"]] == [2, 2]
+    assert call("item_detail", path=path, item_id="item-a")["flagged"] is True
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE classification_annotations SET parent_annotation_id=NULL WHERE item_id='item-b'")
+
+    deleted = call("delete_rois", **params, expected_count=1)
+    assert (deleted["count"], deleted["remaining_count"]) == (1, 1)
+    assert [entry["member_count"] for entry in call("list_collections", path=path)["collections"]] == [1, 1]
+    history = call("dataset_history", path=path)
+    assert history["events"][0]["details_json"]["item_ids"] == ["item-a"]
+    assert history["events"][0]["event_type"] == "pelagic_registry.rois_deleted"
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT asset_id FROM assets").fetchall() == [("asset-a",)]
+        assert connection.execute("SELECT count(*) FROM registry_roi_flag_events").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM registry_selection_snapshots").fetchone()[0] == 0
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    destination = str(tmp_path / "recovered.sqlite")
+    call("restore_dataset_checkpoint", path=path, destination=destination, checkpoint_id=deleted["checkpoint_id"])
+    restored = call("item_detail", path=destination, item_id="item-a")
+    assert restored["label_name"] == "copepod" and restored["flagged"] is True
+    after = call("inspect_dataset", path=path)["edit_fingerprint"]
+    call("delete_rois", path=path, item_ids=["item-b"], expected_count=1, expected_fingerprint=after)
+    assert call("browse_items", path=path)["total"] == 0
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT count(*) FROM assets").fetchone()[0] == 0
+
+
+def test_delete_rois_refuses_pelagia_archive(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("PELAGIC_REGISTRY_HISTORY_DIR", str(tmp_path / "history"))
+    path = make_dataset(tmp_path / "archive.sqlite")
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE pelagia_extension_manifest(singleton INTEGER PRIMARY KEY)")
+    info = call("inspect_dataset", path=path)
+    assert info["can_delete_rois"] is False
+    with pytest.raises(service.ServiceError, match="native working dataset"):
+        call("delete_rois", path=path, item_ids=["item-a"], expected_count=1,
+             expected_fingerprint=info["edit_fingerprint"])
+    assert call("browse_items", path=path)["total"] == 1
+
+
 def test_folder_preview_and_managed_class_import(tmp_path: Path):
     project_directory = tmp_path / "project"
     project_directory.mkdir()

@@ -412,6 +412,12 @@ button, input, select, textarea { font: inherit; } button { border: 1px solid va
 }
 
 .dataset-history { width: min(660px, 100%); }
+.delete-modal { width:min(460px, 100%); }
+button.destructive { color:#a52832; }
+:root[data-theme="dark"] button.destructive { color:#ff9fa4; }
+button.destructive-confirm, :root[data-theme="dark"] button.destructive-confirm {
+  color:#fff; background:#a52832; border-color:#a52832;
+}
 .dataset-history section + section { border-top: 1px solid var(--line); padding-top: 10px; }
 .dataset-history .history-list pre { max-height: 180px; overflow: auto; }
 .history-rows article small { display: block; }

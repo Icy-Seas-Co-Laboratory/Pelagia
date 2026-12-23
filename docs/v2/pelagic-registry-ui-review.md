@@ -17,6 +17,7 @@ display controls. The desktop app also follows the applicable Review patterns in
 | Inspector and dialogs | Summary shows the focused ROI's classification, review, flags, and descriptors alongside the Evidence and History tabs. Dialogs support Escape and keyboard focus containment. |
 | Table | ROI thumbnails serve as selection controls. The table thumbnail scale is saved with the curator profile. |
 | Recovery and copies | Dataset Edit History opens restored SQLite copies from named and session-start checkpoints. The ROI History tab restores classification revisions. Save a Copy saves the full database and Export a Copy follows the active scope. |
+| ROI deletion | The results action menu confirms deletion of the focused ROI or selected ROIs in a native working dataset. The deletion event links to a pre-deletion checkpoint in Edit History. |
 
 ## Recommended structure changes
 

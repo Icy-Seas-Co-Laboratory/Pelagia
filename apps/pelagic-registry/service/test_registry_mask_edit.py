@@ -191,6 +191,24 @@ def test_existing_geometry_history_remains_readable(tmp_path: Path):
         )
 
 
+def test_delete_mask_roi_removes_image_candidate_and_truth(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("PELAGIC_REGISTRY_HISTORY_DIR", str(tmp_path / "history"))
+    path = tmp_path / "mask-delete.sqlite"
+    connection, item = database(path)
+    with closing(connection), connection:
+        write_accepted_truth_mask(connection, item, png(FIRST), coordinate_grid="image_pixels", actor="curator")
+    params = {"path": str(path)}
+    info = dispatch({"method": "inspect_dataset", "params": params})
+    assert info["can_delete_rois"] is True
+    result = dispatch({"method": "delete_rois", "params": {
+        **params, "item_ids": [item], "expected_count": 1, "expected_fingerprint": info["edit_fingerprint"],
+    }})
+    assert result["remaining_count"] == 0
+    with closing(sqlite3.connect(path)) as connection:
+        assert validate_database(connection)["valid"]
+        assert connection.execute("SELECT count(*) FROM assets").fetchone()[0] == 0
+
+
 def test_training_release_rejects_nonbinary_candidate(tmp_path: Path):
     path = tmp_path / "invalid-candidate.sqlite"
     output = tmp_path / "release.sqlite"

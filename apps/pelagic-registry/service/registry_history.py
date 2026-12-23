@@ -90,12 +90,19 @@ def before_edit(path: Path, writer: sqlite3.Connection) -> None:
     dataset_id = writer.execute("SELECT dataset_id FROM dataset").fetchone()[0]
     if (_directory(path, dataset_id) / _identifier(session_id)).is_dir():
         return
+    checkpoint_before_write(path, name="Session start", actor=actor, session_id=session_id)
+
+
+def checkpoint_before_write(
+    path: Path, *, name: str, actor: str | None, session_id: str | None = None
+) -> dict[str, Any]:
+    """Copy the committed state while the caller holds a BEGIN IMMEDIATE lock."""
     # A second, read-only connection can back up committed pages while the
     # writer's BEGIN IMMEDIATE prevents an intervening write to the source.
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as reader:
         reader.execute("PRAGMA trusted_schema=OFF")
         reader.execute("BEGIN")
-        checkpoint(path, reader, name="Session start", actor=actor, session_id=session_id)
+        return checkpoint(path, reader, name=name, actor=actor, session_id=session_id)
 
 
 def list_checkpoints(path: Path, dataset_id: str) -> list[dict[str, Any]]:

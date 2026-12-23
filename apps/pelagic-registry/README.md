@@ -88,6 +88,13 @@ and choose **Restore classification** beside a recorded revision. Registry
 records the restoration in the edit history. Dataset-wide recovery is
 available at recorded checkpoints.
 
+In a native working classification or mask-refinement database, use
+**Actions → Delete ROI from dataset** for the focused ROI or the active
+selection. Confirm the count to remove those records from the SQLite file
+and every collection in it. Registry saves a local pre-deletion checkpoint.
+Find the deletion in **Edit History** and use its checkpoint to open a recovered
+SQLite copy.
+
 **Save a Copy** saves the complete SQLite database. **Export a Copy** exports
 the active collection, or the complete database in All items. The curation
 menu also offers **Export Selection as a Copy**. Ordinary copies leave the

@@ -172,6 +172,8 @@ def _edit_fingerprint(connection: sqlite3.Connection, fingerprint: str) -> str:
 
 
 def _open_info(path: Path) -> dict[str, Any]:
+    from registry_history import available as checkpoint_available
+
     connection = _connection(path)
     try:
         report = validate_database(connection)
@@ -183,19 +185,22 @@ def _open_info(path: Path) -> dict[str, Any]:
         info = read_dataset_info(connection)
         reason = _read_only_reason(connection, info)
         fingerprint = dataset_fingerprint(connection)
+        preserved = _has_pelagia_extension(connection)
         return {
             **info,
             "path": str(path),
             "fingerprint": fingerprint,
             "edit_fingerprint": _edit_fingerprint(connection, fingerprint),
-            "pelagia_preserved": _has_pelagia_extension(connection),
+            "pelagia_preserved": preserved,
             "editable": reason is None,
             "read_only_reason": reason,
             "can_edit_mask": info["dataset_type"] == "mask_refinement"
             and info["lifecycle"] == "working"
-            and not _has_pelagia_extension(connection),
+            and not preserved,
             "can_fork": info["lifecycle"] == "frozen",
             "can_release": info["lifecycle"] == "working",
+            "can_delete_rois": checkpoint_available() and info["lifecycle"] == "working"
+            and not preserved,
         }
     finally:
         connection.close()
@@ -803,7 +808,7 @@ def prepare_dataset(params: dict[str, Any]) -> dict[str, Any]:
     except sqlite3.OperationalError as exc:
         if getattr(exc, "sqlite_errorcode", 0) & 0xff != sqlite3.SQLITE_READONLY:
             raise
-        return {**info, "editable": False, "read_only_reason": "The SQLite file is read-only."}
+        return {**info, "editable": False, "can_delete_rois": False, "read_only_reason": "The SQLite file is read-only."}
     return info
 
 
@@ -995,6 +1000,73 @@ def _selected_item_ids(
     ):
         raise ServiceError("Select at least one item")
     return list(dict.fromkeys(ids))
+
+
+def delete_rois(params: dict[str, Any]) -> dict[str, Any]:
+    from registry_collection_export import assert_projectable
+    from registry_collections import remove_deleted_roi_memberships
+    from registry_history import checkpoint_before_write
+
+    if not params.get("expected_fingerprint"):
+        raise ServiceError("Refresh the dataset before deleting ROIs")
+    path = _path(params["path"])
+    actor = params.get("actor")
+    with closing(_connection(path, writable=True, native_revision=True)) as connection:
+        info = _assert_dataset_readable(connection)
+        _assert_expected_fingerprint(connection, params)
+        tables = assert_projectable(connection, operation="delete ROIs from",
+                                    known_history=frozenset({"registry_transfer_receipts", "registry_geometry_revisions"}))
+        ids = _selected_item_ids(params, connection)
+        if params.get("expected_count") != len(ids):
+            raise ServiceError("The selected ROI count changed. Confirm the new selection before deleting.")
+        # Stage the selection once so large and frozen selections use the same transaction.
+        connection.execute("CREATE TEMP TABLE registry_deleted_items(item_id TEXT PRIMARY KEY)")
+        connection.executemany("INSERT INTO registry_deleted_items VALUES (?)", ((item_id,) for item_id in ids))
+        matching = connection.execute("""SELECT count(*) FROM dataset_items i
+            JOIN registry_deleted_items d USING(item_id) WHERE i.dataset_id=?""", (info["dataset_id"],)).fetchone()[0]
+        if matching != len(ids):
+            raise ServiceError("One or more selected ROIs are no longer in this dataset")
+        if "registry_transfer_receipts" in tables and connection.execute("""SELECT 1
+            FROM registry_transfer_receipts r JOIN json_each(r.id_map_json) mapped
+            JOIN registry_deleted_items d ON d.item_id=mapped.value
+            WHERE r.state='pending_source_removal' LIMIT 1""").fetchone():
+            raise ServiceError("Complete the pending transfer before deleting its ROIs")
+
+        point = checkpoint_before_write(path, name=f"Before deleting {len(ids)} {'ROI' if len(ids) == 1 else 'ROIs'}", actor=actor)
+        scope = "item_id IN (SELECT item_id FROM registry_deleted_items)"
+        asset_references = [("classification_items", "image_asset_id")]
+        if info["dataset_type"] == "mask_refinement":
+            asset_references = [("mask_refinement_items", "image_asset_id"),
+                                ("mask_refinement_items", "candidate_mask_asset_id"), ("mask_annotations", "mask_asset_id")]
+        array_references = [("model_evidence", field) for field in ("logits_array_id", "embedding_array_id", "output_array_id")]
+        payloads = [("assets", "asset_id", asset_references), ("evidence_arrays", "array_id", array_references)]
+        # Record only payloads owned by the selected ROIs. Shared payloads are retained below.
+        for table, key, references in payloads:
+            candidates = " UNION ".join(f"SELECT {column} FROM {relation} WHERE {scope} AND {column} IS NOT NULL"
+                                        for relation, column in references)
+            connection.execute(f"CREATE TEMP TABLE registry_removed_{table} AS SELECT {key} FROM {table} WHERE {key} IN ({candidates})")
+
+        if "registry_collection_members" in tables:
+            remove_deleted_roi_memberships(connection, actor=actor)
+        if "registry_roi_flag_events" in tables:
+            connection.execute(f"DELETE FROM registry_roi_flag_events WHERE {scope}")
+        if "registry_selection_snapshot_items" in tables:
+            connection.execute(f"""DELETE FROM registry_selection_snapshots WHERE selection_token IN
+                (SELECT selection_token FROM registry_selection_snapshot_items WHERE {scope})""")
+        try:
+            connection.execute(f"DELETE FROM dataset_items WHERE {scope}")
+            for table, key, references in payloads:
+                remaining = " UNION ".join(f"SELECT {column} FROM {relation} WHERE {column} IS NOT NULL"
+                                           for relation, column in references)
+                connection.execute(f"""DELETE FROM {table} WHERE {key} IN (SELECT {key} FROM registry_removed_{table})
+                    AND {key} NOT IN ({remaining})""")
+            _event(connection, info, "pelagic_registry.rois_deleted", actor,
+                   {"item_count": len(ids), "item_ids": ids, "checkpoint_id": point["checkpoint_id"]})
+            remaining_count = connection.execute("SELECT count(*) FROM dataset_items WHERE dataset_id=?", (info["dataset_id"],)).fetchone()[0]
+            connection.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ServiceError("A surviving record depends on a selected ROI. The deletion was rolled back.") from exc
+        return {"count": len(ids), "remaining_count": remaining_count, "checkpoint_id": point["checkpoint_id"]}
 
 
 def set_roi_flag(params: dict[str, Any]) -> dict[str, Any]:
@@ -2543,6 +2615,7 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "set_roi_flag": set_roi_flag,
     "metadata_history": metadata_history,
     "label_distribution": label_distribution,
+    "delete_rois": delete_rois,
     "preview_metadata": preview_metadata,
     "update_metadata": update_metadata,
     "attach_metadata_document": attach_metadata_document,
@@ -2560,7 +2633,7 @@ HISTORY_EDIT_METHODS = frozenset({
     "remove_collection_members", "transfer_collection_members", "undo_collection_operation",
     "create_label", "assign_classification", "review_classification", "undo_classification",
     "restore_classifications", "assign_descriptor", "set_roi_flag", "update_metadata",
-    "attach_metadata_document", "save_truth_mask", "transfer_items",
+    "attach_metadata_document", "save_truth_mask", "transfer_items", "delete_rois",
 })
 
 
