@@ -15,6 +15,7 @@ from oracle_data_contracts.datasets.schema import (
     read_dataset_info,
     utc_now,
 )
+from registry_sqlite import connect_existing
 
 
 class RegistryTransferError(ValueError):
@@ -66,9 +67,7 @@ def _path(value: Any, field: str) -> Path:
 
 
 def _connect(path: Path, *, writable: bool = False) -> sqlite3.Connection:
-    connection = sqlite3.connect(
-        f"{path.as_uri()}?mode={'rw' if writable else 'ro'}", uri=True
-    )
+    connection = connect_existing(path, writable=writable)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA trusted_schema=OFF")
     connection.execute("PRAGMA foreign_keys=ON")

@@ -47,6 +47,7 @@ from oracle_data_contracts.datasets.workspace import (
     add_descriptor_definition,
     add_item_descriptor_annotation,
 )
+from registry_sqlite import connect_existing
 
 PROJECT_FILE = "pelagic-registry-project.json"
 CORE_TAXONOMY_FILENAME = "taxonomy_0.1.1.toml"
@@ -73,8 +74,7 @@ def _path(value: str) -> Path:
 def _connection(
     path: Path, *, writable: bool = False, native_revision: bool = False
 ) -> sqlite3.Connection:
-    mode = "rw" if writable else "ro"
-    connection = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True)
+    connection = connect_existing(path, writable=writable)
     try:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA trusted_schema=OFF")

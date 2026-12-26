@@ -87,7 +87,11 @@ fn canonical_or_existing_parent(path: &Path) -> Result<PathBuf, String> {
 fn service_command(app: &AppHandle) -> Result<Command, String> {
     let mut command = if cfg!(debug_assertions) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let python = root.join(".venv/bin/python");
+        let python = root.join(if cfg!(windows) {
+            ".venv/Scripts/python.exe"
+        } else {
+            ".venv/bin/python"
+        });
         if !python.is_file() {
             return Err("The managed Python environment is unavailable. Run ./scripts/pelagia_env sync dev.".into());
         }
@@ -105,6 +109,11 @@ fn service_command(app: &AppHandle) -> Result<Command, String> {
     let history = app.path().app_local_data_dir().map_err(|_| "Could not locate Registry checkpoint storage.".to_string())?.join("history");
     command.env("PELAGIC_REGISTRY_HISTORY_DIR", history);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
     Ok(command)
 }
 

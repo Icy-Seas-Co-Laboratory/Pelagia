@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from oracle_data_contracts.datasets.schema import dataset_fingerprint, read_dataset_info
+from registry_sqlite import connect_existing
 
 
 CACHE_SCHEMA = "pelagic-registry-comparison-cache.v2"
@@ -86,7 +87,7 @@ def _cache_connection(project_path: str) -> sqlite3.Connection:
 def _dataset_connection(path: Path) -> sqlite3.Connection:
     if not path.is_file():
         raise ComparisonError(f"Dataset does not exist: {path}")
-    connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    connection = connect_existing(path)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA trusted_schema=OFF")
     return connection

@@ -16,6 +16,7 @@ from oracle_data_contracts.datasets import (
     validate_database,
 )
 from oracle_data_contracts.datasets.schema import utc_now
+from registry_sqlite import connect_existing
 
 
 class RegistryCollectionExportError(ValueError):
@@ -116,7 +117,7 @@ def export_collection_subset(
             "Choose one collection or ROI selection to export"
         )
     output.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True) as origin:
+    with connect_existing(source) as origin:
         origin.row_factory = sqlite3.Row
         origin.execute("BEGIN")
         report = validate_database(origin)

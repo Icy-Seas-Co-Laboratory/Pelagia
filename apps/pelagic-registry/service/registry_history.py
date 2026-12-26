@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from oracle_data_contracts.datasets.schema import read_dataset_info, utc_now
+from registry_sqlite import connect_existing
 
 capture_session: ContextVar[tuple[str, str | None] | None] = ContextVar(
     "registry_history_session", default=None
@@ -99,7 +100,7 @@ def checkpoint_before_write(
     """Copy the committed state while the caller holds a BEGIN IMMEDIATE lock."""
     # A second, read-only connection can back up committed pages while the
     # writer's BEGIN IMMEDIATE prevents an intervening write to the source.
-    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as reader:
+    with closing(connect_existing(path)) as reader:
         reader.execute("PRAGMA trusted_schema=OFF")
         reader.execute("BEGIN")
         return checkpoint(path, reader, name=name, actor=actor, session_id=session_id)
